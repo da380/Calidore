@@ -1,8 +1,7 @@
 """The per-degree radial reference of the gravitating disc.
 
 The theta-reduction of the welded gauged referential weak form at
-phi_e = id with the hydrostatic natural state
-(doc/theory/gravitating_elasticity.md, "the linearised system in (u, zeta1)"),
+phi_e = id with the hydrostatic natural state,
 solved by a 1-D hp-FEM:
 
   u-row:    material (bare C) + geometric (S_e = -p0 I)
@@ -140,16 +139,15 @@ def solve_degree(model: DiscGravityModel, l: int, *, p: int = 8,
               interface forms B_Sigma (pi = p0(c)) and G_Sigma in
               their circle amplitudes; l = 0 is welded identically;
       dahlen  the Eulerian mixed-class system transcribed as its own
-              assembly path (doc/methods/quasi_static_models.tex eq. (mixedA)
-              + (F1)-(F3)): effective moduli with the deviatoric
+              assembly path (the mixed form with (F1)-(F3)):
+              effective moduli with the deviatoric
               split, the symmetrised rho-advective terms, the
               volume + interface coupling c, Eulerian phi
               (continuous — no zeta glue), no buffer u-extension,
               fluid displacement eliminated. At l = 0 the reduction
-              alone leaves the level function f free (doc/
-              static_fluid_core.tex, Step G1) and picks an arbitrary
+              alone leaves the level function f free and picks an arbitrary
               member of the family; with `l0_border` (the default)
-              the level-mean border of Step G7 is added: the
+              the level-mean border is added: the
               cumulative volume change V(c) of the core below each
               level, here V = r u_f with u_f the fluid's degree-0
               radial displacement on the core nodes, carrying the
@@ -455,7 +453,7 @@ def solve_degree(model: DiscGravityModel, l: int, *, p: int = 8,
 
             def pair(i, j):
                 # like-channel contractions of the 2x2 amplitude
-                # matrices (doc/theory/gravitating_elasticity.md a'' at id)
+                # matrices (a'' at id)
                 a00, a01, a10, a11 = H00[i], H01[i], H10[i], H11[i]
                 b00, b01, b10, b11 = H00[j], H01[j], H10[j], H11[j]
                 di, dj = d[i], d[j]
@@ -630,7 +628,7 @@ def solve_degree_maxwell(model: DiscGravityModel, l: int, *, p: int = 8,
     mu_core, Maxwell time tau), the dead load is applied as a step,
     and the quasi-static system is relaxed by backward Euler until the
     SOLID region stops moving — the secular route to the static
-    response (doc/theory/static_fluid_core.tex), computed with nothing but
+    response, computed with nothing but
     welded solid-elastic solves: no fluid region, no slip machinery,
     no kernel handling beyond the usual, any geometry.
 

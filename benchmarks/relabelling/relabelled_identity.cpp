@@ -2,9 +2,8 @@
 // relabelled_identity.cpp
 //
 // The discrete change-of-variables identity at the level of the FULL
-// self-gravitating SOLVE (the relabelled-identity benchmark,
-// doc/benchmarks/benchmarks.tex; doc/methods/mappings.md, "The discrete change-of-variables
-// identity"): the same problem class solves
+// self-gravitating SOLVE (the relabelled-identity benchmark):
+// the same problem class solves
 //
 //   side A  the REFERENCE mesh, phi_e = the nodal interpolant of the
 //           interior relabelling (relabelling.hpp), the constitutive
@@ -54,8 +53,7 @@
 //    operator-action probes and the per-attribute breakdown; for
 //    slip_broken it prints, after the solves, the sixteen broken blocks
 //    and the stored constraint kernels of both sides, which locate the
-//    differing terms (doc/benchmarks/benchmarks.tex gives the measured
-//    pattern). (The single-valued slip organisation refuses non-identity
+//    differing terms. (The single-valued slip organisation refuses non-identity
 //    maps outright, so it cannot be run here.)
 //
 // Both parallel meshes are built from the same serial partition, so the
@@ -423,9 +421,8 @@ int main(int argc, char* argv[]) try {
     // The surface data: with a SURFACE-MOVING relabelling the mapped
     // side's physical load and weight compose with the map and carry
     // the Nanson factor J_Sigma (sigma and the water operator are per
-    // referential area: quasi_static_models.tex, the referential
-    // sea-level subsection); the interior relabelling fixes the
-    // surface, so there the sides share the plain data.
+    // referential area); the interior relabelling fixes the surface,
+    // so there the sides share the plain data.
     Coefficient* sigma_use = &sigma;
     Coefficient* w_use = nullptr;
     Coefficient* jac_use = nullptr;

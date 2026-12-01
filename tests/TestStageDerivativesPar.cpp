@@ -137,6 +137,9 @@ struct Case {
   Coefficient* load_shape = nullptr;
   const Array<int>* surface = nullptr;
   bool kernels = true;
+  // The tolerance of the tangent against differences: the differences'
+  // own noise is what it must clear.
+  real_t fd_tol = 1e-5;
 };
 
 // The solver's own run; the node's displacement the unrelaxed solve for
@@ -234,7 +237,8 @@ void Run(const Case& c, const Scheme& scheme, int route,
       std::cout << label << ", " << names[p] << ": tangent " << tangent_dJ[p][0]
                 << " differences " << fd << " | ratio - 1 = " << err << "\n";
     }
-    Check(err, 1e-5, label + ": the tangent against differences, " + names[p]);
+    Check(err, c.fd_tol,
+          label + ": the tangent against differences, " + names[p]);
   }
 
   auto twin = c.make(rheology0, false, route);
@@ -569,6 +573,10 @@ void GravitatingBall() {
   c.chi = &chi;
   c.steps = {0.4, 0.8};
   c.g = &g;
+  // The derivative is 2e-5 of two objectives solved to 1e-11: the
+  // differences move between 2e-7 and 1.4e-5 from run to run and device
+  // to device, the tangent not at all.
+  c.fd_tol = 1e-4;
   Run(c, TwoStage(), 0, {}, false);
   Run(c, TwoStage(), 2, {2}, true);
 }

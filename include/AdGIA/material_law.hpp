@@ -1,8 +1,7 @@
 /**
  * @file material_law.hpp
  * @brief Hyperelastic laws about a given equilibrium state, and the
- * coefficients that evaluate them at a deformation
- * (doc/methods/finite_strain.md).
+ * coefficients that evaluate them at a deformation.
  *
  * The reference configuration is the given equilibrium. With
  * @f$\mathbf F@f$ the deformation gradient from it and

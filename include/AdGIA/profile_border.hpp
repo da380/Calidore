@@ -3,8 +3,7 @@
  * @brief The profile border of the Dahlen closure: the closure of an
  * eliminated hydrostatic fluid region in its dual form, in which the one
  * unknown per region is the perturbation of the fluid's pressure profile,
- * a function of the level of the background potential
- * (doc/methods/profile_border.md).
+ * a function of the level of the background potential.
  *
  * With @f$c = \Phi_0@f$ the level, @f$\hat\rho(c)@f$ and
  * @f$\hat\kappa(c)@f$ the fluid's density and bulk modulus, and the

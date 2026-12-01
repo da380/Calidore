@@ -175,8 +175,7 @@ LinearQuasiStaticMixedSelfGravitatingProblem::
         "bdr_attributes.Max().");
     // The CMB-approximation ladder: a non-Full treatment owns its
     // degradations, so the fields it prescribes must be left at their
-    // defaults (the ladder is defined in doc/methods/quasi_static_models.tex,
-    // "Fluid regions and the ladder of CMB approximations").
+    // defaults.
     if (f.treatment == FluidRegion::Treatment::Full) {
       MFEM_VERIFY(f.uniform_density == 0.0,
                   "LinearQuasiStaticMixedSelfGravitatingProblem: "
@@ -1091,7 +1090,7 @@ real_t LinearQuasiStaticMixedSelfGravitatingProblem::SurfaceIntegralOnMarker(
 
 DenseMatrix LinearQuasiStaticMixedSelfGravitatingProblem::ModelInertiaTensor() {
   MFEM_VERIFY(dim_ == 3, "ModelInertiaTensor: 3-D only.");
-  // Whole-body (G9 of doc/theory/dahlen_closure.tex): the solid over the
+  // Whole-body: the solid over the
   // displacement SubMesh, every fluid region's hydrostatic density over
   // the parent's fluid elements. phi_e = id on this class.
   DenseMatrix I(3);
@@ -2230,8 +2229,7 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveLinearSystem(
       // the SAME pairing as the potential — the discrete
       // int N_i(Phi0) psi_k dV, the nu column against the psi
       // interpolant — and the omega rows gain the transposes by the
-      // symmetry of the functional (doc/theory/dahlen_closure.tex,
-      // "Rotation"). This is the -f' part of the fluid's inertia
+      // symmetry of the functional. This is the -f' part of the fluid's inertia
       // perturbation that the reduction alone lacks.
       rot_level_nu_.clear();
       for (const auto& L : level_) {
@@ -3142,8 +3140,7 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveUnbordered(
 
 
 // ---------------------------------------------------------------------------
-// The level border (SetLevelBorder): doc/theory/dahlen_closure.tex, "The closure in
-// the cumulative-volume variable" and "Implementation".
+// The level border (SetLevelBorder).
 
 namespace {
 

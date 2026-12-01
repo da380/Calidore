@@ -33,13 +33,12 @@ stepping and its derivative (`discrete_adjoint.hpp`,
 `discrete_second_order.hpp`, gated by identities with the tangent and
 by symmetry), the method a user option; and the measurement layer, each
 observable yielding its value and its adjoint dual, so a data vector and
-an adjoint force come from one definition (`measurement.hpp`,
-`doc/methods/adjoints.md`). The library is under active development and is not yet
+an adjoint force come from one definition (`measurement.hpp`). The library is under active development and is not yet
 user-facing: interfaces move.
 
 **Fluid regions.** For coupled elasto-gravity problems with fluid regions
 on a hydrostatic background, Dahlen's mixed formulation closed by the
-level border (`SetLevelBorder`, `doc/theory/dahlen_closure.tex`) is the static
+level border (`SetLevelBorder`) is the static
 method, at every degree and on any geometry with level walls. The Maxwell
 relaxation of the fluid (`SetFluid`'s default treatment) is the general
 dissipative route — any geometry, any stratification, any number of

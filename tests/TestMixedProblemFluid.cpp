@@ -442,10 +442,8 @@ TEST_P(MixedProblemFluidTest, LoadPotentialIgnoresTheFluidMass) {
 }
 
 // The approximate CMB conditions of the GIA literature are degenerate
-// cases of the FluidRegion machinery (doc/methods/self_gravitation.md, "The CMB
-// approximations of the GIA literature"; the ladder is defined in
-// doc/methods/quasi_static_models.tex, "Fluid regions and the ladder of CMB
-// approximations"): 'uniform' = constant interface density with the fluid
+// cases of the FluidRegion machinery:
+// 'uniform' = constant interface density with the fluid
 // mass term dropped, 'winkler' = uniform without the interface potential
 // coupling. Both stay symmetric (the two solvers agree), and both
 // move the answer.

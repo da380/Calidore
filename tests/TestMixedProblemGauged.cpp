@@ -10,12 +10,11 @@
   layers, the outer core has its bulk modulus and no shear, and
   SetFluid's gauge treatment supplies the penalty and the Tikhonov refinement;
   no FluidRegions, so the interface terms (F2)-(F3) and the fluid mass term
-  never enter (doc/methods/gauged_fluid.md).
+  never enter.
 
   The reference is the Dahlen path of TestMixedProblemFluid. The two
   formulations describe the same physics when the fluid is materially
-  barotropic (doc/methods/gauged_fluid.md, "Equivalence and the Adams-Williamson
-  condition"), so
+  barotropic, so
   the fluid's bulk modulus is built from the Adams-Williamson condition
   kappa = rho^2 |grad Phi0| / |drho/dr| on the problem's own discrete
   background gravity (N^2 = 0); with the test's linear density profile the
@@ -34,8 +33,7 @@
   - A uniform tidal gradient psi = a.x loads exactly a rigid mode of the
     whole body, fluid included, so the response in the solid must stay
     small: a sign check on the fluid's gravity and coupling terms. This is
-    the worst case for the gauged fluid (doc/methods/gauged_fluid.md, "Gauge
-    fixing: penalty plus iterated refinement"): the leakage is ~3% of a
+    the worst case for the gauged fluid: the leakage is ~3% of a
     comparable surface-load response, bounded here by 5%, not the
     rigid-residual level the Dahlen path reaches.
   - The 3-D gauged problem solves and its refinement residuals contract.
@@ -139,8 +137,7 @@ double RelDiff(const GridFunction& a, const GridFunction& b) {
 // The Dahlen path closed by the level border (SetLevelBorder) under the
 // uniform load: the outer core carries the same Adams-Williamson bulk
 // modulus as the gauged body, so at degree 0 the two must now agree
-// (doc/theory/dahlen_closure.tex, "The closure in the cumulative-volume
-// variable": at l = 0 the bordered system is the welded compressible
+// (at l = 0 the bordered system is the welded compressible
 // fluid in a different assembly).
 struct DahlenBorderCase {
   std::unique_ptr<Mesh> parent;
@@ -262,8 +259,7 @@ TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder2D) {
   ExpectDegree0Agreement(2, 2, 16, 1.5e-1);
 }
 
-// The fluid block's energy (doc/theory/dahlen_closure.tex, "Existence,
-// uniqueness and stability"): the closure's quadratic form J[V] at zero
+// The fluid block's energy: the closure's quadratic form J[V] at zero
 // potential is coercive for D <= 0 — a theorem — and only a check for
 // D > 0. The canned outer core is Adams-Williamson at scale 1 (D = 0),
 // where the smallest eigenvalue of the border's fluid block must be

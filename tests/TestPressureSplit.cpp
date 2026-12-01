@@ -3,7 +3,7 @@
 
 /*
   Tests for the pressure-split (u, p) solve of the clamped quasi-static
-  problem (SetPressureSplitSolver; see doc/methods/pressure_split.tex).
+  problem (SetPressureSplitSolver).
 
   - Constant strain: with u = A x prescribed on the whole boundary the
     Taylor-Hood pair represents the state exactly, so the split solve

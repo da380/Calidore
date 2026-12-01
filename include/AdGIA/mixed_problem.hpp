@@ -153,7 +153,7 @@ class DomainVectorGradVectorIntegrator;
  * interface term is reassembled with it, harmlessly); the potential block,
  * the coupling and the DtN are built once.
  *
- * **The level border** (SetLevelBorder(); doc/theory/dahlen_closure.tex). The
+ * **The level border** (SetLevelBorder()). The
  * reduction above leaves one free function of @f$\Phi_0@f$ per fluid
  * region --- the degree-0 hole on a sphere, every degree off it --- and
  * the border closes it: per region, nodal unknowns on a grid in
@@ -168,8 +168,8 @@ class DomainVectorGradVectorIntegrator;
  * through AddLevelBorderForce(), and the border can read its levels off
  * an analytic background (SetLevelBorder(levels, true, grad_phi0)).
  *
- * **Gauged fluid regions** (the alternative to Dahlen's treatment above;
- * see doc/methods/gauged_fluid.md). Instead of FluidRegions, the fluid attributes
+ * **Gauged fluid regions** (the alternative to Dahlen's treatment above).
+ * Instead of FluidRegions, the fluid attributes
  * join the displacement SubMesh: the rheology gives them their bulk modulus
  * with zero shear, @p density covers them, and SetFluid() adds the
  * gauge shear penalty and the Tikhonov refinement of
@@ -255,8 +255,7 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
    * when @p mgw_prec is set). The KKT solve is always MINRES; the call is
    * refused under SchurCG. Not the production path: under the available
    * block-diagonal preconditioners MINRES reaches mesh-level physics but
-   * does not converge algebraically at acceptable cost (see
-   * doc/methods/quasi_static_models.tex, "The exact-gauge KKT alternative").
+   * does not converge algebraically at acceptable cost.
    *
    * @param fluid_marker Element attributes of the fluid (as for
    * SetFluid()).
@@ -389,9 +388,7 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
 
   /**
    * @brief Gravitationally self-consistent water load with a frozen
-   * shoreline — the condensed sea-level equation
-   * (derivation: doc/methods/quasi_static_models.tex, "The sea-level equation,
-   * rotation, and shoreline migration").
+   * shoreline — the condensed sea-level equation.
    *
    * With the ocean weight @f$w = \rho_w C_0/g@f$ and the surface trace
    * @f$\tau = u\cdot\nabla\Phi_0 + \phi@f$, the load
@@ -437,9 +434,8 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
   mfem::real_t UniformPotentialTerm() const { return phi_g_; }
 
   /**
-   * @brief Rotational feedback inside the solve (see doc/methods/quasi_static_models.tex,
-   * "The sea-level equation, rotation, and shoreline migration"): the angular-velocity border of the
-   * traditional theory, solved jointly with the water load's
+   * @brief Rotational feedback inside the solve: the angular-velocity
+   * border of the traditional theory, solved jointly with the water load's
    * @f$\Phi_g@f$ border by a small block elimination.
    *
    * The border columns are the centrifugal coupling @f$T(\psi_k,
@@ -535,8 +531,7 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
 
   /**
    * @brief The level border: Dahlen's closure completed on the level
-   * foliation of @f$\Phi_0@f$ (doc/theory/dahlen_closure.tex, "The closure in
-   * the cumulative-volume variable" and "Implementation"). The
+   * foliation of @f$\Phi_0@f$. The
    * reduction alone leaves one free function of @f$\Phi_0@f$ per fluid
    * region and so returns an arbitrary member of a family at degree 0
    * (and, off the sphere, at every degree); the border adds, per
@@ -660,7 +655,7 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
   /**
    * @brief Close the eliminated fluid regions by the profile border,
    * the dual form of the closure that SetLevelBorder() solves in its
-   * primal form (profile_border.hpp; doc/methods/profile_border.md).
+   * primal form (profile_border.hpp).
    *
    * Per region the unknown is the perturbation of the fluid's pressure
    * profile, a function of the level of @f$\Phi_0@f$: one number on a

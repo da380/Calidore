@@ -134,8 +134,7 @@ struct MaxwellRelaxationOptions {
  * interfaces with the solid. Consumed by
  * LinearQuasiStaticMixedSelfGravitatingProblem (the full treatment ladder
  * below) and by LinearQuasiStaticReferentialSelfGravitatingProblem
- * (Treatment::Full only; doc/theory/dahlen_closure.tex, "A general pre-stressed
- * solid").
+ * (Treatment::Full only).
  *
  * - @p attributes: the parent-mesh attributes of the fluid (not part of the
  *   displacement SubMesh).
@@ -163,9 +162,7 @@ struct MaxwellRelaxationOptions {
  *   and the fluid presses on the solid through the buoyancy term alone
  *   (a "Winkler foundation").
  * - @p treatment: a named rung of the CMB-approximation ladder
- *   (doc/methods/quasi_static_models.tex, "Fluid regions and the ladder of CMB
- *   approximations"; doc/methods/self_gravitation.md, "The CMB approximations of
- *   the GIA literature"; the benchmark option `-cmb` is this enum). A
+ *   (the benchmark option `-cmb` is this enum). A
  *   non-Full treatment owns its degradations: it refuses a user-supplied
  *   @p density_gradient, UniformCore and Winkler refuse a user-supplied
  *   @p interface_density and require @p uniform_density > 0, and
@@ -248,8 +245,7 @@ struct GaugePenaltyOptions {
  * relabelling-gauge penalty of the gauge treatment,
  * and the per-step effective shear
  * @f$\gamma\hat Q@f$ of the Maxwell step at
- * @f$\epsilon = 1/(1+\beta)@f$. Reference: doc/methods/gauged_fluid.md
- * (gauge treatment), doc/theory/static_fluid_core.tex (Maxwell relaxation).
+ * @f$\epsilon = 1/(1+\beta)@f$.
  *
  * Owns the attribute marker, the scaled coefficients, the penalty
  * integrator (borrowed, not owned, by the problem's combined solver
@@ -718,8 +714,7 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
    * @f$\kappa@f$, so the regimes that degrade the primal preconditioner —
    * near incompressibility, and effective shear moduli collapsed by
    * @f$\Delta t \gg \tau@f$ viscosity contrasts — move into the Schur
-   * block, where a weighted mass matrix absorbs them (see
-   * doc/methods/pressure_split.tex).
+   * block, where a weighted mass matrix absorbs them.
    *
    * Scope: the clamped solid and the free (traction) solid, whose rigid
    * modes are projected out of the displacement block (they are
@@ -1583,7 +1578,7 @@ class LinearQuasiStaticClampedProblem : public LinearQuasiStaticProblemBase {
   void UpdateBoundaryValues(mfem::real_t t) override;
 
   // The base solve path with essential conditions and no extra solver
-  // machinery: the pressure split's home (doc/methods/pressure_split.tex).
+  // machinery: the pressure split's home.
   bool SupportsPressureSplit() const override { return true; }
 
  private:

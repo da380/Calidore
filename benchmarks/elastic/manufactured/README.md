@@ -94,8 +94,7 @@ rotation: a separate derivation), and the viscoelastic stepping.
 closed fluid core, and the loads that make them the solution of the
 bordered weak form of the Dahlen closure as the class builds it (the
 mixed form with (F1)–(F3), plus the level border's rows in its unknowns
-U, s, ν on the level interval and the wall multiplier λ;
-`doc/theory/dahlen_closure.tex`, "Implementation"). The geometry is that of
+U, s, ν on the level interval and the wall multiplier λ). The geometry is that of
 `data/earth_fluidcore_3d.msh` (CMB at 0.5467, buffer to 1.2); the core
 is stably stratified, ρ = ρ_c(1 − βr²) with κ_f = 10 (D < 0 throughout,
 N² > 0 away from the centre); the shell has the solid family's moduli
@@ -118,8 +117,7 @@ harmonic polynomials of degree ≥ 1 plus (b² − r²) times an odd function,
 so its level integral is Φ̄ = A a₀. The border functions are chosen
 freely (polynomials in r²), so every row carries a source. Three
 dimensions only: the class's two-dimensional removal of the potential's
-constant is not a null-space fact once a fluid is present
-(`doc/methods/self_gravitation.md`, section 5), and no field can match it.
+constant is not a null-space fact once a fluid is present, and no field can match it.
 
 `./manufacture_fluid --check` evaluates both sides of every row's weak
 identity by quadrature, with random polynomial tests on the ball and
@@ -332,8 +330,7 @@ far size 2h), MINRES to 1e-11, relative L2 errors of u, of the stress
 
 **Order 1 does not converge on curved geometry** (2-D: u 4.9e-2, 4.6e-2,
 4.5e-2 at h 0.1, 0.05, 0.025; 3-D slowly, rates 1.4 and 0.7): the rigid
-rotations of an order-2 geometry are not in the order-1 space
-(`doc/methods/self_gravitation.md`, "Element order on curved meshes"). Use a
+rotations of an order-2 geometry are not in the order-1 space. Use a
 displacement order at least that of the geometry.
 
 **The background gravity limits the displacement to O(h^p).** The class

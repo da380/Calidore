@@ -38,7 +38,7 @@ exchange file has the same time column) are hit exactly. `-tide` evolves
 the tidal forcing as well.
 
 On a model with a fluid layer `-level-border <n>` closes the Dahlen
-fluid by the level border of `doc/theory/dahlen_closure.tex` (the default
+fluid by the level border (the default
 static route), so that the degree-0 history is benchmarked; without it
 the naked reduction's degree 0 is wrong by design. The results file
 records `"level_border"`.

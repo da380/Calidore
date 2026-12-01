@@ -1,13 +1,11 @@
 # Relabelling
 
-The aspherical verification (`doc/methods/mappings.md`): the same spherical
+The aspherical verification: the same spherical
 physical problem described from laterally relabelled coordinates, so the
 pyslfp reference stays exact while every mapped code path acts. The
 interior relabelling (`common/relabelling.hpp`) is the identity, with
 identity gradient, on every interface and on and outside the surface, and
-genuinely three-dimensional in between. The maps, the tests and the
-measured results are in `doc/benchmarks/benchmarks.tex` (section "The relabelling
-family"). Three legs:
+genuinely three-dimensional in between. Three legs:
 
 ```
 cd <build>/benchmarks/love_numbers

@@ -6,9 +6,7 @@
 // under a degree-2 surface mass load, solved through
 //
 //   1. dahlen / Schur CG        the Eulerian formulation with the fluid
-//                               eliminated (doc/methods/quasi_static_models.tex,
-//                               "Fluid regions and the ladder of CMB
-//                               approximations"): the potential block is
+//                               eliminated: the potential block is
 //                               eliminated and CG runs on the symmetric
 //                               Schur complement in the displacement
 //                               (positive on the complement of the rigid
@@ -38,8 +36,8 @@
 //                               the SOLID increment, beta escalation on
 //                               stagnation — no gauge refinements, no
 //                               slip machinery, works on any geometry;
-//   6. slip                     the slipping fluid-solid interface
-//                               (doc/methods/slip_interface.tex): broken
+//   6. slip                     the slipping fluid-solid interface:
+// broken
 //                               displacement pair, single-valued zeta,
 //                               the normal-jump constraint by penalty +
 //                               augmented Lagrangian — every AL iteration

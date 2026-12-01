@@ -22,13 +22,13 @@ map amplitude (_map<A>), the Schur solver (_schur) and, for the
 Love-number results, --combined, in that order.
 
 On the fluid models the Dahlen method closes the fluid by the profile
-border by default (doc/methods/profile_border.md; `--profile-border 6`,
+border by default (`--profile-border 6`,
 results_o<p>_pb6.json), so that its degree 0 is benchmarked. The border
 reads the stratification of each fluid layer from the case's model file,
 where the model states it (`bullen_excess`); the driver refuses a layer
 that states none. `--level-border 16` adds the level border, the primal
-form of the same closure (doc/theory/dahlen_closure.tex;
-results_o<p>_lb16.json), and `--level-border 0` the naked reduction,
+form of the same closure
+(results_o<p>_lb16.json), and `--level-border 0` the naked reduction,
 whose degree 0 is the exhibited defect; `--profile-border 0` leaves the
 profile border out. The non-full CMB treatments run the naked reduction.
 The referential closure is the level border, at the `--level-border`
@@ -197,14 +197,14 @@ def main() -> None:
                    choices=("full", "nomass", "uniform", "winkler"),
                    default=["full"],
                    help="Dahlen-path fluid-interface treatments to run, "
-                        "one results file each (doc/methods/self_gravitation.md); "
+                        "one results file each; "
                         "non-full results carry the choice as a suffix, "
                         "and cmb_report.py compares their cost and "
                         "accuracy")
     p.add_argument("--level-border", type=int, nargs="+", default=None,
                    metavar="N",
                    help="level-border closures of the Dahlen method on the "
-                        "fluid models (doc/theory/dahlen_closure.tex), one results "
+                        "fluid models, one results "
                         "file each beside the profile border's: N nodes "
                         "per fluid region, 0 the naked reduction whose "
                         "degree 0 is the exhibited defect (default: "
@@ -212,7 +212,7 @@ def main() -> None:
     p.add_argument("--profile-border", type=int, nargs="+", default=None,
                    metavar="D",
                    help="profile-border closures of the Dahlen method on "
-                        "the fluid models (doc/methods/profile_border.md), "
+                        "the fluid models, "
                         "one results file each: polynomial degree D on "
                         "each stratified layer, 0 for none (default: 6; "
                         "the solid models, the other methods and the "

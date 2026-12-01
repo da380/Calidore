@@ -1,7 +1,6 @@
 /**
  * @file nonlinear_problem.hpp
- * @brief Static problems at finite strain about a given equilibrium
- * (doc/methods/finite_strain.md).
+ * @brief Static problems at finite strain about a given equilibrium.
  */
 
 #pragma once
@@ -213,7 +212,7 @@ class NonlinearClampedProblem {
  *     \nabla\zeta\rangle\,dV + \int_{\partial B}\sigma\,\zeta\,dS ,
  * @f]
  * the third integral over the ball with the exterior's energy on its
- * sphere (doc/theory/gravitating_elasticity.md, §3.1). The load is a
+ * sphere. The load is a
  * surface mass @f$\sigma@f$ per unit reference area, carried by the
  * points of the surface: it enters through the potential alone, and that
  * is exact at finite strain. Stationarity in @f$\zeta@f$ is Poisson's
@@ -239,7 +238,7 @@ class NonlinearClampedProblem {
  * the tangent as NonlinearClampedProblem does (NewtonOptions).
  *
  * Built for a solid body (no fluid regions). Serial or parallel by the
- * spaces. See doc/methods/finite_strain.md.
+ * spaces.
  */
 class NonlinearSelfGravitatingProblem {
  public:

@@ -9,9 +9,8 @@ direct potential, geodetic sign) and the geodetic tidal numbers h l k
 code (k'_1 = -1 identically). Degree 0 of AdGIA's Dahlen fluid is
 benchmarked when the run closes the fluid by a border: the profile
 border (`love_benchmark -profile-border <d>`, the default of the
-love_numbers family's `run` script on the fluid models;
-`doc/methods/profile_border.md`) or the level border (`-level-border <n>`;
-`doc/theory/dahlen_closure.tex`);
+love_numbers family's `run` script on the fluid models)
+or the level border (`-level-border <n>`);
 the naked reduction (no border; `run --level-border 0`) has a degree 0 that is wrong by
 design, exhibited rather than benchmarked, and `from_results` writes it
 as NaN. The Maxwell-core route also carries degree 0, at a cost.
@@ -83,5 +82,4 @@ Columns `l hp lp kp hT lT kT`, dimensionless:
   The naked Dahlen degree 0 is wrong by design: h'_0 = −0.5223 against
   pyslfp's −0.12972, k'_0 = −2.20 against 0. The Maxwell core gets h'_0
   to 4.4e-3, at 17 times Dahlen's wall time. Closed by a border the
-  Dahlen degree 0 is benchmarked (`../../love_numbers/README.md`;
-  `doc/methods/profile_border.md`).
+  Dahlen degree 0 is benchmarked (`../../love_numbers/README.md`).

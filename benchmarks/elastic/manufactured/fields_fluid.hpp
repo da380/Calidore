@@ -7,7 +7,7 @@
  * 
  * Writes `fields_fluid.hpp`: the exact fields of a two-layer ball whose
  * core is a stably stratified fluid closed by the level border (the
- * Dahlen closure, doc/theory/dahlen_closure.tex, "Implementation"), and the loads
+ * Dahlen closure), and the loads
  * that make them the solution of the bordered weak form of
  * LinearQuasiStaticMixedSelfGravitatingProblem with SetLevelBorder, as C++
  * functions, in three dimensions. The derivation is symbolic (sympy), as
@@ -24,7 +24,7 @@
  * points outwards). The levels are the spheres
  * r = const; c = Phi0(r) runs over [c_min, c_w] = [Phi0(0), Phi0(b)] in F,
  * and c -> r is closed form (Phi0 is a quadratic in r^2 in F). The level
- * integrals (doc/theory/dahlen_closure.tex, eq. coarea) are
+ * integrals are
  * 
  *   A(c) = oint_{r(c)} dS / g = 4 pi r^2 / g(r),     h_bar(c) = oint h dS / g,
  * 
@@ -60,7 +60,7 @@
  * 
  * rho_F the fluid-side density at the wall. These are, term by term, the
  * blocks the class assembles: the mixed operator with (F1)-(F3)
- * (doc/methods/self_gravitation.md, "Bilinear form") plus the level border of
+ * plus the level border of
  * src/level_border.cpp (eq. L-built): K_UU = int kappa N_i' N_j' / A dc,
  * K_Us = int rho N_i' N_j dc, K_Unu = int N_i N_j dc, K_ss = -int_F rho'
  * N_i(Phi0) N_j(Phi0) dV = -int rho' A N_i N_j dc, K_snu = int_F N_i(Phi0)
@@ -117,7 +117,7 @@
  * - No two-dimensional family: the class regularises the 2-D potential by
  *   removing the constant (a Euclidean projection on the true dofs, and a
  *   uniform flux added to the potential load), which with a fluid is not
- *   a null-space fact (doc/methods/self_gravitation.md, section 5); the 2-D
+ *   a null-space fact; the 2-D
  *   bordered solve then differs from the continuum at the level of a
  *   constant, which no field can be manufactured to match.
  * 

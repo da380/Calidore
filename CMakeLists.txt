@@ -82,7 +82,7 @@ endif()
 include(FetchContent)
 FetchContent_Declare(planetmodel
     GIT_REPOSITORY https://github.com/da380/planetmodel.git
-    GIT_TAG        v2.2.0
+    GIT_TAG        v3.0.0
     SOURCE_SUBDIR  cpp)
 if(USE_MPI)
     get_filename_component(_mpi_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)

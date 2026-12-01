@@ -18,10 +18,7 @@ spherical geometry), which the quasi-static elastic benchmarks
 ~1e-10, so that a mismatch is the code's. The Love-number histories
 remain the integrated test of the whole self-gravitating machinery.
 
-`doc/benchmarks/benchmarks.tex` (section "The viscoelastic family") describes all
-four — problems, references, the mathematics of the comparisons — with
-the measured results; `doc/methods/viscoelasticity.md` ("Time stepping") describes
-the integrators and how to choose between them. The campaign runs the box
+The campaign runs the box
 and sphere sub-families as its opt-in stages `viscoelastic_box` and
 `viscoelastic_sphere`; the Love-number histories are run by hand
 (`love/README.md`). Every script

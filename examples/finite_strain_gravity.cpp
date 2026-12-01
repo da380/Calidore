@@ -3,7 +3,7 @@
 //
 // A self-gravitating ball under a surface mass, at finite strain: the
 // static problem of NonlinearSelfGravitatingProblem
-// (AdGIA/nonlinear_problem.hpp, doc/methods/finite_strain.md) on a
+// (AdGIA/nonlinear_problem.hpp) on a
 // homogeneous body in hydrostatic equilibrium, with the quadratic law
 // about that state, over a ladder of loads. For each load it prints the
 // mean radial displacement of the surface in the linear problem and in

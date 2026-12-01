@@ -1,9 +1,7 @@
 // ============================================================================
 // relabelling.hpp
 //
-// The relabelled (mapped) 3-D benchmark's local pieces (doc/methods/mappings.md;
-// doc/benchmarks/benchmarks.tex, "The relabelling family" and "The perturbation
-// family"):
+// The relabelled (mapped) 3-D benchmark's local pieces:
 //
 //  - RadialProfiles: the model's exact radial fields, read from the
 //    radial_profiles.txt that make_case.py writes (Chebyshev points of

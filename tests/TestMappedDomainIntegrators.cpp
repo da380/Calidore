@@ -1,5 +1,4 @@
-// Pull-back identity tests (doc/methods/mappings.md, "The discrete
-// change-of-variables identity") for the generalised domain integrators of bilininteg.hpp: for a smooth
+// Pull-back identity tests for the generalised domain integrators of bilininteg.hpp: for a smooth
 // non-polynomial mapping interpolated on the mesh's geometric space, with
 // referential coefficients (physical fields composed with the interpolated
 // mapping) and one integration rule on both sides, each mapped integrator

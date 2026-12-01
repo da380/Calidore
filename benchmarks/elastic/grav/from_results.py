@@ -9,8 +9,8 @@ fluid to the naked reduction (no border: neither `"profile_border"` nor
 `"level_border"` positive in the JSON): there the method is wrong by
 design (the exhibited values stay in the JSON), and the exchange file
 carries what is benchmarked.  A run closed by the profile border
-(`-profile-border <d>`, doc/methods/profile_border.md) or the level border
-(`-level-border <n>`, doc/theory/dahlen_closure.tex) keeps its degree 0.  The numbers are
+(`-profile-border <d>`) or the level border
+(`-level-border <n>`) keeps its degree 0.  The numbers are
 copied, not recomputed: love_benchmark's load numbers are the
 conventional primed ones and its tidal numbers the geodetic ones already.
 
