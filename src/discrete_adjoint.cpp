@@ -10,18 +10,12 @@ namespace AdGIA {
 
 using namespace mfem;
 
-namespace {
-int InternalOrder(const ViscoelasticOperator& op) {
-  return const_cast<ViscoelasticOperator&>(op).InternalScalarSpace().FEColl()
-      ->GetOrder();
-}
-
 // The potential and border components of a solved twin: the duals of
 // those rows (the bordered system is symmetric), read as
 // TangentTrajectory::Record reads the tangent's.
-void ReadRowDuals(LinearQuasiStaticProblem& twin,
-                  std::unique_ptr<GridFunction>& phi, real_t& uniform,
-                  Vector& omega) {
+void detail::ReadRowDuals(LinearQuasiStaticProblem& twin,
+                          std::unique_ptr<GridFunction>& phi, real_t& uniform,
+                          Vector& omega) {
   phi.reset();
   uniform = 0.0;
   omega.SetSize(0);
@@ -31,15 +25,19 @@ void ReadRowDuals(LinearQuasiStaticProblem& twin,
     phi =
         detail::MakeGridFunction(const_cast<FiniteElementSpace*>(p.FESpace()));
     *phi = p;
+    phi->HostRead();
     uniform = g->UniformPotentialTerm();
     omega = g->AngularVelocity();
   }
 }
-}  // namespace
 
 DiscreteAdjointOperator::DiscreteAdjointOperator(
     LinearQuasiStaticProblem& twin, const ViscoelasticOperator& forward)
-    : ViscoelasticOperator(twin, InternalOrder(forward), forward.Map()) {
+    : ViscoelasticOperator(twin, forward) {
+  detail::VerifyDerivativeRoute(twin, forward, "DiscreteAdjointOperator");
+  MFEM_VERIFY(RefreshesModuliAtPoints() == forward.RefreshesModuliAtPoints(),
+              "DiscreteAdjointOperator: the twin does not hold its moduli "
+              "as the forward problem does.");
   MFEM_VERIFY(IsLinear() && TraceFree(),
               "DiscreteAdjointOperator: linear isotropic rheologies.");
   MFEM_VERIFY(Map() == StrainMap::Galerkin,
@@ -52,31 +50,12 @@ DiscreteAdjointOperator::DiscreteAdjointOperator(
 
 void DiscreteAdjointOperator::StrainMapTranspose(const Vector& x,
                                                  Vector& y) const {
-  // P = G^{-1} (x) M^{-1} is symmetric: apply G^{-1} across components,
-  // then M^{-1} per component, then B^T.
-  px_.SetSize(nd_ * nc_);
-  zb_.SetSize(nd_ * nc_);
-  for (int c = 0; c < nc_; c++) {
-    for (int p = 0; p < nd_; p++) {
-      real_t v = 0.0;
-      for (int cp = 0; cp < nc_; cp++) v += Ginv_(c, cp) * x[cp * nd_ + p];
-      px_[c * nd_ + p] = v;
-    }
-  }
-  Vector tc, pc;
-  for (int c = 0; c < nc_; c++) {
-    tc.MakeRef(zb_, c * nd_, nd_);
-    pc.MakeRef(px_, c * nd_, nd_);
-    Minv_->Mult(pc, tc);
-  }
-  y.SetSize(ufes_->GetVSize());
-  B_->MultTranspose(zb_, y);
+  ApplyStrainMapTranspose(x, y);
 }
 
 void DiscreteAdjointOperator::Coupling(const GridFunction& lambda,
                                        Vector& zeta) const {
-  zeta.SetSize(nd_ * nc_);
-  B_->Mult(lambda, zeta);
+  ApplyCoupling(lambda, zeta);
 }
 
 void DiscreteAdjointOperator::EngageStep(real_t dt) {
@@ -87,9 +66,10 @@ void DiscreteAdjointOperator::EngageStep(real_t dt) {
   }
 }
 
-void DiscreteAdjointOperator::NodeDual(ForwardTrajectory& forward,
+bool DiscreteAdjointOperator::NodeDual(ForwardTrajectory& forward,
                                        const AdjointForce& force, int n,
                                        real_t w, Vector& g) {
+  bool any = false;
   // The observation duals at node n: point terms at its time, continuous
   // terms with the trapezoid weight w. Potential and border duals go to
   // the slots directly (the solve is pending).
@@ -101,6 +81,7 @@ void DiscreteAdjointOperator::NodeDual(ForwardTrajectory& forward,
   g = 0.0;
   for (int i = 0; i < force.NumObservations(); i++) {
     if (std::abs(force.ObservationTime(i) - t) > tol) continue;
+    any = true;
     if (force.ObservationDualU(i).Size() > 0) g += force.ObservationDualU(i);
     if (force.ObservationOnPotential(i)) {
       MFEM_VERIFY(phi_slot_, "DiscreteAdjointOperator: no potential slot.");
@@ -118,6 +99,7 @@ void DiscreteAdjointOperator::NodeDual(ForwardTrajectory& forward,
     f = 0.0;
     force.EvalContinuous(t, f);
     g.Add(w, f);
+    any = true;
   }
   if (force.HasContinuousPotential() && w > 0.0) {
     MFEM_VERIFY(phi_slot_, "DiscreteAdjointOperator: no potential slot.");
@@ -126,7 +108,99 @@ void DiscreteAdjointOperator::NodeDual(ForwardTrajectory& forward,
     force.EvalContinuousPotential(t, f);
     f *= w;
     phi_slot_->AddPotentialForce(f);
+    any = true;
   }
+  return any;
+}
+
+bool DiscreteAdjointOperator::SolveRateDual(real_t t, const Vector* state_dual,
+                                            const Vector* g) {
+  UseUnrelaxedOperator();
+  problem_.AssembleForce(t);
+  if (state_dual) {
+    const int K = NumBranches();
+    Vector acc(nd_ * nc_), rhs;
+    acc = 0.0;
+    acc.HostReadWrite();
+    state_dual->HostRead();
+    for (int k = 0; k < K; k++) {
+      const real_t* yk = state_dual->GetData() + BranchOffset(k);
+      for (int q = 0; q < nd_; q++) {
+        const real_t it = itau0_[k][q];
+        for (int c = 0; c < nc_; c++) {
+          acc[c * nd_ + q] += it * yk[c * nd_ + q];
+        }
+      }
+    }
+    StrainMapTranspose(acc, rhs);
+    problem_.AddForce(rhs);
+  }
+  if (g) problem_.AddForce(*g);
+  return problem_.Solve();
+}
+
+void DiscreteAdjointOperator::RateTranspose(const GridFunction& lambda,
+                                            const Vector* state_dual,
+                                            Vector& out) const {
+  const int K = NumBranches();
+  Vector cb, ck;
+  Coupling(lambda, cb);
+  out.SetSize(Height());
+  out.HostWrite();
+  if (state_dual) state_dual->HostRead();
+  for (int k = 0; k < K; k++) {
+    ApplyBranchModulus(k, cb, ck);
+    const real_t* c = ck.HostRead();
+    const real_t* yk =
+        state_dual ? state_dual->GetData() + BranchOffset(k) : nullptr;
+    real_t* ok = out.GetData() + BranchOffset(k);
+    for (int q = 0; q < nd_; q++) {
+      const real_t it = itau0_[k][q];
+      for (int cc = 0; cc < nc_; cc++) {
+        const int j = cc * nd_ + q;
+        ok[j] = c[j] - (yk ? it * yk[j] : 0.0);
+      }
+    }
+  }
+}
+
+bool DiscreteAdjointOperator::SolveStageDual(real_t h, real_t t,
+                                             const Vector& Mbar) {
+  const int K = NumBranches();
+  SetEffectiveModulus(h, Scheme::BackwardEuler);
+  problem_.AssembleForce(t);
+  Vector acc(nd_ * nc_), rhs;
+  acc = 0.0;
+  acc.HostReadWrite();
+  Mbar.HostRead();
+  for (int k = 0; k < K; k++) {
+    const real_t* mk = Mbar.GetData() + BranchOffset(k);
+    for (int q = 0; q < nd_; q++) {
+      const real_t b = 1.0 - 1.0 / (1.0 + h * itau0_[k][q]);
+      for (int c = 0; c < nc_; c++) {
+        acc[c * nd_ + q] += b * mk[c * nd_ + q];
+      }
+    }
+  }
+  StrainMapTranspose(acc, rhs);
+  problem_.AddForce(rhs);
+  return problem_.Solve();
+}
+
+bool DiscreteAdjointOperator::ImplicitSolveTranspose(real_t h, real_t t,
+                                                     const Vector& b,
+                                                     Vector& x) {
+  if (!SolveStageDual(h, t, b)) return false;
+  // e_k (b_k + C_k B lambda): the dual of the state the step started from
+  // through its end state alone.
+  Vector ybar;
+  FormStartDual(h, b, problem_.Displacement(), ybar);
+  x.SetSize(Height());
+  const real_t* y = ybar.HostRead();
+  const real_t* bd = b.HostRead();
+  real_t* xd = x.HostWrite();
+  for (int j = 0; j < x.Size(); j++) xd[j] = y[j] + bd[j];
+  return true;
 }
 
 bool DiscreteAdjointOperator::Run(ForwardTrajectory& forward,
@@ -164,15 +238,20 @@ bool DiscreteAdjointOperator::Run(ForwardTrajectory& forward,
     }
     problem_.AssembleForce(forward.Time(n));
     NodeDual(forward, force, n, wL + wR, g);
-    // The internal duals of node n and the transported branch terms.
+    // The internal duals of node n and the transported branch terms
+    // (host loops: the vectors are claimed there).
     acc = 0.0;
+    acc.HostReadWrite();
     if (n < N) {
       const real_t dt = forward.Time(n + 1) - forward.Time(n);
       EnsureTrapezoidWeights(dt);
       Coupling(*lambda_[n + 1], cb);  // B lambda^{n+1}
       mu_[n].SetSize(Height());
+      mu_[n].HostWrite();
+      mu_[n + 1].HostRead();
       for (int k = 0; k < K; k++) {
         ApplyBranchModulus(k, cb, ck);  // C_k B lambda^{n+1}
+        ck.HostRead();
         Vector mu_next = Branch(mu_[n + 1], k);
         Vector mu_k = Branch(mu_[n], k);
         for (int c = 0; c < nc_; c++) {
@@ -188,6 +267,7 @@ bool DiscreteAdjointOperator::Run(ForwardTrajectory& forward,
     if (n > 0) {
       const real_t dt = forward.Time(n) - forward.Time(n - 1);
       EnsureTrapezoidWeights(dt);  // b_k of the step ending at n
+      mu_[n].HostRead();
       for (int k = 0; k < K; k++) {
         Vector mu_k = Branch(mu_[n], k);
         for (int c = 0; c < nc_; c++) {
@@ -203,7 +283,8 @@ bool DiscreteAdjointOperator::Run(ForwardTrajectory& forward,
     if (!problem_.Solve()) return false;
     lambda_[n] = detail::MakeGridFunction(ufes_);
     *lambda_[n] = problem_.Displacement();
-    ReadRowDuals(problem_, phi_dual_[n], uniform_dual_[n], omega_dual_[n]);
+    lambda_[n]->HostRead();  // read at points by the load duals and kernels
+    detail::ReadRowDuals(problem_, phi_dual_[n], uniform_dual_[n], omega_dual_[n]);
   }
   UseUnrelaxedOperator();
   return true;
@@ -224,6 +305,11 @@ DiscreteAdjointSolver::DiscreteAdjointSolver(
                                                        forward.Op());
 }
 
+DiscreteAdjointSolver::DiscreteAdjointSolver(
+    LinearQuasiStaticProblem& twin, const ViscoelasticOperator& forward) {
+  op_ = std::make_unique<DiscreteAdjointOperator>(twin, forward);
+}
+
 DiscreteAdjointOperator& DiscreteAdjointSolver::Operator() {
   MFEM_VERIFY(op_, "DiscreteAdjointSolver: the static configuration has no "
                    "transposed sweep.");
@@ -232,9 +318,26 @@ DiscreteAdjointOperator& DiscreteAdjointSolver::Operator() {
 
 bool DiscreteAdjointSolver::Run() {
   MFEM_VERIFY(force_, "DiscreteAdjointSolver: no force set.");
+  MFEM_VERIFY(!op_ || forward_, "DiscreteAdjointSolver: made for the kernels' "
+                                "assembly alone.");
   // The load duals belong to the previous duals.
   load_duals_.clear();
   load_dual_sum_.SetSize(0);
+  if (stages_) {
+    solves_.clear();
+    if (!op_->RunStages(*stages_, tableau_, *force_)) return false;
+    // The solves of the forward run that have a dual, in time's order: a
+    // node's unrelaxed solve where the force observes it, and every stage.
+    const int N = forward_->Size() - 1;
+    for (int n = 0; n <= N; n++) {
+      if (op_->HasLambda(n)) solves_.push_back(Solve{n, -1});
+      if (n == N) break;
+      for (int i = 0; i < stages_->NumStages(n); i++) {
+        solves_.push_back(Solve{n, i});
+      }
+    }
+    return true;
+  }
   return op_ ? op_->Run(*forward_, *force_) : RunStatic();
 }
 
@@ -277,10 +380,11 @@ bool DiscreteAdjointSolver::RunStatic() {
     }
     lambda_.push_back(detail::MakeGridFunction(&twin_->DisplacementSpace()));
     *lambda_.back() = twin_->Displacement();
+    lambda_.back()->HostRead();
     phi_dual_.emplace_back();
     uniform_dual_.push_back(0.0);
     omega_dual_.emplace_back();
-    ReadRowDuals(*twin_, phi_dual_.back(), uniform_dual_.back(),
+    detail::ReadRowDuals(*twin_, phi_dual_.back(), uniform_dual_.back(),
                  omega_dual_.back());
   }
   return true;
@@ -319,6 +423,9 @@ real_t DiscreteAdjointSolver::SumOverRanks(real_t local,
 }
 
 real_t DiscreteAdjointSolver::Directional(const TangentDirection& dir) {
+  if (stages_) {
+    return DirectionalStages(dir);
+  }
   return op_ ? DirectionalEvolution(dir) : DirectionalStatic(dir);
 }
 
@@ -345,7 +452,7 @@ real_t DiscreteAdjointSolver::DirectionalStatic(const TangentDirection& dir) {
 
 real_t DiscreteAdjointSolver::DirectionalEvolution(
     const TangentDirection& dir) {
-  MFEM_VERIFY(op_->Size() > 0, "DiscreteAdjointSolver: Run() first.");
+  MFEM_VERIFY(src_ && op_->Size() > 0, "DiscreteAdjointSolver: Run() first.");
   src_->SetDirection(dir);
   ForwardTrajectoryData data(*forward_);
   const int N = forward_->Size() - 1;
@@ -385,19 +492,32 @@ real_t DiscreteAdjointSolver::DirectionalEvolution(
 // --- the data surface load ---------------------------------------------------
 
 int DiscreteAdjointSolver::NumSolves() const {
+  if (stages_) return static_cast<int>(solves_.size());
   return op_ ? op_->Size() : static_cast<int>(lambda_.size());
 }
 
 real_t DiscreteAdjointSolver::SolveTime(int n) const {
   // Static: the load of the solved state, assembled at t = 0 as
   // TangentLinearSolver's static solve assembles it.
+  if (stages_) {
+    const Solve& s = solves_[n];
+    return s.stage < 0 ? forward_->Time(s.node)
+                       : stages_->GetStage(s.node, s.stage).t;
+  }
   return op_ ? forward_->Time(n) : 0.0;
 }
 
 void DiscreteAdjointSolver::DualState(int n, const GridFunction*& lambda,
                                       const GridFunction*& phi, real_t& uniform,
                                       const Vector*& omega) const {
-  if (op_) {
+  if (stages_ && solves_[n].stage >= 0) {
+    const Solve& s = solves_[n];
+    lambda = &op_->StageLambda(s.node, s.stage);
+    phi = op_->StagePotentialDual(s.node, s.stage);
+    uniform = op_->StageUniformDual(s.node, s.stage);
+    omega = &op_->StageOmegaDual(s.node, s.stage);
+  } else if (op_) {
+    if (stages_) n = solves_[n].node;
     lambda = &op_->Lambda(n);
     phi = op_->PotentialDual(n);
     uniform = op_->UniformDual(n);
@@ -635,7 +755,8 @@ class ScaledDensity : public Coefficient {
 void detail::IntegrateAgainstInternalBasis(Coefficient& density,
                                            FiniteElementSpace& ufes,
                                            FiniteElementSpace& sfes,
-                                           Vector& out) {
+                                           Vector& out,
+                                           const IntegrationRule* ir) {
   // The forward stiffness's own rule (ElasticityIntegrator: order
   // 2 OrderGrad of the displacement element), so that the dual paired
   // with a nodal direction is the derivative of the ASSEMBLED stiffness
@@ -645,7 +766,7 @@ void detail::IntegrateAgainstInternalBasis(Coefficient& density,
   const int order = 2 * T0.OrderGrad(ufes.GetFE(0));
   auto* integ = new DomainLFIntegrator(density);
   integ->SetIntRule(
-      &IntRules.Get(sfes.GetMesh()->GetElementGeometry(0), order));
+      ir ? ir : &IntRules.Get(sfes.GetMesh()->GetElementGeometry(0), order));
   lf->AddDomainIntegrator(integ);
   lf->Assemble();
   out.SetSize(lf->Size());
@@ -665,45 +786,47 @@ void DiscreteAdjointSolver::AddElastic(Kernel& kernel, const GridFunction& u,
   density.SetPair(u, lambda);
   ScaledDensity scaled(density, weight);
   Vector lf;
-  detail::IntegrateAgainstInternalBasis(
-      scaled, *const_cast<FiniteElementSpace*>(u.FESpace()),
-      op_->InternalScalarSpace(), lf);
-  if (nodal_scale) {
-    for (int q = 0; q < lf.Size(); q++) {
-      kernel.dual[q] += lf[q] * (*nodal_scale)[q];
-    }
-  } else {
-    kernel.dual += lf;
+  // With the moduli at the stiffness's points: its rule, whose points are
+  // the internal nodes.
+  FiniteElementSpace& ufes = *const_cast<FiniteElementSpace*>(u.FESpace());
+  const IntegrationRule* ir = nullptr;
+  if (op_->RefreshesModuliAtPoints()) {
+    ir = &IntRules.Get(ufes.GetMesh()->GetTypicalElementGeometry(),
+                       2 * ufes.GetMaxElementOrder() + op_->RuleExcess());
+  }
+  detail::IntegrateAgainstInternalBasis(scaled, ufes,
+                                        op_->InternalScalarSpace(), lf, ir);
+  lf.HostRead();
+  kernel.dual.HostReadWrite();
+  // Host loops throughout: the duals are added to at the nodes by host
+  // code, and a sum on the device would leave those values stale.
+  for (int q = 0; q < lf.Size(); q++) {
+    kernel.dual[q] += nodal_scale ? lf[q] * (*nodal_scale)[q] : lf[q];
   }
 }
 
-void DiscreteAdjointSolver::AssembleKernels() {
-  MFEM_VERIFY(op_->Size() > 0, "DiscreteAdjointSolver: Run() first.");
-  const int N = forward_->Size() - 1;
-  const int K = op_->NumBranches();
+void DiscreteAdjointSolver::AddUnrelaxedKernels(const GridFunction& u,
+                                                const GridFunction& lambda,
+                                                const Vector& state) {
+  // An unrelaxed solve (beta = 1, no weight derivative): the elastic
+  // densities and the branch term <B lambda, 2 delta mu_k m_k>.
   const int nd = op_->NumNodes(), nc = op_->NumComponents();
-  const Rheology& rh = op_->Problem().Rheology();
-  for (auto& kernel : kernels_) {
-    kernel.dual.SetSize(nd);
-    kernel.dual = 0.0;
-  }
-  Vector cb, dn, dn1, scale(nd);
-  // Node 0: the unrelaxed solve (beta = 1, no weight derivative) and the
-  // branch term <B lambda^0, 2 delta mu_k m_k^0>.
+  Vector cb;
   op_->EngageStep(0.0);
-  op_->Coupling(op_->Lambda(0), cb);
+  op_->Coupling(lambda, cb);
+  state.HostRead();
   for (auto& kernel : kernels_) {
     const int k = kernel.branch;
     switch (kernel.parameter) {
       case Parameter::Kappa:
       case Parameter::MuLongTerm:
-        AddElastic(kernel, forward_->Displacement(0), op_->Lambda(0), nullptr,
-                   nullptr);
+        AddElastic(kernel, u, lambda, nullptr, nullptr);
         break;
       case Parameter::Mu: {
-        AddElastic(kernel, forward_->Displacement(0), op_->Lambda(0), nullptr,
-                   nullptr);
-        Vector m0 = op_->Branch(forward_->State(0), k);
+        AddElastic(kernel, u, lambda, nullptr, nullptr);
+        Vector m0 = op_->Branch(state, k);
+        kernel.dual.HostReadWrite();
+        cb.HostRead();
         for (int q = 0; q < nd; q++) {
           real_t v = 0.0;
           for (int c = 0; c < nc; c++) v += cb[c * nd + q] * 2.0 * m0[c * nd + q];
@@ -715,77 +838,208 @@ void DiscreteAdjointSolver::AssembleKernels() {
         break;
     }
   }
-  // The steps n -> n+1: the effective solve at n+1 (its elastic
-  // densities with the weights beta_k and the weights' derivative), the
-  // branch sources paired with B lambda^{n+1}, the state source with
-  // mu^{n+1}.
-  for (int n = 0; n < N; n++) {
-    const real_t dt = forward_->Time(n + 1) - forward_->Time(n);
-    op_->EngageStep(dt);
-    const GridFunction& u1 = forward_->Displacement(n + 1);
-    const GridFunction& lam = op_->Lambda(n + 1);
-    forward_->Strain(n, dn);
-    forward_->Strain(n + 1, dn1);
-    op_->Coupling(lam, cb);
+}
+
+void DiscreteAdjointSolver::AddStepKernels(real_t dt, bool trapezoid,
+                                           const GridFunction& u1,
+                                           const GridFunction& lam,
+                                           const Vector& state0,
+                                           const Vector* dn, const Vector& dn1,
+                                           const Vector& dual1) {
+  // A solve with the effective operator of dt (engaged by the caller): its
+  // elastic densities with the weights beta_k and the weights' derivative,
+  // the branch sources paired with B lambda, the state source with the
+  // dual of the state the solve ends in. The weights (e, alpha, beta) are
+  // the exponential trapezoid's, or a backward Euler stage's (alpha = 0:
+  // nothing of the strain it starts at, dn unread).
+  const int nd = op_->NumNodes(), nc = op_->NumComponents();
+  const Rheology& rh = op_->Problem().Rheology();
+  Vector cb, scale(nd);
+  op_->Coupling(lam, cb);
+  auto weights = [trapezoid](real_t h, real_t& e, real_t& alpha, real_t& beta,
+                             real_t& de, real_t& da, real_t& db) {
+    if (trapezoid) {
+      detail::ExponentialTrapezoidWeights(h, e, alpha, beta);
+      detail::TrapezoidWeightDerivatives(h, de, da, db);
+    } else {
+      detail::BackwardEulerWeights(h, e, alpha, beta);
+      de = -e * e;
+      da = 0.0;
+      db = e * e;
+    }
+  };
+  for (auto& kernel : kernels_) {
+    const int k = kernel.branch;
+    if (kernel.parameter == Parameter::Kappa ||
+        kernel.parameter == Parameter::MuLongTerm) {
+      AddElastic(kernel, u1, lam, nullptr, nullptr);
+      continue;
+    }
+    const Vector& two_mu = op_->NodalBranchModulus(k);
+    const Vector& itau = op_->NodalInverseRelaxationTime(k);
+    state0.HostRead();
+    dual1.HostRead();
+    Vector mn = op_->Branch(state0, k);
+    Vector mu1 = op_->Branch(dual1, k);
+    const bool is_mu = kernel.parameter == Parameter::Mu;
+    // d(1/tau_q)/d(param_q): itau/mu for mu (fixed eta), -itau/eta for eta,
+    // with eta = mu / itau.
+    for (int q = 0; q < nd; q++) {
+      const real_t mu = 0.5 * two_mu[q];
+      scale[q] = is_mu ? itau[q] / mu : -itau[q] * itau[q] / mu;
+    }
+    if (is_mu) {
+      // The branch modulus in the effective stiffness: beta_k times the
+      // elastic density.
+      AddElastic(kernel, u1, lam, &op_->BetaCoefficient(k), nullptr);
+    }
+    // The weights' derivative in the stiffness: delta beta_k =
+    // -b' dt delta(1/tau): -2 mu_k dev:dev density, nodally scaled.
+    Vector dbeta_scale(nd);
+    for (int q = 0; q < nd; q++) {
+      real_t e, alpha, beta, de, da, db;
+      weights(dt * itau[q], e, alpha, beta, de, da, db);
+      dbeta_scale[q] = -db * dt * scale[q];
+    }
+    {
+      Kernel tmp{Parameter::MuLongTerm, k, Vector(nd)};
+      tmp.dual = 0.0;
+      AddElastic(tmp, u1, lam, &rh.BranchShearModulus(k), &dbeta_scale);
+      tmp.dual.HostRead();
+      kernel.dual.HostReadWrite();
+      for (int q = 0; q < nd; q++) kernel.dual[q] += tmp.dual[q];
+    }
+    // The nodal terms: the known-part branch source paired with
+    // B lambda, the state source with the dual.
+    kernel.dual.HostReadWrite();
+    cb.HostRead();
+    if (dn) dn->HostRead();
+    dn1.HostRead();
+    for (int q = 0; q < nd; q++) {
+      real_t e, alpha, beta, de, da, db;
+      weights(dt * itau[q], e, alpha, beta, de, da, db);
+      real_t v = 0.0;
+      for (int c = 0; c < nc; c++) {
+        const int i = c * nd + q;
+        const real_t d0 = dn ? (*dn)[i] : 0.0;
+        const real_t rel = de * mn[i] + da * d0;
+        const real_t st = rel + db * dn1[i];
+        // zeta: 2 delta mu (e m + a d) [mu only] + 2 mu dt dh' rel
+        if (is_mu) v += cb[i] * 2.0 * (e * mn[i] + alpha * d0);
+        v += cb[i] * two_mu[q] * dt * scale[q] * rel;
+        // s: dt dh' (de m + da d + db d1)
+        v += mu1[i] * dt * scale[q] * st;
+      }
+      kernel.dual[q] += v;
+    }
+  }
+}
+
+void DiscreteAdjointSolver::KernelRate(const GridFunction& u,
+                                       const GridFunction& lambda,
+                                       const Vector& m, const Vector* d,
+                                       const Vector* state_dual, Vector& rate) {
+  const int nd = op_->NumNodes(), nc = op_->NumComponents();
+  const int nk = NumKernels();
+  for (auto& kernel : kernels_) {
+    kernel.dual.SetSize(nd);
+    kernel.dual = 0.0;
+  }
+  AddUnrelaxedKernels(u, lambda, m);
+  if (state_dual) {
+    MFEM_VERIFY(d, "DiscreteAdjointSolver::KernelRate: the strain.");
+    m.HostRead();
+    d->HostRead();
+    state_dual->HostRead();
     for (auto& kernel : kernels_) {
-      const int k = kernel.branch;
-      if (kernel.parameter == Parameter::Kappa ||
-          kernel.parameter == Parameter::MuLongTerm) {
-        AddElastic(kernel, u1, lam, nullptr, nullptr);
+      if (kernel.parameter != Parameter::Mu &&
+          kernel.parameter != Parameter::Eta) {
         continue;
       }
+      const int k = kernel.branch;
+      const bool is_mu = kernel.parameter == Parameter::Mu;
       const Vector& two_mu = op_->NodalBranchModulus(k);
       const Vector& itau = op_->NodalInverseRelaxationTime(k);
-      Vector mn = op_->Branch(forward_->State(n), k);
-      Vector mu1 = op_->Branch(op_->Mu(n + 1), k);
-      const bool is_mu = kernel.parameter == Parameter::Mu;
-      // d(1/tau_q)/d(param_q): itau/mu for mu (fixed eta), -itau/eta for eta,
-      // with eta = mu / itau.
+      Vector mk = op_->Branch(m, k);
+      Vector yk = op_->Branch(*state_dual, k);
+      kernel.dual.HostReadWrite();
       for (int q = 0; q < nd; q++) {
+        // d(1/tau_q)/d(param_q), as AddStepKernels.
         const real_t mu = 0.5 * two_mu[q];
-        scale[q] = is_mu ? itau[q] / mu : -itau[q] * itau[q] / mu;
-      }
-      if (is_mu) {
-        // The branch modulus in the effective stiffness: beta_k times the
-        // elastic density.
-        AddElastic(kernel, u1, lam, &op_->BetaCoefficient(k), nullptr);
-      }
-      // The weights' derivative in the stiffness: delta beta_k =
-      // -b' dt delta(1/tau): -2 mu_k dev:dev density, nodally scaled.
-      Vector dbeta_scale(nd);
-      for (int q = 0; q < nd; q++) {
-        const real_t h = dt * itau[q];
-        real_t de, da, db;
-        detail::TrapezoidWeightDerivatives(h, de, da, db);
-        dbeta_scale[q] = -db * dt * scale[q];
-      }
-      {
-        Kernel tmp{Parameter::MuLongTerm, k, Vector(nd)};
-        tmp.dual = 0.0;
-        AddElastic(tmp, u1, lam, &rh.BranchShearModulus(k), &dbeta_scale);
-        kernel.dual += tmp.dual;
-      }
-      // The nodal terms: the known-part branch source paired with
-      // B lambda, the state source with mu.
-      for (int q = 0; q < nd; q++) {
-        const real_t h = dt * itau[q];
-        real_t e, alpha, beta, de, da, db;
-        detail::ExponentialTrapezoidWeights(h, e, alpha, beta);
-        detail::TrapezoidWeightDerivatives(h, de, da, db);
+        const real_t scale = is_mu ? itau[q] / mu : -itau[q] * itau[q] / mu;
         real_t v = 0.0;
         for (int c = 0; c < nc; c++) {
           const int i = c * nd + q;
-          const real_t rel = de * mn[i] + da * dn[i];
-          const real_t st = rel + db * dn1[i];
-          // zeta: 2 delta mu (e m + a d) [mu only] + 2 mu dt dh' rel
-          if (is_mu) v += cb[i] * 2.0 * (e * mn[i] + alpha * dn[i]);
-          v += cb[i] * two_mu[q] * dt * scale[q] * rel;
-          // s: dt dh' (de m + da d + db d1)
-          v += mu1[i] * dt * scale[q] * st;
+          v += yk[i] * ((*d)[i] - mk[i]);
         }
-        kernel.dual[q] += v;
+        kernel.dual[q] += scale * v;
       }
     }
+  }
+  rate.SetSize(nd * nk);
+  real_t* r = rate.HostWrite();
+  for (int i = 0; i < nk; i++) {
+    const real_t* kd = kernels_[i].dual.HostRead();
+    for (int q = 0; q < nd; q++) r[i * nd + q] = kd[q];
+  }
+}
+
+void DiscreteAdjointSolver::SetKernelDuals(const Vector& all) {
+  const int nd = op_->NumNodes();
+  const int nk = NumKernels();
+  MFEM_VERIFY(all.Size() == nd * nk,
+              "DiscreteAdjointSolver::SetKernelDuals: the layout.");
+  const real_t* a = all.HostRead();
+  for (int i = 0; i < nk; i++) {
+    kernels_[i].dual.SetSize(nd);
+    real_t* kd = kernels_[i].dual.HostWrite();
+    for (int q = 0; q < nd; q++) kd[q] = a[i * nd + q];
+  }
+}
+
+void DiscreteAdjointSolver::AssembleKernels() {
+  MFEM_VERIFY(forward_, "DiscreteAdjointSolver: made for the kernels' "
+                        "assembly alone.");
+  MFEM_VERIFY(op_->Size() > 0, "DiscreteAdjointSolver: Run() first.");
+  const int N = forward_->Size() - 1;
+  const int nd = op_->NumNodes();
+  for (auto& kernel : kernels_) {
+    kernel.dual.SetSize(nd);
+    kernel.dual = 0.0;
+  }
+  Vector dn, dn1;
+  if (stages_) {
+    // A run by stages: the nodes' unrelaxed solves where observed, and
+    // every stage, a backward Euler step from the state it started at.
+    for (int n = 0; n <= N; n++) {
+      if (!op_->HasLambda(n)) continue;
+      AddUnrelaxedKernels(forward_->Displacement(n), op_->Lambda(n),
+                          forward_->State(n));
+    }
+    for (int step = 0; step < N; step++) {
+      for (int i = 0; i < stages_->NumStages(step); i++) {
+        const StageTrajectory::Stage& stage = stages_->GetStage(step, i);
+        op_->EngageStage(stage.h);
+        stages_->Op().ComputeStrain(*stage.u, dn1);
+        AddStepKernels(stage.h, false, *stage.u, op_->StageLambda(step, i),
+                       stages_->StageState(step, i), nullptr, dn1,
+                       op_->StageDual(step, i));
+      }
+    }
+    op_->EngageStep(0.0);
+    return;
+  }
+  // Node 0: the unrelaxed solve; then the steps n -> n+1, the effective
+  // solve at n+1.
+  AddUnrelaxedKernels(forward_->Displacement(0), op_->Lambda(0),
+                      forward_->State(0));
+  for (int n = 0; n < N; n++) {
+    const real_t dt = forward_->Time(n + 1) - forward_->Time(n);
+    op_->EngageStep(dt);
+    forward_->Strain(n, dn);
+    forward_->Strain(n + 1, dn1);
+    AddStepKernels(dt, true, forward_->Displacement(n + 1), op_->Lambda(n + 1),
+                   forward_->State(n), &dn, dn1, op_->Mu(n + 1));
   }
   op_->EngageStep(0.0);
 }

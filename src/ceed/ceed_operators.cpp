@@ -47,6 +47,8 @@ class PointDataCeedOperator : public mfem::ceed::Operator {
     const CeedInt dim = fes.GetMesh()->Dimension();
     MFEM_VERIFY(data.Size() == static_cast<long long>(n) * nq * ne,
                 "PointDataCeedOperator: size of the data.");
+    n_ = n;
+    points_ = static_cast<long long>(nq) * ne;
 
     // mfem's, and kept by mfem: not destroyed here.
     CeedBasis basis;
@@ -104,6 +106,32 @@ class PointDataCeedOperator : public mfem::ceed::Operator {
     ADGIA_CEED_CHECK(CeedVectorCreate(ceed, width, &u));
   }
 
+  // One component of the data, at every point: read, and written.
+  void GetComponent(int c, mfem::Vector& out) const {
+    out.SetSize(static_cast<int>(points_));
+    mfem::real_t* o = out.HostWrite();
+    const CeedScalar* a = nullptr;
+    ADGIA_CEED_CHECK(CeedVectorGetArrayRead(data_, CEED_MEM_HOST, &a));
+    for (long long i = 0; i < points_; i++) {
+      o[i] = a[n_ * i + c];
+    }
+    ADGIA_CEED_CHECK(CeedVectorRestoreArrayRead(data_, &a));
+  }
+  void SetComponents(int c0, const mfem::Vector& in0, int c1,
+                     const mfem::Vector& in1) {
+    MFEM_VERIFY(in0.Size() == points_ && in1.Size() == points_,
+                "PointDataCeedOperator: size of a component.");
+    const mfem::real_t* i0 = in0.HostRead();
+    const mfem::real_t* i1 = in1.HostRead();
+    CeedScalar* a = nullptr;
+    ADGIA_CEED_CHECK(CeedVectorGetArray(data_, CEED_MEM_HOST, &a));
+    for (long long i = 0; i < points_; i++) {
+      a[n_ * i + c0] = i0[i];
+      a[n_ * i + c1] = i1[i];
+    }
+    ADGIA_CEED_CHECK(CeedVectorRestoreArray(data_, &a));
+  }
+
   ~PointDataCeedOperator() override {
     CeedQFunctionDestroy(&qfunction_);
     CeedVectorDestroy(&data_);
@@ -114,6 +142,8 @@ class PointDataCeedOperator : public mfem::ceed::Operator {
   CeedQFunction qfunction_ = nullptr;
   CeedVector data_ = nullptr;
   CeedElemRestriction data_restriction_ = nullptr;
+  int n_ = 0;
+  long long points_ = 0;
 };
 
 }  // namespace
@@ -154,6 +184,21 @@ std::unique_ptr<mfem::ceed::Operator> MakePotentialBlockCeedOperator(
       "potential_block_qf.h:AdGIAPotential", true);
 }
 
+void GetCeedPointData(const mfem::ceed::Operator& op, int c,
+                      mfem::Vector& out) {
+  const auto* point = dynamic_cast<const PointDataCeedOperator*>(&op);
+  MFEM_VERIFY(point, "GetCeedPointData: not an operator of point data.");
+  point->GetComponent(c, out);
+}
+
+void SetCeedPointData(mfem::ceed::Operator& op, int c0,
+                      const mfem::Vector& in0, int c1,
+                      const mfem::Vector& in1) {
+  auto* point = dynamic_cast<PointDataCeedOperator*>(&op);
+  MFEM_VERIFY(point, "SetCeedPointData: not an operator of point data.");
+  point->SetComponents(c0, in0, c1, in1);
+}
+
 #else
 
 bool HasCeed() { return false; }
@@ -170,6 +215,15 @@ std::unique_ptr<mfem::ceed::Operator> MakeDisplacementBlockCeedOperator(
     const mfem::Vector&, bool, int) {
   MFEM_ABORT("AdGIA: mfem was built without libCEED (MFEM_USE_CEED).");
   return nullptr;
+}
+
+void GetCeedPointData(const mfem::ceed::Operator&, int, mfem::Vector&) {
+  MFEM_ABORT("AdGIA: mfem was built without libCEED (MFEM_USE_CEED).");
+}
+
+void SetCeedPointData(mfem::ceed::Operator&, int, const mfem::Vector&, int,
+                      const mfem::Vector&) {
+  MFEM_ABORT("AdGIA: mfem was built without libCEED (MFEM_USE_CEED).");
 }
 
 #endif

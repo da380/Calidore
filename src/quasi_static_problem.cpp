@@ -233,8 +233,114 @@ void LinearQuasiStaticProblemBase::SetRelaxationWeights(
   operator_dirty_ = true;
 }
 
+detail::DisplacementBlockPA* LinearQuasiStaticProblemBase::MatrixFreeBlock() {
+  if (!matrix_free_ || !a_ || a_->GetDBFI()->Size() != 1) {
+    return nullptr;
+  }
+  BilinearFormIntegrator* integrator = (*a_->GetDBFI())[0];
+  detail::DisplacementBlockPA* block = nullptr;
+  if (auto* g = dynamic_cast<GravitatingElasticityIntegrator*>(integrator)) {
+    block = &g->PartialAssembly();
+  } else if (auto* e = dynamic_cast<ElasticTensorIntegrator*>(integrator)) {
+    block = &e->PartialAssembly();
+  }
+  return block && block->Isotropic() ? block : nullptr;
+}
+
+int LinearQuasiStaticProblemBase::NumStiffnessPoints() {
+  if (!matrix_free_) {
+    return 0;
+  }
+  EnsureOperator();
+  auto* block = MatrixFreeBlock();
+  return block ? block->NumPoints() : 0;
+}
+
+bool LinearQuasiStaticProblemBase::CaptureUnrelaxedModuli() {
+  if (unrelaxed_moduli_valid_) {
+    return true;
+  }
+  // The data must hold the unrelaxed operator to be read: make it so.
+  if (stiffness_->IsRelaxed()) {
+    ClearRelaxationWeights();
+  }
+  EnsureOperator();
+  auto* block = MatrixFreeBlock();
+  if (!block) {
+    return false;
+  }
+  block->GetIsotropicModuli(unrelaxed_w_lambda_, unrelaxed_w_mu_);
+  unrelaxed_moduli_valid_ = true;
+  moduli_in_place_ = false;
+  return true;
+}
+
+void LinearQuasiStaticProblemBase::RewriteModuli(const Vector* shear_reduction) {
+  auto* block = MatrixFreeBlock();
+  MFEM_VERIFY(block && unrelaxed_moduli_valid_,
+              "RewriteModuli: no unrelaxed moduli to rewrite from.");
+  if (shear_reduction) {
+    // mu = mu_U - r and, the bulk modulus kept, lambda = lambda_U + 2 r / 3.
+    const int np = block->NumPoints();
+    moduli_w_lambda_.SetSize(np);
+    moduli_w_mu_.SetSize(np);
+    const real_t* w = block->Weights().HostRead();
+    const real_t* r = shear_reduction->HostRead();
+    const real_t* l0 = unrelaxed_w_lambda_.HostRead();
+    const real_t* m0 = unrelaxed_w_mu_.HostRead();
+    real_t* l = moduli_w_lambda_.HostWrite();
+    real_t* m = moduli_w_mu_.HostWrite();
+    for (int i = 0; i < np; i++) {
+      const real_t wr = w[i] * r[i];
+      m[i] = m0[i] - wr;
+      l[i] = l0[i] + (2.0 / 3.0) * wr;
+    }
+    block->SetIsotropicModuli(moduli_w_lambda_, moduli_w_mu_);
+  } else {
+    block->SetIsotropicModuli(unrelaxed_w_lambda_, unrelaxed_w_mu_);
+  }
+  moduli_in_place_ = shear_reduction != nullptr;
+  moduli_refreshes_++;
+  // The operator has changed under the solvers that hold it: the caches
+  // keyed on its version go, and a preconditioner due a rebuild gets it.
+  operator_version_++;
+  if (prec_stale_ || prec_reuse_ <= 1.0) {
+    SetupSolver(A_);
+  }
+}
+
+bool LinearQuasiStaticProblemBase::SetRelaxationWeightsAtPoints(
+    const std::vector<Coefficient*>& beta, const Vector& shear_reduction) {
+  if (!matrix_free_ || pressure_split_ || HasGaugedFluid()) {
+    return false;
+  }
+  if (operator_dirty_) {
+    unrelaxed_moduli_valid_ = false;  // what was kept is of an old operator
+  }
+  if (!CaptureUnrelaxedModuli()) {
+    return false;
+  }
+  auto* block = MatrixFreeBlock();
+  if (shear_reduction.Size() != block->NumPoints()) {
+    return false;
+  }
+  // The coefficients follow, for what reads them later; no flavour is
+  // stashed, the data being rewritten where they are.
+  ReleaseFlavorSlot(0);
+  ReleaseFlavorSlot(1);
+  stiffness_->SetRelaxationWeights(beta);
+  relax_beta_ = beta;
+  RewriteModuli(&shear_reduction);
+  return true;
+}
+
 void LinearQuasiStaticProblemBase::ClearRelaxationWeights() {
   if (!stiffness_->IsRelaxed()) {
+    return;
+  }
+  if (moduli_in_place_ && unrelaxed_moduli_valid_ && !operator_dirty_) {
+    stiffness_->ClearRelaxationWeights();
+    RewriteModuli(nullptr);
     return;
   }
   StashFlavor(1);
@@ -392,14 +498,34 @@ MatrixCoefficient& LinearQuasiStaticProblemBase::MatrixFreeTensor() {
   auto& markers = *integrators_->GetDBFI_Marker();
   MFEM_VERIFY(n_rheology_boundary_ == 0 && n_rheology_domain_ >= 1,
               "SetMatrixFree: for a rheology of domain forms alone.");
-  for (int i = 0; i < n_rheology_domain_; i++) {
-    MFEM_VERIFY(markers[i] == nullptr,
-                "SetMatrixFree: for a rheology on the whole body.");
+  // The rheology's forms together reach every element: one form with no
+  // marker, or the regions of a CompositeRheology, whose markers cover
+  // the attributes between them.
+  bool marked = false;
+  {
+    const Array<int>& attributes = fes_->GetMesh()->attributes;
+    Array<int> covered(attributes.Size() ? attributes.Max() : 0);
+    covered = 0;
+    for (int i = 0; i < n_rheology_domain_; i++) {
+      if (!markers[i]) {
+        covered = 1;
+        continue;
+      }
+      marked = true;
+      for (int a = 0; a < std::min(covered.Size(), markers[i]->Size()); a++) {
+        covered[a] = covered[a] || (*markers[i])[a];
+      }
+    }
+    for (int i = 0; i < attributes.Size(); i++) {
+      MFEM_VERIFY(covered[attributes[i] - 1],
+                  "SetMatrixFree: for a rheology on the whole body.");
+    }
   }
   MFEM_VERIFY(!rheology_->EquilibriumMapping(),
               "SetMatrixFree: no equilibrium mapping.");
   // An isotropic rheology: its two moduli as they now stand, kept as
-  // two numbers a point. Any other: its one tensor form's tensor.
+  // two numbers a point (those of a CompositeRheology go by attribute).
+  // Any other: its one tensor form's tensor.
   Coefficient *kappa = nullptr, *mu = nullptr;
   if (stiffness_->IsotropicSplit(kappa, mu)) {
     matrix_free_tensor_ = std::make_unique<IsotropicElasticTensorCoefficient>(
@@ -410,9 +536,9 @@ MatrixCoefficient& LinearQuasiStaticProblemBase::MatrixFreeTensor() {
   auto* elastic = n_rheology_domain_ == 1
                       ? dynamic_cast<ElasticTensorIntegrator*>(dom[0])
                       : nullptr;
-  MFEM_VERIFY(elastic && !elastic->HasMapping(),
+  MFEM_VERIFY(elastic && !marked && !elastic->HasMapping(),
               "SetMatrixFree: for an isotropic rheology or one of a single "
-              "elastic tensor form, with no mapping.");
+              "elastic tensor form on the whole body, with no mapping.");
   return elastic->Tensor();
 }
 
@@ -440,6 +566,9 @@ void LinearQuasiStaticProblemBase::AssembleOperatorMatrixFree() {
   a_->Assemble();
   a_->FormSystemMatrix(ess_tdof_list_, A_);
   a_solve_form_.reset();
+  // The data at the points are new, of whatever the rheology now is.
+  unrelaxed_moduli_valid_ = false;
+  moduli_in_place_ = false;
   SetupSolver(A_);
 }
 
@@ -1338,6 +1467,8 @@ void LinearQuasiStaticProblemBase::SetupDefaultPreconditioner(
       prec_.reset();
       SetupMatrixFreePreconditioner();
       prec_stale_ = false;
+      prec_baseline_its_ = -1;
+      prec_setups_++;
     }
     return;
   }

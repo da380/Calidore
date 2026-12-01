@@ -118,6 +118,18 @@ class PMultigridPreconditioner : public mfem::Solver {
 };
 
 /**
+ * @brief The transfer between two orders of one H1 space, on true-dof
+ * vectors: Mult() from the lower order @p lo to the higher @p hi (the
+ * embedding), MultTranspose() back. mfem's TrueTransferOperator, except
+ * for a vector space on quadrilaterals or hexahedra: there mfem applies
+ * element matrices on the host, and this applies mfem's sum-factorised
+ * scalar transfer a component at a time, on the configured mfem::Device.
+ * The two are one operator. The spaces must outlive it.
+ */
+std::unique_ptr<mfem::Operator> MakePTransfer(
+    const mfem::FiniteElementSpace& lo, const mfem::FiniteElementSpace& hi);
+
+/**
  * @brief A p-multigrid V-cycle with no matrix above the coarsest level: a
  * preconditioner for forms applied by partial assembly.
  *

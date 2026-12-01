@@ -43,6 +43,7 @@ class MatrixFreeCoupling : public Operator {
         phi_(fes_phi.GetVSize()),
         shadow_(shadow_phi.GetVSize()),
         u_(fes_u.GetVSize()) {
+    phi_.UseDevice(true);
     shadow_.UseDevice(true);
     u_.UseDevice(true);
   }
@@ -53,7 +54,7 @@ class MatrixFreeCoupling : public Operator {
       P_phi_->Mult(x, phi_);
       phi = &phi_;
     }
-    injection_->MultTranspose(*phi, shadow_);
+    injection_->DeviceMultTranspose(*phi, shadow_);
     if (P_u_) {
       form_.Mult(shadow_, u_);
       P_u_->MultTranspose(u_, y);
@@ -70,10 +71,10 @@ class MatrixFreeCoupling : public Operator {
     }
     form_.MultTranspose(*u, shadow_);
     if (P_phi_) {
-      injection_->Mult(shadow_, phi_);
+      injection_->DeviceMult(shadow_, phi_);
       P_phi_->MultTranspose(phi_, y);
     } else {
-      injection_->Mult(shadow_, y);
+      injection_->DeviceMult(shadow_, y);
     }
   }
 

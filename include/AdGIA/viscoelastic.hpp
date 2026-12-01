@@ -14,6 +14,7 @@
 
 #include "mfem.hpp"
 #include "AdGIA/quasi_static_problem.hpp"
+#include "AdGIA/strain_coupling.hpp"
 
 namespace AdGIA {
 
@@ -27,6 +28,19 @@ namespace detail {
  */
 void ExponentialTrapezoidWeights(mfem::real_t h, mfem::real_t& e,
                                  mfem::real_t& alpha, mfem::real_t& beta);
+
+/**
+ * @brief The same three weights for a backward Euler stage of
+ * @f$h = dt/\tau@f$ (ViscoelasticOperator::ImplicitSolve()):
+ * @f$m \leftarrow m/(1+h) + h/(1+h)\, d^{n+1}@f$, so @f$e = 1/(1+h)@f$,
+ * @f$\alpha = 0@f$, @f$\beta = h/(1+h)@f$.
+ */
+inline void BackwardEulerWeights(mfem::real_t h, mfem::real_t& e,
+                                 mfem::real_t& alpha, mfem::real_t& beta) {
+  e = 1.0 / (1.0 + h);
+  alpha = 0.0;
+  beta = h * e;
+}
 
 }  // namespace detail
 
@@ -63,6 +77,43 @@ void ExponentialTrapezoidWeights(mfem::real_t h, mfem::real_t& e,
  * L2 rows being element-local — so no strain work is done where no
  * internal variable lives; ComputeStrain() itself always evaluates on the
  * whole mesh.
+ *
+ * **With no matrix.** @f$B@f$ is by default an assembled sparse matrix,
+ * whose size grows with the sixth power of the order (on hexahedra at
+ * order 6 it is some 2 million entries an element). Under a problem
+ * that holds its stiffness with no matrix
+ * (LinearQuasiStaticProblemBase::SetMatrixFree()), or when asked
+ * (Coupling::MatrixFree), @f$B@f$ is a StrainCouplingOperator instead:
+ * the same form applied element by element by kernels, on the rule of
+ * the assembled form (see Collocation for the rules). The
+ * branch forces of a solve are then summed at the internal nodes and
+ * sent through @f$B^T@f$ once. In 3-D, on a mesh of one element
+ * geometry, with the Galerkin strain map; the per-step strain is then
+ * always evaluated on the whole mesh.
+ *
+ * **Collocation.** When the forms take a named rule (the problem's
+ * quadrature_excess under SetMatrixFree(), or the constructor's), the
+ * mesh is of quadrilaterals or hexahedra and the internal order is left
+ * to the operator, the internal space is the Gauss-Legendre L2 space
+ * whose nodes are the points of the stiffness's rule: of order n - 1 for
+ * the n = p + 1 + excess / 2 points a direction of the rule of order
+ * 2 p + excess. B and the L2 mass are integrated by that rule. The mass
+ * is then diagonal, the Galerkin strain map is the strain at the points
+ * (the two strain maps coincide), the weights of the effective modulus
+ * are read by the stiffness at the nodes they are defined at, and the
+ * elimination of the new internal variables is exact
+ * (@f$B^T \beta C D = K(\beta C)@f$ to rounding) whatever the geometry
+ * and however the relaxation times vary: the internal variables are in
+ * effect held at the quadrature points. The state is then tied to the
+ * rule. Under a problem that holds its stiffness with no matrix on that
+ * rule, a change of the effective modulus (a new step size, a return to
+ * the unrelaxed operator) is then written into the operator's data at
+ * the points and nothing is assembled again
+ * (RefreshesModuliAtPoints()). (A rule named at the constructor that is not the rule of the
+ * problem's stiffness gives the nodes and the diagonal mass, but not
+ * the exact elimination.) Not collocated (simplices; the integrators' own rules; a given
+ * internal order), a named rule gives B the rule of order
+ * p + p' + excess and leaves the mass its own.
  *
  * **State-dependent relaxation times.** A branch may carry a RelaxationLaw
  * (Rheology::Law(k)), @f$\tau_k = \tau_{k0} F_k(\varepsilon, \sigma, m_k)@f$
@@ -114,6 +165,17 @@ void ExponentialTrapezoidWeights(mfem::real_t h, mfem::real_t& e,
 class ViscoelasticOperator : public mfem::TimeDependentOperator {
  public:
   enum class StrainMap { Galerkin, Interpolation };
+  /** @brief How @f$B@f$ is held: an assembled matrix, a
+   * StrainCouplingOperator with no matrix, or (Auto) the second when the
+   * problem holds its stiffness with no matrix and the first
+   * otherwise. */
+  enum class Coupling { Auto, Assembled, MatrixFree };
+  /** @brief Values of the constructor's quadrature_excess beside a
+   * number not negative: the problem's rule when it holds its stiffness
+   * with no matrix and names one (else the integrators' own); the
+   * integrators' own rules. */
+  static constexpr int kProblemRule = -2;
+  static constexpr int kOwnRules = -1;
 
   /**
    * @param problem The quasi-static problem; must outlive this operator.
@@ -124,10 +186,29 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
    * strain map is the identity on representable strains, the two strain
    * maps coincide, and the effective-modulus elimination is exact.
    * @param map The strain map u -> d at the internal-variable nodes.
+   * @param coupling How B is held (see the class description).
+   * @param quadrature_excess The rule of the operator's forms:
+   * kProblemRule (default), kOwnRules, or a number e not negative for
+   * the rules of order 2 p + e of MatrixFreePMultigrid::Options::
+   * quadrature_excess, whatever the problem does. With a rule so named,
+   * on quadrilaterals or hexahedra, and @p internal_order negative, the
+   * internal variables are collocated (see the class description).
    */
   ViscoelasticOperator(LinearQuasiStaticProblem& problem,
                        int internal_order = -1,
-                       StrainMap map = StrainMap::Galerkin);
+                       StrainMap map = StrainMap::Galerkin,
+                       Coupling coupling = Coupling::Auto,
+                       int quadrature_excess = kProblemRule);
+
+  /**
+   * @brief An operator on @p problem discretised as @p like is: its
+   * internal space (collocated if @p like is), strain map, way of
+   * holding B, and rule. For the operators of a twin of @p like's
+   * problem (the tangent, the adjoints), whose states and couplings must
+   * be @p like's own.
+   */
+  ViscoelasticOperator(LinearQuasiStaticProblem& problem,
+                       const ViscoelasticOperator& like);
 
   // --- state layout ---------------------------------------------------------
 
@@ -157,11 +238,26 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
   /** @brief Output view of branch @p k; see SyncFields(). */
   const mfem::GridFunction& InternalVariable(int k) const { return *m_out_[k]; }
   StrainMap Map() const { return map_; }
+  /** @brief True when the internal nodes are the points of the
+   * stiffness's quadrature rule (see the class description). */
+  bool Collocated() const { return collocated_; }
+  /** @brief The rule of the operator's forms as resolved: kOwnRules, or
+   * the excess of the rule named (by the problem or the constructor). */
+  int RuleExcess() const { return excess_; }
+  /** @brief True when a change of the effective modulus is written to
+   * the problem's operator at its quadrature points
+   * (LinearQuasiStaticProblemBase::SetRelaxationWeightsAtPoints()) and
+   * the operator is not made again: collocated on the rule of a problem
+   * that holds its stiffness with no matrix. */
+  bool RefreshesModuliAtPoints() const { return moduli_at_points_; }
+  /** @brief True when B is applied with no matrix (see Coupling). */
+  bool MatrixFreeCoupling() const { return B_mf_ != nullptr; }
   /** @brief True when the per-step strain map is restricted to the union
    * of the branch regions (every branch confined by its marker; decided
    * per rank in parallel). ComputeStrain() is always the whole-mesh map. */
   bool RestrictedStrainMap() const { return strain_restricted_; }
   LinearQuasiStaticProblem& Problem() { return problem_; }
+  LinearQuasiStaticProblem& Problem() const { return problem_; }
 
   // --- ODE interface --------------------------------------------------------
 
@@ -241,6 +337,25 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
     force_hook_ = std::move(hook);
   }
 
+  /** @brief A function called at the end of every ImplicitSolve(), with
+   * the stage's time, its step and the state it started from; the
+   * problem's displacement is then the stage's. For recording the
+   * stages an implicit Runge-Kutta solver takes (StageTrajectory).
+   * Empty to remove. */
+  using StageHook = std::function<void(mfem::real_t t, mfem::real_t dt,
+                                       const mfem::Vector& m)>;
+  void SetStageHook(StageHook hook) { stage_hook_ = std::move(hook); }
+
+  /** @brief The slope @p k of a backward Euler step of size @p dt from the
+   * state @p m whose displacement is @p u: the pointwise part of
+   * ImplicitSolve(), k = (m_new - m) / dt with
+   * m_new = (m + h d(u)) / (1 + h), h = dt / tau. With the stage's own
+   * displacement it is the slope the stage returned, so that the states a
+   * Runge-Kutta step passes through can be had again from its first state
+   * and its stages' displacements. Linear rheologies. */
+  void BackwardEulerSlope(mfem::real_t dt, const mfem::Vector& m,
+                          const mfem::GridFunction& u, mfem::Vector& k) const;
+
   /** @brief A configurational (load-law) corrector fired inside the
    * implicit and exponential-trapezoid pass loops after each elastic
    * solve and internal-variable update, with the step's target time:
@@ -311,8 +426,27 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
   /** @brief The strain map: d = D u at the internal nodes. */
   void ComputeStrain(const mfem::GridFunction& u, mfem::Vector& d) const;
 
-  /** @brief The geometric coupling form B. */
-  const mfem::MixedBilinearForm& CouplingForm() const { return *B_; }
+  /** @brief The geometric coupling form B, when it is assembled (not
+   * with MatrixFreeCoupling()). */
+  const mfem::MixedBilinearForm& CouplingForm() const {
+    MFEM_VERIFY(B_, "CouplingForm: B is held with no matrix.");
+    return *B_;
+  }
+
+  /** @brief dual = B u, in the layout of InternalVariableSpace(), by the
+   * matrix or without it. */
+  void ApplyCoupling(const mfem::Vector& u, mfem::Vector& dual) const;
+
+  /** @brief force = B^T zeta (zeta in the layout of
+   * InternalVariableSpace()), by the matrix or without it. */
+  void ApplyCouplingTranspose(const mfem::Vector& zeta,
+                              mfem::Vector& force) const;
+
+  /** @brief force = D^T x for the Galerkin strain map D = (G^{-1} (x)
+   * M^{-1}) B (both factors symmetric), x in the layout of
+   * InternalVariableSpace(): the transpose of ComputeStrain(). */
+  void ApplyStrainMapTranspose(const mfem::Vector& x,
+                               mfem::Vector& force) const;
 
   /** @brief Restore the problem's unrelaxed operator (done lazily anyway). */
   void UseUnrelaxedOperator() const;
@@ -333,8 +467,14 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
   void ApplyBranchModulus(int k, const mfem::Vector& x, mfem::Vector& y) const;
 
   /** @brief Push B_k^T zeta (zeta in branch @p k's layout) into the
-   * problem. */
+   * problem. With MatrixFreeCoupling() the zeta are summed at the
+   * internal nodes instead, and FlushCoupledForce() pushes the sum. */
   void AddCoupledForce(int k, const mfem::Vector& zeta) const;
+
+  /** @brief With MatrixFreeCoupling(): push B^T of the summed zeta into
+   * the problem (one application for all branches). Called before each
+   * solve; otherwise a no-op. */
+  void FlushCoupledForce() const;
 
   /** @brief AssembleForce(t), the branch forces sum_k B^T(C_k m_k), and
    * Solve(). */
@@ -375,10 +515,19 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
   std::unique_ptr<mfem::FiniteElementSpace> dfes_;  ///< tensor space
   std::unique_ptr<mfem::FiniteElementSpace> sfes_;  ///< scalar companion
   std::unique_ptr<mfem::MixedBilinearForm> B_;      ///< geometric coupling
+  std::unique_ptr<StrainCouplingOperator> B_mf_;    ///< ... with no matrix
+  mutable mfem::Vector coupled_;         ///< summed zeta (B_mf_ only)
+  mutable bool coupled_pending_ = false; ///< coupled_ awaits its flush
   std::unique_ptr<mfem::DiscreteLinearOperator> D_interp_;
   std::unique_ptr<mfem::SparseMatrix> Minv_;  ///< block-diagonal L2 M^{-1}
   mfem::DenseMatrix Ginv_;  ///< inverse Frobenius metric of the basis tensors
   bool tracefree_ = true;   ///< trace-free (isotropic) internal variables
+  bool collocated_ = false; ///< internal nodes are the rule's points
+  int excess_ = kOwnRules;  ///< see RuleExcess()
+  bool moduli_at_points_ = false;  ///< see RefreshesModuliAtPoints()
+  LinearQuasiStaticProblemBase* base_problem_ = nullptr;
+  mfem::Array<int> point_node_;    ///< internal node of each stiffness point
+  mutable mfem::Vector shear_reduction_;
   int nd_ = 0;              ///< scalar dofs
   int nc_ = 0;              ///< tensor components
   int ns_ = 0;              ///< d(d+1)/2
@@ -423,6 +572,7 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
   std::vector<mfem::Coefficient*> beta_ptrs_;
   std::vector<std::unique_ptr<mfem::GridFunction>> m_out_;
   std::function<void(mfem::real_t)> force_hook_;  ///< see SetForceHook
+  StageHook stage_hook_;                          ///< see SetStageHook
   std::function<bool(mfem::real_t)> step_corrector_;  ///< see SetStepCorrector
   int step_corrector_cap_ = 16;
   mutable mfem::Vector d_, d_prev_, dual_, force_, zeta_;  ///< scratch

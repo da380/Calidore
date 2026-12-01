@@ -169,29 +169,8 @@ The practical documentation:
 | `benchmarks/README.md` | the benchmark families: comparisons with independent reference solutions |
 | `earth_data/README.md` | the earth-data tools: real-Earth datasets in, maps out (maps, NetCDF, ice-ng sampling, topography grids) |
 
-The method and theory notes are in `doc/`: Markdown method notes on the
-headers they describe, and longer LaTeX notes (built with
-`latexmk -pdf <note>.tex` in `doc/`).
-
-| Note | Subject |
-|---|---|
-| `doc/methods/quasi_static_models.tex` | the quasi-static problem classes: physical models, approximations, discretisation and solvers |
-| `doc/methods/self_gravitation.md` | the mixed self-gravitating problem: equations, interface conditions, assembly, solvers, verification |
-| `doc/theory/gravitating_elasticity.md` | linearised self-gravitating elasticity, the theory of the referential classes |
-| `doc/methods/viscoelasticity.md` | quasi-static problems, rheologies and viscoelastic time stepping |
-| `doc/methods/adjoints.md` | the derivative machinery: the continuous and discrete adjoints, the tangent-linear problem and second order, what each gate checks |
-| `doc/theory/generalised_rotation.md` | the generalised rotational theory as implemented |
-| `doc/theory/dahlen_closure.tex` | Dahlen's fluid closure and its generalisation to fluid regions of any shape |
-| `doc/theory/static_fluid_core.tex` | the static response of a body with a stratified fluid core |
-| `doc/methods/gauged_fluid.md`, `doc/methods/gauge_penalty_iteration.tex` | the gauged treatment of fluid regions and its regularisation machinery |
-| `doc/methods/slip_interface.tex` | the slipping fluid–solid interface in the referential formulation |
-| `doc/methods/pressure_split.tex` | the pressure-split (u, p) solve and its block preconditioner |
-| `doc/theory/equilibrium_figures.tex` | equilibrium states and hydrostatic figures by constrained optimisation |
-| `doc/methods/mappings.md` | mapped (relabelled) forms and the `Diffeomorphism` interface |
-| `doc/theory/elastic_tensors.md`, `doc/methods/null_space.md`, `doc/methods/submesh_coupling.md` | elastic tensors; null spaces, projection and gauge; coupling forms across a mesh and its SubMesh |
-| `doc/methods/mfem_notes.md` | MFEM behaviours the library relies on or works around |
-| `doc/benchmarks/benchmarks.tex` | the benchmark families of `benchmarks/` and their measurements |
-| `doc/benchmarks/benchmark_programme.tex` | the cross-code benchmark hierarchy with sl3dpp and pyslfp |
+The method, theory and benchmark notes are not yet settled and are
+not kept in this repository.
 
 ## Installation
 

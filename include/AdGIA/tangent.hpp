@@ -20,6 +20,8 @@
 
 namespace AdGIA {
 
+class StageTrajectory;
+
 namespace detail {
 /** @brief d/dh of the exponential-trapezoid weights (e, alpha, beta) at
  * h = dt/tau (series for small h, as ExponentialTrapezoidWeights). */
@@ -29,6 +31,19 @@ void TrapezoidWeightDerivatives(mfem::real_t h, mfem::real_t& de,
 void TrapezoidWeightSecondDerivatives(mfem::real_t h, mfem::real_t& d2e,
                                       mfem::real_t& d2alpha,
                                       mfem::real_t& d2beta);
+/** @brief What the tangent and the discrete adjoint require of the route:
+ * the twin holds its stiffness as the forward problem does, and that is
+ * either on the integrators' own rules (assembled or not; the Born
+ * forces are then assembled forms on those rules) or with no matrix on a
+ * named rule with the internal variables collocated there, the moduli
+ * written at its points (ViscoelasticOperator::RefreshesModuliAtPoints();
+ * the Born forces are then the form of the direction's moduli at the
+ * points). A stiffness on a named rule without collocation is refused.
+ * Aborts otherwise, naming @p who. */
+void VerifyDerivativeRoute(LinearQuasiStaticProblem& twin,
+                           const ViscoelasticOperator& forward,
+                           const char* who);
+class PointBornForm;
 }  // namespace detail
 
 /**
@@ -189,10 +204,11 @@ class TangentTrajectory {
 class TangentViscoelasticOperator : public ViscoelasticOperator {
  public:
   /** @param twin The tangent problem (zero load, or the load direction).
-   * @param forward The forward operator: its internal order and strain
+   * @param forward The forward operator: its internal space, coupling, rule and strain
    * map are adopted. */
   TangentViscoelasticOperator(LinearQuasiStaticProblem& twin,
                               const ViscoelasticOperator& forward);
+  ~TangentViscoelasticOperator() override;
 
   void SetDirection(const TangentDirection& dir);
   const TangentDirection& Direction() const { return dir_; }
@@ -230,6 +246,41 @@ class TangentViscoelasticOperator : public ViscoelasticOperator {
   bool Step(mfem::Vector& dm, mfem::real_t& t, TangentData& data, int n0,
             int n1);
 
+  // --- a run taken by one of mfem's implicit Runge-Kutta solvers ----------
+
+  /** @brief The forward stages that the next ImplicitSolve() calls
+   * linearise, in the order the solver takes them (the stages of one
+   * step of a StageTrajectory, as StageData). */
+  void BeginStages(TangentData& stages);
+  /** @brief The stages linearised since BeginStages(). */
+  int StagesTaken() const { return stage_cursor_; }
+  /**
+   * @brief The tangent of a backward Euler stage, as mfem's solvers ask
+   * for it: the stage of the twin for the state @p dm with the sources of
+   * the direction at the forward stage next in line (the Born force of
+   * the stage's effective operator on its displacement, the branch
+   * forces of the state it started from, and the state's source through
+   * the weights' dependence on the relaxation times). With no stages
+   * begun, the twin's own stage.
+   */
+  void ImplicitSolve(mfem::real_t dt, const mfem::Vector& dm,
+                     mfem::Vector& dk) override;
+  /**
+   * @brief The tangent of the run @p forward records: @p solver, of the
+   * kind that made the forward run, steps this operator from node to
+   * node, each of its stages the tangent of the forward's; at every node
+   * the unrelaxed solve with the node's sources, recorded in @p out.
+   * Nothing of the solver's coefficients is used: the solver itself
+   * forms the combinations.
+   */
+  bool RunStages(StageTrajectory& forward, mfem::ODESolver& solver,
+                 TangentTrajectory& out);
+  /** @brief Prepare the sources of stage @p i of @p stages, of step
+   * @p h, engaging the effective modulus of the stage (as PrepareStep()
+   * does for a trapezoid step); ComputeSources(stages, i, true, ...) and
+   * StateSource() then give them. */
+  void PrepareStage(TangentData& stages, int i, mfem::real_t h);
+
   // --- the sources as vectors (the discrete adjoint pairs them) -----------
 
   /** @brief Prepare the sources of the step n0 -> n1 of @p data (the
@@ -250,6 +301,11 @@ class TangentViscoelasticOperator : public ViscoelasticOperator {
  private:
   void Inject(mfem::real_t t);
   void RelaxationSource(TangentData& data, int n0, int n1);
+  /** @brief The sources of a one-solve step of size @p dt and weights
+   * @p scheme, from the state of node @p n0 (and, for the trapezoid, its
+   * strain) to the strain of node @p n1. */
+  void StepSource(TangentData& data, int n0, int n1, mfem::real_t dt,
+                  Scheme scheme);
 
   void BuildEffectiveBorn();
 
@@ -265,7 +321,19 @@ class TangentViscoelasticOperator : public ViscoelasticOperator {
   std::vector<std::unique_ptr<mfem::Coefficient>> eff_owned_;
   std::unique_ptr<mfem::BilinearForm> born_eff_;
   mfem::real_t born_eff_dt_ = -1.0;
+  // With the moduli at the stiffness's points (RefreshesModuliAtPoints()):
+  // one form with no matrix for both Born forces, the direction's moduli
+  // written at its points; the direction's kappa and mu_inf at the nodes.
+  void SetPointBorn(bool effective);
+  std::unique_ptr<detail::PointBornForm> point_born_;
+  mfem::Vector dkappa_node_, dmu_inf_node_, point_lambda_, point_mu_;
+  bool point_born_nonzero_ = false;
+  bool point_born_effective_ = false;  ///< which moduli the form holds
+  bool point_born_set_ = false;
   mfem::real_t step_dt_ = 0.0;
+  Scheme step_scheme_ = Scheme::None;
+  TangentData* stage_data_ = nullptr;  ///< see BeginStages()
+  int stage_cursor_ = 0;
   TangentData* data_ = nullptr;
   bool in_step_ = false;
   int node_ = 0;  ///< the data node the current solve's sources read
@@ -292,6 +360,11 @@ class TangentLinearSolver {
    * the layout of @p forward's operator. */
   TangentLinearSolver(LinearQuasiStaticProblem& twin,
                       ForwardTrajectory& forward);
+  /** @brief Quasi-static, a run by one of mfem's implicit Runge-Kutta
+   * solvers: @p forward its record, @p solver one of the kind that made
+   * it (TangentViscoelasticOperator::RunStages()). */
+  TangentLinearSolver(LinearQuasiStaticProblem& twin, StageTrajectory& forward,
+                      mfem::ODESolver& solver);
 
   void SetDirection(const TangentDirection& dir) { dir_ = dir; }
   bool Run();
@@ -315,6 +388,8 @@ class TangentLinearSolver {
   LinearQuasiStaticProblem& twin_;
   const mfem::GridFunction* u_forward_ = nullptr;
   ForwardTrajectory* forward_ = nullptr;
+  StageTrajectory* stages_ = nullptr;
+  mfem::ODESolver* solver_ = nullptr;
   std::unique_ptr<TangentViscoelasticOperator> op_;
   TangentDirection dir_;
   TangentTrajectory traj_;

@@ -1195,6 +1195,10 @@ class ElasticTensorIntegrator : public mfem::BilinearFormIntegrator {
   void AssembleDiagonalPA(mfem::Vector& diag) override;
   ///@}
 
+  /** @brief The partial assembly, after AssemblePA(): the data at the
+   * quadrature points, for those that refresh part of them in place. */
+  detail::DisplacementBlockPA& PartialAssembly() { return pa_; }
+
  private:
   detail::DisplacementBlockPA pa_; /**< Its partial assembly. */
 };
@@ -2217,6 +2221,10 @@ class GravitatingElasticityIntegrator : public mfem::BilinearFormIntegrator {
   void AddMultTransposePA(const mfem::Vector& x,
                           mfem::Vector& y) const override;
   void AssembleDiagonalPA(mfem::Vector& diag) override;
+
+  /** @brief The partial assembly, after AssemblePA(): the data at the
+   * quadrature points, for those that refresh part of them in place. */
+  detail::DisplacementBlockPA& PartialAssembly() { return pa_; }
 
  private:
   mfem::MatrixCoefficient* C_;

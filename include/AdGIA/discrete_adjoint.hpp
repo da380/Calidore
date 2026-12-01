@@ -13,6 +13,7 @@
 
 #include "mfem.hpp"
 #include "AdGIA/adjoint.hpp"
+#include "AdGIA/stage_trajectory.hpp"
 #include "AdGIA/tangent.hpp"
 #include "AdGIA/viscoelastic.hpp"
 
@@ -24,11 +25,22 @@ namespace detail {
  * (ElasticityIntegrator: order 2 OrderGrad of the displacement element
  * of @p ufes), so that a nodal direction paired with @p out equals the
  * assembled elastic form with that direction's interpolant; the rule is
- * taken from the first element (a mesh of one element type). */
+ * taken from the first element (a mesh of one element type). With @p ir
+ * given, that rule instead: the stiffness's own when it is held with no
+ * matrix on a named rule, the internal nodes its points, where the
+ * integral is the density at the node times weight and Jacobian, the
+ * derivative of the form along the modulus at that point. */
 void IntegrateAgainstInternalBasis(mfem::Coefficient& density,
                                    mfem::FiniteElementSpace& ufes,
                                    mfem::FiniteElementSpace& sfes,
-                                   mfem::Vector& out);
+                                   mfem::Vector& out,
+                                   const mfem::IntegrationRule* ir = nullptr);
+/** @brief The potential and border components of a solved twin, the
+ * duals of those rows (null, zero and empty off the mixed gravitating
+ * class). */
+void ReadRowDuals(LinearQuasiStaticProblem& twin,
+                  std::unique_ptr<mfem::GridFunction>& phi,
+                  mfem::real_t& uniform, mfem::Vector& omega);
 }  // namespace detail
 
 /**
@@ -52,6 +64,76 @@ class DiscreteAdjointOperator : public ViscoelasticOperator {
   /** @brief Run the transposed sweep for @p force on @p forward; the
    * duals lambda^n, mu^n are kept per node. */
   bool Run(ForwardTrajectory& forward, const AdjointForce& force);
+
+  /**
+   * @brief The transposed sweep of a run by a diagonally implicit
+   * Runge-Kutta solver of table @p tableau, recorded in @p forward: from
+   * the last node to the first, at each node the dual of its observation
+   * (one solve with the unrelaxed operator, only where @p force observes
+   * the node), and between two nodes the transposes of the step's stages,
+   * last to first: for the dual @f$\bar M_i@f$ of a stage's end state,
+   * one solve @f$K_{\rm eff}\lambda_i = D^T \sum_k b_k \bar M_{i,k}@f$
+   * with the stage's effective operator, and the dual
+   * @f$e_k(\bar M_{i,k} + C_k B_k \lambda_i)@f$ of the state it started
+   * from; the table's coefficients combine them. Kept: the duals
+   * @f$\lambda_i@f$ of every stage, the nodes', and the dual of every
+   * node's state; the duals @f$\bar M_i@f$ of a step's stages are had
+   * again from those when asked for (StageDual()), so that the record
+   * holds one vector of the state's size a node. Whole-mesh branches,
+   * linear isotropic rheologies, the Galerkin strain map, as Run().
+   */
+  bool RunStages(StageTrajectory& forward, const DirkTableau& tableau,
+                 const AdjointForce& force);
+  /** @brief After RunStages(): whether node @p n was observed (it has a
+   * dual Lambda(n)). */
+  bool HasLambda(int n) const { return lambda_[n] != nullptr; }
+  /** @brief After RunStages(): the duals of stage @p i of the step from
+   * node @p step, the displacement's and the end state's. The end
+   * states' duals of one step are held at a time: those of another are
+   * formed at the first call for it. */
+  const mfem::GridFunction& StageLambda(int step, int i) const {
+    return *stage_lambda_[step][i];
+  }
+  const mfem::Vector& StageDual(int step, int i) const;
+  /** @brief After RunStages(): the duals of the potential, uniform-term
+   * and angular-velocity rows of that stage's solve (as PotentialDual(),
+   * UniformDual(), OmegaDual() for a node's). */
+  const mfem::GridFunction* StagePotentialDual(int step, int i) const {
+    return stage_rows_[step][i].phi.get();
+  }
+  mfem::real_t StageUniformDual(int step, int i) const {
+    return stage_rows_[step][i].uniform;
+  }
+  const mfem::Vector& StageOmegaDual(int step, int i) const {
+    return stage_rows_[step][i].omega;
+  }
+  /** @brief Engage the effective modulus of a backward Euler stage of
+   * step @p h. */
+  void EngageStage(mfem::real_t h) {
+    SetEffectiveModulus(h, Scheme::BackwardEuler);
+  }
+
+  // --- the transposes one at a time, for a driver that steps the dual
+  // itself (the continuous form: CvodesAdjoint) ------------------------------
+
+  /** @brief The dual solve of the rate at time @p t: with the unrelaxed
+   * operator, @f$K_U \lambda = D^T \sum_k \bar y_k / \tau_k + g@f$ for a
+   * dual @p state_dual of the state and a dual @p g of the displacement
+   * (either may be null); the twin's Displacement() is @f$\lambda@f$. */
+  bool SolveRateDual(mfem::real_t t, const mfem::Vector* state_dual,
+                     const mfem::Vector* g);
+  /** @brief The transpose of the rate's Jacobian on @p state_dual, given
+   * the @p lambda of SolveRateDual() for it:
+   * @f$C_k B_k \lambda - \bar y_k / \tau_k@f$ (@p state_dual null: the
+   * first term alone, the state's dual of a displacement's). */
+  void RateTranspose(const mfem::GridFunction& lambda,
+                     const mfem::Vector* state_dual, mfem::Vector& out) const;
+  /** @brief The transpose of a backward Euler step of size @p h at time
+   * @p t as a map of states: @p x @f$= (I - h J)^{-T} b@f$, one solve with
+   * the effective operator of @p h (the transpose of ImplicitSolve(),
+   * which on this twin gives @f$(I - h J)^{-1} b = b + h k@f$). */
+  bool ImplicitSolveTranspose(mfem::real_t h, mfem::real_t t,
+                              const mfem::Vector& b, mfem::Vector& x);
 
   int Size() const { return static_cast<int>(lambda_.size()); }
   const mfem::GridFunction& Lambda(int n) const { return *lambda_[n]; }
@@ -94,8 +176,31 @@ class DiscreteAdjointOperator : public ViscoelasticOperator {
   void Coupling(const mfem::GridFunction& lambda, mfem::Vector& zeta) const;
 
  private:
-  void NodeDual(ForwardTrajectory& forward, const AdjointForce& force, int n,
+  /** @return Whether the force has anything at the node. */
+  bool NodeDual(ForwardTrajectory& forward, const AdjointForce& force, int n,
                 mfem::real_t w, mfem::Vector& g);
+  std::vector<std::vector<std::unique_ptr<mfem::GridFunction>>> stage_lambda_;
+  /** The solve of a stage's transpose: K_eff lambda = D^T sum_k b_k Mbar_k
+   * with the effective operator of @p h, the force assembled at @p t. */
+  bool SolveStageDual(mfem::real_t h, mfem::real_t t, const mfem::Vector& Mbar);
+  void FormEndDual(mfem::real_t dt, int i, const mfem::Vector& xbar,
+                   const std::vector<mfem::Vector>& ybar,
+                   mfem::Vector& Mbar) const;
+  void FormStartDual(mfem::real_t h, const mfem::Vector& Mbar,
+                     const mfem::GridFunction& lambda,
+                     mfem::Vector& ybar) const;
+  DirkTableau tableau_;
+  std::vector<mfem::real_t> stage_dt_;
+  std::vector<mfem::Vector> node_dual_;  // of the nodes' states
+  // The end states' duals of the stages of step dual_step_.
+  mutable std::vector<mfem::Vector> stage_dual_;
+  mutable int dual_step_ = -1;
+  struct RowDuals {
+    std::unique_ptr<mfem::GridFunction> phi;
+    mfem::real_t uniform = 0.0;
+    mfem::Vector omega;
+  };
+  std::vector<std::vector<RowDuals>> stage_rows_;
 
   std::vector<std::unique_ptr<mfem::GridFunction>> lambda_;
   std::vector<mfem::Vector> mu_;
@@ -104,7 +209,6 @@ class DiscreteAdjointOperator : public ViscoelasticOperator {
   std::vector<mfem::Vector> omega_dual_;
   PotentialForceSlot* phi_slot_ = nullptr;
   BorderForceSlot* border_slot_ = nullptr;
-  mutable mfem::Vector px_, zb_;
 };
 
 /**
@@ -158,6 +262,20 @@ class DiscreteAdjointSolver {
   DiscreteAdjointSolver(LinearQuasiStaticProblem& twin,
                         LinearQuasiStaticProblem& source_twin,
                         ForwardTrajectory& forward);
+  /** @brief Quasi-static, a run by a diagonally implicit Runge-Kutta
+   * solver of table @p tableau recorded in @p forward
+   * (DiscreteAdjointOperator::RunStages()). The solves that carry a dual
+   * are then the nodes' unrelaxed solves where the force observes them
+   * and every stage, in time's order: the load derivative and the load
+   * duals run over those (NumLoadDuals(), LoadDualTime()). */
+  DiscreteAdjointSolver(LinearQuasiStaticProblem& twin,
+                        LinearQuasiStaticProblem& source_twin,
+                        StageTrajectory& forward, const DirkTableau& tableau);
+  /** @brief The kernels' assembly alone, on the twin of @p forward, for a
+   * driver that brings the duals itself (KernelRate(), SetKernelDuals();
+   * CvodesAdjoint). Run(), Directional() and the load's are not served. */
+  DiscreteAdjointSolver(LinearQuasiStaticProblem& twin,
+                        const ViscoelasticOperator& forward);
   void SetForce(const AdjointForce& force) { force_ = &force; }
   bool Run();
   /** @brief dJ along @p dir (global in parallel). */
@@ -208,6 +326,9 @@ class DiscreteAdjointSolver {
    * observation n), in the LinearForm layout of LoadDualSpace() (the
    * rank's partial sums; pair with PairLoad()). */
   const mfem::Vector& LoadDual(int n) const { return load_duals_[n]; }
+  /** @brief The time at which the load enters solve @p n (a node's time,
+   * or a stage's for a run by stages; 0 in the static configuration). */
+  mfem::real_t LoadDualTime(int n) const { return SolveTime(n); }
   /** @brief Sum over the solves of LoadDual(n): the dual for a load
    * constant in time (the discrete objective samples the load at the
    * nodes, so the sum carries no time weights). */
@@ -237,6 +358,24 @@ class DiscreteAdjointSolver {
    * internal space's basis; the nodal terms of the branch sources, the
    * weights' derivatives and the state source are added pointwise. */
   void AssembleKernels();
+  int NumKernels() const { return static_cast<int>(kernels_.size()); }
+  /** @brief The registered kernels' densities in time of the continuous
+   * form, kernel after kernel in @p rate (each on the internal scalar
+   * space): for a forward state @p m with displacement @p u and strain
+   * @p d, a dual @p state_dual of the state and the @p lambda of
+   * DiscreteAdjointOperator::SolveRateDual() for it, the pairing of the
+   * duals with the derivative of the rate
+   * @f$(d(u) - m_k) / \tau_k@f$ along each parameter: the unrelaxed
+   * solve's densities with @p lambda, and
+   * @f$\delta(1/\tau_k)\,(d - m_k) \cdot \bar y_k@f$ at the nodes.
+   * @p d and @p state_dual null: the first part alone (an observation of
+   * the displacement at one time). */
+  void KernelRate(const mfem::GridFunction& u, const mfem::GridFunction& lambda,
+                  const mfem::Vector& m, const mfem::Vector* d,
+                  const mfem::Vector* state_dual, mfem::Vector& rate);
+  /** @brief Take the kernels' duals from @p all, laid out as KernelRate()'s
+   * rate. */
+  void SetKernelDuals(const mfem::Vector& all);
   /** @brief The assembled dual of kernel @p i (local layout; L2: true). */
   const mfem::Vector& Dual(int i) const { return kernels_[i].dual; }
   /** @brief The pairing of kernel @p i with a nodal direction on the
@@ -269,12 +408,21 @@ class DiscreteAdjointSolver {
                  const mfem::GridFunction*& phi, mfem::real_t& uniform,
                  const mfem::Vector*& omega) const;
   mfem::real_t SolveTime(int n) const;
+  mfem::real_t DirectionalStages(const TangentDirection& dir);
 
   struct Kernel {
     Parameter parameter;
     int branch;
     mfem::Vector dual;
   };
+  void AddUnrelaxedKernels(const mfem::GridFunction& u,
+                           const mfem::GridFunction& lambda,
+                           const mfem::Vector& state);
+  void AddStepKernels(mfem::real_t dt, bool trapezoid,
+                      const mfem::GridFunction& u1,
+                      const mfem::GridFunction& lam, const mfem::Vector& state0,
+                      const mfem::Vector* dn, const mfem::Vector& dn1,
+                      const mfem::Vector& dual1);
   void AddElastic(Kernel& kernel, const mfem::GridFunction& u,
                   const mfem::GridFunction& lambda, mfem::Coefficient* weight,
                   const mfem::Vector* nodal_scale);
@@ -288,10 +436,19 @@ class DiscreteAdjointSolver {
   std::vector<mfem::Vector> omega_dual_;
   // Quasi-static configuration.
   ForwardTrajectory* forward_ = nullptr;
+  StageTrajectory* stages_ = nullptr;
+  DirkTableau tableau_;
   std::unique_ptr<DiscreteAdjointOperator> op_;
   std::unique_ptr<TangentViscoelasticOperator> src_;
   const AdjointForce* force_ = nullptr;
   std::vector<Kernel> kernels_;
+  /** A solve of a run by stages: a node's (stage < 0), or stage @c stage
+   * of the step from node @c node. */
+  struct Solve {
+    int node;
+    int stage;
+  };
+  std::vector<Solve> solves_;
   std::vector<mfem::Vector> load_duals_;
   mfem::Vector load_dual_sum_;
 };

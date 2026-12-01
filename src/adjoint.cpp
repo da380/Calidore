@@ -135,6 +135,7 @@ void ForwardTrajectory::Record(const Vector& m, real_t t) {
   if (keep_fields_) {
     u_.push_back(detail::MakeGridFunction(&op_.Problem().DisplacementSpace()));
     *u_.back() = op_.Problem().Displacement();
+    u_.back()->HostRead();  // read at points by coefficients
   }
 }
 

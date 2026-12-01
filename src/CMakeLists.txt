@@ -7,6 +7,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        bilininteg.cpp
                                        bilininteg_pa.cpp
                                        gradient_coupling.cpp
+                                       strain_coupling.cpp
                                        kernels/block_kernels.cpp
                                        ceed/ceed_operators.cpp
                                        coefficient.cpp
@@ -34,6 +35,8 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        tangent.cpp
                                        second_order.cpp
                                        discrete_adjoint.cpp
+                                       stage_derivatives.cpp
+                                       cvodes_adjoint.cpp
                                        discrete_second_order.cpp
                                        measurement.cpp
                                        elastic_tensor.cpp

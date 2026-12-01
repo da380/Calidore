@@ -6,6 +6,8 @@
 
 #include "AdGIA/submesh.hpp"
 
+#include "AdGIA/detail/pa_kernels.hpp"
+
 #include <algorithm>
 
 namespace AdGIA {
@@ -113,6 +115,18 @@ void SubMeshDofInjection::MultTranspose(const mfem::Vector& x,
   for (int i = 0; i < width; i++) {
     y[i] = sign_[i] * x[parent_vdof_[i]];
   }
+}
+
+void SubMeshDofInjection::DeviceMult(const mfem::Vector& x,
+                                     mfem::Vector& y) const {
+  // Each parent dof is the image of one sub dof at most.
+  y = 0.0;
+  detail::pa::SignedScatter(parent_vdof_, sign_, x, y);
+}
+
+void SubMeshDofInjection::DeviceMultTranspose(const mfem::Vector& x,
+                                              mfem::Vector& y) const {
+  detail::pa::SignedGather(parent_vdof_, sign_, x, y);
 }
 
 std::unique_ptr<mfem::SparseMatrix> SubMeshDofInjection::NewSparseMatrix()

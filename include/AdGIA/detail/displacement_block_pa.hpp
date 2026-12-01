@@ -48,10 +48,29 @@ class DisplacementBlockPA {
   /// diag += the diagonal of A, on the same vectors.
   void AddDiagonal(mfem::Vector& diag) const;
 
+  /// True for a tensor kept as two numbers a point.
+  bool Isotropic() const { return isotropic_; }
+  /// Quadrature points in all, elements times the rule's.
+  int NumPoints() const { return ne_ * nq_; }
+  /// Quadrature weight times Jacobian at every point (point, then
+  /// element), as it multiplies the tensor in the data.
+  const mfem::Vector& Weights() const { return weights_; }
+  /// An isotropic tensor's two numbers at every point, weight times the
+  /// Lame parameter lambda and weight times the shear modulus (point,
+  /// then element): read from the data, and written to them, the form
+  /// applying the new values from then on. Nothing else in the data
+  /// (the geometry, the gravity terms) is made again.
+  void GetIsotropicModuli(mfem::Vector& w_lambda, mfem::Vector& w_mu) const;
+  void SetIsotropicModuli(const mfem::Vector& w_lambda,
+                          const mfem::Vector& w_mu);
+
  private:
   const mfem::DofToQuad* maps_ = nullptr;
   mfem::Vector data_;
+  mfem::Vector weights_;
   int ne_ = 0;
+  int nq_ = 0;
+  int n_ = 0;
   bool isotropic_ = false;
   int extras_ = 0;
   std::unique_ptr<mfem::ceed::Operator> ceed_;

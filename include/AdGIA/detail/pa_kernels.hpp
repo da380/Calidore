@@ -38,6 +38,10 @@ namespace AdGIA::detail::pa {
 ///@{
 inline constexpr int kGeneralTensorSize = 21;
 inline constexpr int kIsotropicTensorSize = 2;
+/// Where an isotropic tensor's two numbers are in the data at a point:
+/// weight times lambda, weight times mu.
+inline constexpr int kIsotropicLambda = 9;
+inline constexpr int kIsotropicMu = 10;
 inline constexpr int kNoExtras = 0;
 inline constexpr int kMassExtras = 1;
 inline constexpr int kGravityExtras = 13;
@@ -108,5 +112,40 @@ void ApplyGradientCoupling(bool transpose, int ne,
                            const mfem::Vector& data, const mfem::Vector& x,
                            mfem::Vector& y);
 ///@}
+
+/**
+ * @brief The coupling of a vector field's strain to a symmetric tensor
+ * field on one rule: with @f$H_{jk} = w\,|J|\,\partial u_j/\partial x_k@f$
+ * at the points, the tensor's component @f$(j, k)@f$, @f$j \ge k@f$ (in
+ * the order of SymmetricComponentOrder), receives @f$H_{jk}@f$ on the
+ * diagonal and @f$H_{jk} + H_{kj}@f$ off it; with @p tracefree the last
+ * diagonal component is absent and @f$H_{dd}@f$ is taken from the other
+ * diagonal ones. @p transpose false: the vector's element vector
+ * (dofs, 3, elements) to the tensor's (dofs, components, elements);
+ * true: the other way. The output is added to. @p data is nine numbers
+ * a point, @f$w\,|J|\,J^{-1}_{aj}@f$ at 3 a + j (kCouplingDataSize).
+ */
+void ApplyStrainCoupling(bool transpose, bool tracefree, int ne,
+                         const mfem::DofToQuad& tensor_maps,
+                         const mfem::DofToQuad& vector_maps,
+                         const mfem::Vector& data, const mfem::Vector& x,
+                         mfem::Vector& y);
+
+/// s = component @p c of the local vector @p x of a space of @p vdim
+/// components (by nodes, or by vdim); and the other way, the first
+/// component written overwriting @p y and the later ones filling it.
+void GatherComponent(bool by_nodes, int vdim, int c, const mfem::Vector& x,
+                     mfem::Vector& s);
+void ScatterComponent(bool by_nodes, int vdim, int c, const mfem::Vector& s,
+                      mfem::Vector& y);
+
+/// y[index[i]] = sign[i] x[i] (the indices distinct; the rest of @p y is
+/// left), and y[i] = sign[i] x[index[i]].
+void SignedScatter(const mfem::Array<int>& index,
+                   const mfem::Array<mfem::real_t>& sign, const mfem::Vector& x,
+                   mfem::Vector& y);
+void SignedGather(const mfem::Array<int>& index,
+                  const mfem::Array<mfem::real_t>& sign, const mfem::Vector& x,
+                  mfem::Vector& y);
 
 }  // namespace AdGIA::detail::pa

@@ -45,4 +45,16 @@ std::unique_ptr<mfem::ceed::Operator> MakePotentialBlockCeedOperator(
     const mfem::FiniteElementSpace& fes, const mfem::IntegrationRule& ir,
     const mfem::Vector& data);
 
+/**
+ * @brief One component of the data at the points of an operator made by
+ * the functions above, at every point (point, then element): read into
+ * @p out; and two components written, the operator applying the new
+ * values from then on.
+ */
+void GetCeedPointData(const mfem::ceed::Operator& op, int c,
+                      mfem::Vector& out);
+void SetCeedPointData(mfem::ceed::Operator& op, int c0,
+                      const mfem::Vector& in0, int c1,
+                      const mfem::Vector& in1);
+
 }  // namespace AdGIA::detail

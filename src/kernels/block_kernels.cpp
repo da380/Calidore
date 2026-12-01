@@ -1130,6 +1130,323 @@ void GradientCouplingTensor(const bool transpose, const int NE,
   }
 }
 
+// ---------------------------------------------------------------------------
+// The coupling of a vector's strain to a symmetric tensor field (the
+// internal variables of the viscoelastic operator), and its transpose.
+
+/// The component of the symmetric tensor that row c, column j of the
+/// weighted gradient goes to (SymmetricComponentOrder in 3-D).
+MFEM_HOST_DEVICE inline int SymmetricSlot(int c, int j) {
+  const int hi = c > j ? c : j, lo = c > j ? j : c;
+  return hi + lo * 3 - lo * (lo + 1) / 2;
+}
+
+/// The row c of the weighted gradient, h, into the tensor's values at a
+/// point (stride between components: s).
+MFEM_HOST_DEVICE inline void StrainFromRow(const bool tracefree, const int c,
+                                           const real_t h0, const real_t h1,
+                                           const real_t h2, real_t* z,
+                                           const int s) {
+  z[s * SymmetricSlot(c, 0)] += h0;
+  z[s * SymmetricSlot(c, 1)] += h1;
+  if (tracefree && c == 2) {
+    z[0] -= h2;      // (0, 0)
+    z[s * 3] -= h2;  // (1, 1)
+  } else {
+    z[s * SymmetricSlot(c, 2)] += h2;
+  }
+}
+
+/// y(qx, qy, qz) = sum Ax(qx, dx) Ay(qy, dy) Az(qz, dz) x(dx, dy, dz).
+MFEM_HOST_DEVICE inline void SumFactor(const int D, const int Q,
+                                       const real_t* Ax, const real_t* Ay,
+                                       const real_t* Az, const real_t* x,
+                                       real_t* y) {
+  constexpr int MD = mfem::DofQuadLimits::MAX_D1D;
+  constexpr int MQ = mfem::DofQuadLimits::MAX_Q1D;
+  real_t t1[MQ * MD * MD];  // (qx, dy, dz)
+  real_t t2[MQ * MQ * MD];  // (qx, qy, dz)
+  for (int dz = 0; dz < D; dz++) {
+    for (int dy = 0; dy < D; dy++) {
+      const real_t* xr = x + D * (dy + D * dz);
+      real_t* t = t1 + Q * (dy + D * dz);
+      for (int qx = 0; qx < Q; qx++) {
+        t[qx] = 0.0;
+      }
+      for (int dx = 0; dx < D; dx++) {
+        const real_t v = xr[dx];
+        const real_t* a = Ax + Q * dx;
+        for (int qx = 0; qx < Q; qx++) {
+          t[qx] += a[qx] * v;
+        }
+      }
+    }
+    for (int qy = 0; qy < Q; qy++) {
+      real_t* t = t2 + Q * (qy + Q * dz);
+      for (int qx = 0; qx < Q; qx++) {
+        t[qx] = 0.0;
+      }
+      for (int dy = 0; dy < D; dy++) {
+        const real_t a = Ay[qy + Q * dy];
+        const real_t* r = t1 + Q * (dy + D * dz);
+        for (int qx = 0; qx < Q; qx++) {
+          t[qx] += a * r[qx];
+        }
+      }
+    }
+  }
+  for (int qz = 0; qz < Q; qz++) {
+    real_t* yr = y + Q * Q * qz;
+    for (int i = 0; i < Q * Q; i++) {
+      yr[i] = 0.0;
+    }
+    for (int dz = 0; dz < D; dz++) {
+      const real_t a = Az[qz + Q * dz];
+      const real_t* r = t2 + Q * Q * dz;
+      for (int i = 0; i < Q * Q; i++) {
+        yr[i] += a * r[i];
+      }
+    }
+  }
+}
+
+/// The transpose: x(dx, dy, dz) += sum Ax(qx, dx) Ay(qy, dy) Az(qz, dz)
+/// y(qx, qy, qz).
+MFEM_HOST_DEVICE inline void SumFactorTranspose(const int D, const int Q,
+                                                const real_t* Ax,
+                                                const real_t* Ay,
+                                                const real_t* Az,
+                                                const real_t* y, real_t* x) {
+  constexpr int MD = mfem::DofQuadLimits::MAX_D1D;
+  constexpr int MQ = mfem::DofQuadLimits::MAX_Q1D;
+  real_t t2[MQ * MQ * MD];  // (qx, qy, dz)
+  real_t t1[MQ * MD * MD];  // (qx, dy, dz)
+  for (int dz = 0; dz < D; dz++) {
+    real_t* t = t2 + Q * Q * dz;
+    for (int i = 0; i < Q * Q; i++) {
+      t[i] = 0.0;
+    }
+    for (int qz = 0; qz < Q; qz++) {
+      const real_t a = Az[qz + Q * dz];
+      const real_t* r = y + Q * Q * qz;
+      for (int i = 0; i < Q * Q; i++) {
+        t[i] += a * r[i];
+      }
+    }
+    for (int dy = 0; dy < D; dy++) {
+      real_t* s = t1 + Q * (dy + D * dz);
+      for (int qx = 0; qx < Q; qx++) {
+        s[qx] = 0.0;
+      }
+      for (int qy = 0; qy < Q; qy++) {
+        const real_t a = Ay[qy + Q * dy];
+        const real_t* r = t2 + Q * (qy + Q * dz);
+        for (int qx = 0; qx < Q; qx++) {
+          s[qx] += a * r[qx];
+        }
+      }
+      real_t* xr = x + D * (dy + D * dz);
+      for (int dx = 0; dx < D; dx++) {
+        const real_t* a = Ax + Q * dx;
+        real_t v = 0.0;
+        for (int qx = 0; qx < Q; qx++) {
+          v += a[qx] * s[qx];
+        }
+        xr[dx] += v;
+      }
+    }
+  }
+}
+
+void StrainCouplingTensor(const bool transpose, const bool tracefree,
+                          const int NE, const mfem::DofToQuad& tm,
+                          const mfem::DofToQuad& vm, const mfem::Vector& data_,
+                          const mfem::Vector& x_, mfem::Vector& y_) {
+  const int DT = tm.ndof, DV = vm.ndof, Q = vm.nqpt;
+  const int NC = tracefree ? 5 : 6;
+  constexpr int MD = mfem::DofQuadLimits::MAX_D1D;
+  constexpr int MQ = mfem::DofQuadLimits::MAX_Q1D;
+  MFEM_VERIFY(DT <= MD && DV <= MD && Q <= MQ,
+              "strain coupling kernel: order too high.");
+  const int Q3 = Q * Q * Q, DT3 = DT * DT * DT, DV3 = DV * DV * DV;
+  const real_t* Bt = tm.B.Read();
+  const real_t* Bv = vm.B.Read();
+  const real_t* Gv = vm.G.Read();
+  const auto d = mfem::Reshape(data_.Read(), 9, Q3, NE);
+  if (!transpose) {
+    const real_t* X = x_.Read();
+    real_t* Y = y_.ReadWrite();
+    mfem::forall(NE, [=] MFEM_HOST_DEVICE(int e) {
+      real_t z[6 * MQ * MQ * MQ];
+      real_t g[3 * MQ * MQ * MQ];
+      for (int i = 0; i < 6 * Q3; i++) {
+        z[i] = 0.0;
+      }
+      for (int c = 0; c < 3; c++) {
+        const real_t* x = X + static_cast<std::size_t>(DV3) * (c + 3 * e);
+        SumFactor(DV, Q, Gv, Bv, Bv, x, g);
+        SumFactor(DV, Q, Bv, Gv, Bv, x, g + Q3);
+        SumFactor(DV, Q, Bv, Bv, Gv, x, g + 2 * Q3);
+        for (int q = 0; q < Q3; q++) {
+          const real_t g0 = g[q], g1 = g[Q3 + q], g2 = g[2 * Q3 + q];
+          StrainFromRow(
+              tracefree, c,
+              g0 * d(0, q, e) + g1 * d(3, q, e) + g2 * d(6, q, e),
+              g0 * d(1, q, e) + g1 * d(4, q, e) + g2 * d(7, q, e),
+              g0 * d(2, q, e) + g1 * d(5, q, e) + g2 * d(8, q, e), z + q, Q3);
+        }
+      }
+      for (int m = 0; m < NC; m++) {
+        SumFactorTranspose(DT, Q, Bt, Bt, Bt, z + m * Q3,
+                           Y + static_cast<std::size_t>(DT3) * (m + NC * e));
+      }
+    });
+  } else {
+    const real_t* X = x_.Read();
+    real_t* Y = y_.ReadWrite();
+    mfem::forall(NE, [=] MFEM_HOST_DEVICE(int e) {
+      real_t z[6 * MQ * MQ * MQ];
+      real_t g[3 * MQ * MQ * MQ];
+      for (int m = 0; m < NC; m++) {
+        SumFactor(DT, Q, Bt, Bt, Bt,
+                  X + static_cast<std::size_t>(DT3) * (m + NC * e), z + m * Q3);
+      }
+      if (tracefree) {
+        for (int q = 0; q < Q3; q++) {
+          z[5 * Q3 + q] = -z[q] - z[3 * Q3 + q];
+        }
+      }
+      for (int c = 0; c < 3; c++) {
+        for (int q = 0; q < Q3; q++) {
+          const real_t s0 = z[SymmetricSlot(c, 0) * Q3 + q],
+                       s1 = z[SymmetricSlot(c, 1) * Q3 + q],
+                       s2 = z[SymmetricSlot(c, 2) * Q3 + q];
+          for (int a = 0; a < 3; a++) {
+            g[a * Q3 + q] = s0 * d(3 * a, q, e) + s1 * d(3 * a + 1, q, e) +
+                            s2 * d(3 * a + 2, q, e);
+          }
+        }
+        real_t* y = Y + static_cast<std::size_t>(DV3) * (c + 3 * e);
+        SumFactorTranspose(DV, Q, Gv, Bv, Bv, g, y);
+        SumFactorTranspose(DV, Q, Bv, Gv, Bv, g + Q3, y);
+        SumFactorTranspose(DV, Q, Bv, Bv, Gv, g + 2 * Q3, y);
+      }
+    });
+  }
+}
+
+void StrainCouplingDense(const bool transpose, const bool tracefree,
+                         const int NE, const mfem::DofToQuad& tm,
+                         const mfem::DofToQuad& vm, const mfem::Vector& data_,
+                         const mfem::Vector& x_, mfem::Vector& y_) {
+  const int NT = tm.ndof, NV = vm.ndof, NQ = vm.nqpt;
+  const int NC = tracefree ? 5 : 6;
+  MFEM_VERIFY(NQ <= kMaxCouplingPoints,
+              "strain coupling kernel: too many quadrature points in an "
+              "element (" << NQ << ").");
+  // Points fastest to go to the points, dofs fastest to come back, as in
+  // the gradient coupling.
+  const auto Bt = mfem::Reshape(tm.B.Read(), NQ, NT);
+  const auto Btt = mfem::Reshape(tm.Bt.Read(), NT, NQ);
+  const auto Gv = mfem::Reshape(vm.G.Read(), NQ, 3, NV);
+  const auto Gvt = mfem::Reshape(vm.Gt.Read(), NV, NQ, 3);
+  const auto d = mfem::Reshape(data_.Read(), 9, NQ, NE);
+  if (!transpose) {
+    const auto X = mfem::Reshape(x_.Read(), NV, 3, NE);
+    auto Y = mfem::Reshape(y_.ReadWrite(), NT, NC, NE);
+    mfem::forall(NE, [=] MFEM_HOST_DEVICE(int e) {
+      real_t z[6][kMaxCouplingPoints];
+      real_t g[3][kMaxCouplingPoints];
+      for (int m = 0; m < 6; m++) {
+        for (int q = 0; q < NQ; q++) {
+          z[m][q] = 0.0;
+        }
+      }
+      for (int c = 0; c < 3; c++) {
+        for (int a = 0; a < 3; a++) {
+          for (int q = 0; q < NQ; q++) {
+            g[a][q] = 0.0;
+          }
+        }
+        for (int i = 0; i < NV; i++) {
+          const real_t x = X(i, c, e);
+          for (int a = 0; a < 3; a++) {
+            const real_t* gr = &Gv(0, a, i);
+            real_t* ga = g[a];
+            for (int q = 0; q < NQ; q++) {
+              ga[q] += gr[q] * x;
+            }
+          }
+        }
+        for (int q = 0; q < NQ; q++) {
+          const real_t g0 = g[0][q], g1 = g[1][q], g2 = g[2][q];
+          StrainFromRow(
+              tracefree, c,
+              g0 * d(0, q, e) + g1 * d(3, q, e) + g2 * d(6, q, e),
+              g0 * d(1, q, e) + g1 * d(4, q, e) + g2 * d(7, q, e),
+              g0 * d(2, q, e) + g1 * d(5, q, e) + g2 * d(8, q, e), &z[0][q],
+              kMaxCouplingPoints);
+        }
+      }
+      for (int m = 0; m < NC; m++) {
+        real_t* y = &Y(0, m, e);
+        for (int q = 0; q < NQ; q++) {
+          const real_t f = z[m][q];
+          const real_t* b = &Btt(0, q);
+          for (int i = 0; i < NT; i++) {
+            y[i] += b[i] * f;
+          }
+        }
+      }
+    });
+  } else {
+    const auto X = mfem::Reshape(x_.Read(), NT, NC, NE);
+    auto Y = mfem::Reshape(y_.ReadWrite(), NV, 3, NE);
+    mfem::forall(NE, [=] MFEM_HOST_DEVICE(int e) {
+      real_t z[6][kMaxCouplingPoints];
+      real_t g[3][kMaxCouplingPoints];
+      for (int m = 0; m < NC; m++) {
+        for (int q = 0; q < NQ; q++) {
+          z[m][q] = 0.0;
+        }
+        for (int i = 0; i < NT; i++) {
+          const real_t x = X(i, m, e);
+          const real_t* b = &Bt(0, i);
+          for (int q = 0; q < NQ; q++) {
+            z[m][q] += b[q] * x;
+          }
+        }
+      }
+      if (tracefree) {
+        for (int q = 0; q < NQ; q++) {
+          z[5][q] = -z[0][q] - z[3][q];
+        }
+      }
+      for (int c = 0; c < 3; c++) {
+        for (int q = 0; q < NQ; q++) {
+          const real_t s0 = z[SymmetricSlot(c, 0)][q],
+                       s1 = z[SymmetricSlot(c, 1)][q],
+                       s2 = z[SymmetricSlot(c, 2)][q];
+          for (int a = 0; a < 3; a++) {
+            g[a][q] = s0 * d(3 * a, q, e) + s1 * d(3 * a + 1, q, e) +
+                      s2 * d(3 * a + 2, q, e);
+          }
+        }
+        real_t* y = &Y(0, c, e);
+        for (int q = 0; q < NQ; q++) {
+          const real_t t0 = g[0][q], t1 = g[1][q], t2 = g[2][q];
+          const real_t* g0 = &Gvt(0, q, 0);
+          const real_t* g1 = &Gvt(0, q, 1);
+          const real_t* g2 = &Gvt(0, q, 2);
+          for (int i = 0; i < NV; i++) {
+            y[i] += g0[i] * t0 + g1[i] * t1 + g2[i] * t2;
+          }
+        }
+      }
+    });
+  }
+}
+
 }  // namespace
 
 void ApplyGradientCoupling(bool transpose, int ne,
@@ -1145,6 +1462,68 @@ void ApplyGradientCoupling(bool transpose, int ne,
     GradientCouplingTensor(transpose, ne, scalar_maps, vector_maps, data, x, y);
   } else {
     GradientCouplingDense(transpose, ne, scalar_maps, vector_maps, data, x, y);
+  }
+}
+
+void SignedScatter(const mfem::Array<int>& index_,
+                   const mfem::Array<real_t>& sign_, const mfem::Vector& x_,
+                   mfem::Vector& y_) {
+  const int n = index_.Size();
+  const auto I = index_.Read();
+  const auto S = sign_.Read();
+  const auto X = x_.Read();
+  auto Y = y_.ReadWrite();
+  mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) { Y[I[i]] = S[i] * X[i]; });
+}
+
+void SignedGather(const mfem::Array<int>& index_,
+                  const mfem::Array<real_t>& sign_, const mfem::Vector& x_,
+                  mfem::Vector& y_) {
+  const int n = index_.Size();
+  const auto I = index_.Read();
+  const auto S = sign_.Read();
+  const auto X = x_.Read();
+  auto Y = y_.Write();
+  mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) { Y[i] = S[i] * X[I[i]]; });
+}
+
+void GatherComponent(bool by_nodes, int vdim, int c, const mfem::Vector& x_,
+                     mfem::Vector& s_) {
+  const int n = s_.Size();
+  MFEM_VERIFY(x_.Size() == n * vdim, "GatherComponent: sizes.");
+  const auto X = x_.Read();
+  auto S = s_.Write();
+  mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+    S[i] = X[by_nodes ? i + c * n : i * vdim + c];
+  });
+}
+
+void ScatterComponent(bool by_nodes, int vdim, int c, const mfem::Vector& s_,
+                      mfem::Vector& y_) {
+  const int n = s_.Size();
+  MFEM_VERIFY(y_.Size() == n * vdim, "ScatterComponent: sizes.");
+  const auto S = s_.Read();
+  auto Y = c == 0 ? y_.Write() : y_.ReadWrite();
+  mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+    Y[by_nodes ? i + c * n : i * vdim + c] = S[i];
+  });
+}
+
+void ApplyStrainCoupling(bool transpose, bool tracefree, int ne,
+                         const mfem::DofToQuad& tensor_maps,
+                         const mfem::DofToQuad& vector_maps,
+                         const mfem::Vector& data, const mfem::Vector& x,
+                         mfem::Vector& y) {
+  MFEM_VERIFY(tensor_maps.nqpt == vector_maps.nqpt &&
+                  tensor_maps.mode == vector_maps.mode,
+              "strain coupling kernel: the two spaces' maps differ in rule "
+              "or kind.");
+  if (vector_maps.mode == mfem::DofToQuad::TENSOR) {
+    StrainCouplingTensor(transpose, tracefree, ne, tensor_maps, vector_maps,
+                         data, x, y);
+  } else {
+    StrainCouplingDense(transpose, tracefree, ne, tensor_maps, vector_maps,
+                        data, x, y);
   }
 }
 

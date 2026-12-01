@@ -74,6 +74,10 @@ add_executable(TestGradientCouplingOperator TestGradientCouplingOperator.cpp)
 target_link_libraries(TestGradientCouplingOperator PRIVATE AdGIA gtest_main)
 gtest_discover_tests(TestGradientCouplingOperator)
 
+add_executable(TestStrainCouplingOperator TestStrainCouplingOperator.cpp)
+target_link_libraries(TestStrainCouplingOperator PRIVATE AdGIA gtest_main)
+gtest_discover_tests(TestStrainCouplingOperator)
+
 add_executable(TestBoundaryNormalIntegrators TestBoundaryNormalIntegrators.cpp)
 target_link_libraries(TestBoundaryNormalIntegrators PRIVATE AdGIA gtest_main)
 gtest_discover_tests(TestBoundaryNormalIntegrators)
@@ -99,6 +103,14 @@ if(USE_MPI)
     target_link_libraries(TestMatrixFreePMultigridPar PRIVATE AdGIA MPI::MPI_CXX)
     add_executable(TestMatrixFreeProblemPar TestMatrixFreeProblemPar.cpp)
     target_link_libraries(TestMatrixFreeProblemPar PRIVATE AdGIA MPI::MPI_CXX)
+    add_executable(TestMatrixFreeViscoelasticPar TestMatrixFreeViscoelasticPar.cpp)
+    target_link_libraries(TestMatrixFreeViscoelasticPar PRIVATE AdGIA MPI::MPI_CXX)
+    add_executable(TestMatrixFreeAdjointPar TestMatrixFreeAdjointPar.cpp)
+    target_link_libraries(TestMatrixFreeAdjointPar PRIVATE AdGIA MPI::MPI_CXX)
+    add_executable(TestStageDerivativesPar TestStageDerivativesPar.cpp)
+    target_link_libraries(TestStageDerivativesPar PRIVATE AdGIA MPI::MPI_CXX)
+    add_executable(TestCvodesAdjointPar TestCvodesAdjointPar.cpp)
+    target_link_libraries(TestCvodesAdjointPar PRIVATE AdGIA MPI::MPI_CXX)
     add_executable(TestNonlinearClampedPar TestNonlinearClampedPar.cpp)
     target_link_libraries(TestNonlinearClampedPar PRIVATE AdGIA MPI::MPI_CXX)
     add_executable(TestNonlinearSelfGravitatingPar TestNonlinearSelfGravitatingPar.cpp)
@@ -194,6 +206,18 @@ if(USE_MPI)
         add_test(NAME TestMatrixFreeProblemPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestMatrixFreeProblemPar>)
+        add_test(NAME TestMatrixFreeViscoelasticPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestMatrixFreeViscoelasticPar>)
+        add_test(NAME TestMatrixFreeAdjointPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestMatrixFreeAdjointPar>)
+        add_test(NAME TestStageDerivativesPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestStageDerivativesPar>)
+        add_test(NAME TestCvodesAdjointPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestCvodesAdjointPar>)
         add_test(NAME TestNonlinearClampedPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearClampedPar>)

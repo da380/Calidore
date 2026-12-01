@@ -48,6 +48,10 @@
 #include "AdGIA/null_space.hpp"
 #include "AdGIA/p_multigrid.hpp"
 
+namespace AdGIA::detail {
+class DisplacementBlockPA;
+}
+
 namespace AdGIA {
 
 class Diffeomorphism;
@@ -854,6 +858,35 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   const MatrixFreePMultigrid::Options& MatrixFreeOptions() const {
     return matrix_free_options_;
   }
+
+  /**
+   * @brief SetRelaxationWeights() for a stiffness held with no matrix,
+   * without making it again: @p beta as there, and with it the same
+   * change as numbers at the stiffness's quadrature points (point, then
+   * element, of the rule of MatrixFreeOptions().quadrature_excess),
+   * @p shear_reduction = sum_k (1 - beta_k) mu_k, the amount by which
+   * the weights lower the unrelaxed shear modulus there. The two moduli
+   * in the operator's data at the points are rewritten from those of the
+   * unrelaxed operator; the geometry, the gravity terms and the
+   * preconditioner (within its reuse policy) stay. The caller answers
+   * for the two descriptions agreeing; the coefficients are what a later
+   * full assembly or a new preconditioner reads.
+   *
+   * Returns false, having done nothing, where this does not apply (the
+   * stiffness assembled; a rheology that is not isotropic; a size that
+   * is not the operator's): the caller then uses SetRelaxationWeights().
+   * After it, ClearRelaxationWeights() restores the unrelaxed moduli in
+   * place as well.
+   */
+  bool SetRelaxationWeightsAtPoints(const std::vector<mfem::Coefficient*>& beta,
+                                    const mfem::Vector& shear_reduction);
+  /** @brief Quadrature points of the stiffness held with no matrix
+   * (after the operator is made; 0 otherwise, or where its tensor is
+   * not isotropic). */
+  int NumStiffnessPoints();
+  /** @brief Times the two moduli were rewritten in place
+   * (SetRelaxationWeightsAtPoints() and the clears after it). */
+  int NumModuliRefreshes() const { return moduli_refreshes_; }
   /** @brief Flexible GMRES(200) instead of MINRES for the gravitating
    * classes' block solves (no SPD requirement on the preconditioner; the
    * tolerance is rel_tol on the true residual instead of MINRES's
@@ -1160,6 +1193,17 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   std::unique_ptr<mfem::ConstantCoefficient> matrix_free_shift_;
   std::unique_ptr<mfem::MatrixCoefficient> matrix_free_tensor_;
   void AssembleOperatorMatrixFree();
+  // SetRelaxationWeightsAtPoints: the block's data at the points, the
+  // unrelaxed operator's two moduli kept to rewrite them from, and
+  // whether the data now hold other moduli than those.
+  detail::DisplacementBlockPA* MatrixFreeBlock();
+  bool CaptureUnrelaxedModuli();
+  void RewriteModuli(const mfem::Vector* shear_reduction);
+  mfem::Vector unrelaxed_w_lambda_, unrelaxed_w_mu_, moduli_w_lambda_,
+      moduli_w_mu_;
+  bool unrelaxed_moduli_valid_ = false;
+  bool moduli_in_place_ = false;
+  int moduli_refreshes_ = 0;
   void SetupMatrixFreePreconditioner();
   mfem::real_t prec_full_shift_ = 100.0;
   bool block_gmres_ = false;         // SetBlockGMRES

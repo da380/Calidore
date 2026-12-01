@@ -75,6 +75,13 @@ class SubMeshDofInjection : public mfem::Operator {
   /** @brief y = P^T x: exact restriction of parent vdofs to sub vdofs. */
   void MultTranspose(const mfem::Vector& x, mfem::Vector& y) const override;
 
+  /** @brief Mult() and MultTranspose() on the configured mfem::Device,
+   * for operators applied there in every iteration of a solve. (The two
+   * above are host loops and leave their result on the host, which is
+   * what the assembly code that calls them goes on to read.) */
+  void DeviceMult(const mfem::Vector& x, mfem::Vector& y) const;
+  void DeviceMultTranspose(const mfem::Vector& x, mfem::Vector& y) const;
+
   /**
    * @brief P as an explicit sparse matrix (ParentVSize() x SubVSize(),
    * one +-1 entry per column, at most one per row).
