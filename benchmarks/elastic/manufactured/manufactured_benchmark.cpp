@@ -35,14 +35,14 @@
 #include <memory>
 #include <string>
 
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/null_space.hpp"
-#include "AdGIA/rheology.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/null_space.hpp"
+#include "Calidore/rheology.hpp"
 #include "fields.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

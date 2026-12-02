@@ -3,18 +3,18 @@
  * @brief Implementation of nonlinear_problem.hpp.
  */
 
-#include "AdGIA/nonlinear_problem.hpp"
+#include "Calidore/nonlinear_problem.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <iostream>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/lininteg.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/lininteg.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -727,4 +727,4 @@ bool NonlinearSelfGravitatingProblem::Solve() {
   return false;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

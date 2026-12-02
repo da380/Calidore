@@ -6,11 +6,11 @@
 
 #include "gtest/gtest.h"
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 /*
-  Finite-difference verification of the slip-interface second variation
-  (doc/methods/slip_interface.tex): the interface bilinear form
+  Finite-difference verification of the slip-interface second variation:
+  the interface bilinear form
 
       B_Sigma(v, v) = - oint_Sigma pi nu . grad_Sigma(v_s + v_f)[s] dS,
       s = -F_e^{-1} [v],   nu = cof(F_e) N,
@@ -289,8 +289,7 @@ struct Model {
     return E;
   }
 
-  // Predicted volume Hessian (the volume Hessians of doc/methods/slip_interface.tex,
-  // "The second variation", per region, with each region's own
+  // Predicted volume Hessian (per region, with each region's own
   // first-order field).
   double SolidHess(const Vec2& x, const Mat2& Dv) const {
     const Mat2 Fe = phi.Grad(x);
@@ -509,7 +508,7 @@ TEST(SlipInterface, SecondVariationMapped) {
 // form to round-off. Both the identity and the curved radial mapping.
 TEST(SlipInterface, DiscreteMatrixMatchesQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
 
   const RcGuard rc_guard(3483.0 / 6371.0);  // the two-layer mesh's radius
 
@@ -634,8 +633,7 @@ TEST(SlipInterface, DiscreteMatrixMatchesQuadrature) {
 
 
 // ---------------------------------------------------------------------------
-// Gravity for the broken motion (doc/methods/slip_interface.tex, "The gravity
-// Hessian of the broken motion, explicitly"): with a rigid stress-free
+// Gravity for the broken motion: with a rigid stress-free
 // solid (rho_s = 0 and the hydrostatic fluid pressure vanishing at the
 // interface, pi(rc) = 0), B_Sigma and the extension terms switch off,
 // isolating the volume pieces specific to the broken motion: the
@@ -873,8 +871,7 @@ TEST(SlipInterface, GravityHessianIdentity) {
     }
   }
 
-  // The gravity-slip cross terms vanish (doc/methods/slip_interface.tex, lemma
-  // "Second order: gravity stays volume-only"): the mixed
+  // The gravity-slip cross terms vanish: the mixed
   // second derivative across (radial, rotation) equals the purely
   // elastic cross term; gravity contributes nothing.
   {
@@ -941,8 +938,7 @@ TEST(SlipInterface, GravityHessianIdentity) {
 }
 
 // ---------------------------------------------------------------------------
-// The broken-zeta organisation (doc/methods/slip_interface.tex, "Gravity: the
-// broken-zeta organisation"): region-wise composition makes both gravity
+// The broken-zeta organisation: region-wise composition makes both gravity
 // sources exact, the entire mismatch machinery vanishes, and its place is
 // taken by the jump condition [[zeta1]] = b.[[v]] and ONE additional
 // interface form (at phi_e = id, b = grad zeta0, q = b.nu / 4 pi G):
@@ -1250,7 +1246,7 @@ TEST(SlipInterface, BrokenZetaGravityIdentity) {
 //       extension rule t(r) u_s(rc x-hat), t = (r/rc)^2.
 TEST(SlipInterface, DiscreteGravityPiecesMatchQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
   using gravity_fd::Gg;
   using gravity_fd::rho;
 
@@ -1454,7 +1450,7 @@ TEST(SlipInterface, DiscreteGravityPiecesMatchQuadrature) {
 // vector AND the scalar parts of the quadratic form) to round-off.
 TEST(SlipInterface, DiscreteGravityInterfaceMatchesQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
   using gravity_fd::Gg;
 
   const RcGuard rc_guard(3483.0 / 6371.0);  // the two-layer mesh's radius
@@ -1674,7 +1670,7 @@ TEST(SlipInterface, DiscreteGravityInterfaceMatchesQuadrature) {
 // kernels on the reference mesh must reproduce, dof for dof, the
 // UNMAPPED kernels assembled on the mesh whose nodes are displaced by
 // the same interpolant (the isoparametric identity every certified
-// volume integrator satisfies; doc/methods/mappings.md, doc/methods/slip_interface.tex).
+// volume integrator satisfies).
 // The direction slot must be the pullback-consistent
 // P_T F^{-1} (1 - nu nu^T / |nu|^2), the deformed face's own tangential
 // projector pulled back; a bare P_T F^{-1} is not invariant under the
@@ -1684,7 +1680,7 @@ TEST(SlipInterface, DiscreteGravityInterfaceMatchesQuadrature) {
 // so any residual is the kernels' own.
 TEST(SlipInterface, InterfaceKernelsFaceShearCovariance) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
 
   const double r_c = 3483.0 / 6371.0;  // the two-layer mesh's interface
   const double cshear = 0.2;

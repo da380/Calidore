@@ -1,10 +1,10 @@
-# Build AdGIA and run its tests, serial and parallel, on every push to main
+# Build Calidore and run its tests, serial and parallel, on every push to main
 # and every pull request.
 #
 # MFEM (and, for the parallel build, hypre) are built from source by
 # .github/ci/install_mfem.sh and cached, so they are rebuilt only when the
 # versions below or that script change. The parallel job uses one MPI,
-# Ubuntu's OpenMPI, for hypre, MFEM, AdGIA and the launcher of the tests.
+# Ubuntu's OpenMPI, for hypre, MFEM, Calidore and the launcher of the tests.
 #
 # OpenMPI, not MPICH: Ubuntu 24.04's mpich package is built against PMIx,
 # which its own Hydra mpiexec cannot wire up (Launchpad #2072338, never
@@ -99,7 +99,7 @@ jobs:
       - name: Mesh-generation Python
         run: |
           python -m venv "$MESHES_VENV"
-          "$MESHES_VENV/bin/pip" install --quiet "planetmodel[meshing,mfem]>=1.3.0"
+          "$MESHES_VENV/bin/pip" install --quiet "planetmodel[meshing,mfem]>=3.0.0,<4"
 
       - name: Configure
         run: |

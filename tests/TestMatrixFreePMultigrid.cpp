@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <memory>
 #include <numbers>
+#include <utility>
 
 #include "TestCommon.hpp"
 
@@ -18,7 +19,7 @@
   - A problem class with SetMatrixFree gives the displacement it gives by
     default.
 
-  Set ADGIA_TEST_DEVICE (e.g. to cuda) to run on a device.
+  Set CALIDORE_TEST_DEVICE (e.g. to cuda) to run on a device.
 */
 
 namespace {
@@ -28,7 +29,7 @@ constexpr double kPi = std::numbers::pi;
 class DeviceEnvironment : public testing::Environment {
  public:
   void SetUp() override {
-    const char* name = std::getenv("ADGIA_TEST_DEVICE");
+    const char* name = std::getenv("CALIDORE_TEST_DEVICE");
     device_ = std::make_unique<Device>(name ? name : "cpu");
   }
   void TearDown() override { device_.reset(); }
@@ -147,6 +148,43 @@ TEST_P(MatrixFreePMultigridTest, PreconditionsTheForm) {
 
 // A problem class with its stiffness held with no matrix (SetMatrixFree):
 // a free elastic body under traction, the displacement of the default.
+// MakePTransfer on a vector space on hexahedra (the sum-factorised scalar
+// transfer by component) is mfem's transfer by element matrices; on
+// tetrahedra it is mfem's own.
+TEST(PTransfer, IsMfemsTransfer) {
+  for (const bool hexahedra : {true, false}) {
+    auto mesh = Mesh::MakeCartesian3D(
+        2, 2, 2, hexahedra ? Element::HEXAHEDRON : Element::TETRAHEDRON);
+    mesh.SetCurvature(2);
+    mesh.Transform(Jiggle);
+    for (const auto ordering : {Ordering::byNODES, Ordering::byVDIM}) {
+      for (const auto& [lo_order, hi_order] :
+           {std::pair{1, 2}, std::pair{2, 3}, std::pair{2, 4},
+            std::pair{3, 6}}) {
+        H1_FECollection lo_fec(lo_order, 3), hi_fec(hi_order, 3);
+        FiniteElementSpace lo(&mesh, &lo_fec, 3, ordering);
+        FiniteElementSpace hi(&mesh, &hi_fec, 3, ordering);
+        TrueTransferOperator reference(lo, hi);
+        const auto transfer = MakePTransfer(lo, hi);
+        ASSERT_EQ(transfer->Height(), hi.GetTrueVSize());
+        ASSERT_EQ(transfer->Width(), lo.GetTrueVSize());
+        auto x = RandomVector(lo.GetTrueVSize());
+        Vector ya(hi.GetTrueVSize()), yb(hi.GetTrueVSize());
+        reference.Mult(x, ya);
+        transfer->Mult(x, yb);
+        yb -= ya;
+        EXPECT_LT(yb.Normlinf(), 1e-12 * ya.Normlinf());
+        auto z = RandomVector(hi.GetTrueVSize());
+        Vector wa(lo.GetTrueVSize()), wb(lo.GetTrueVSize());
+        reference.MultTranspose(z, wa);
+        transfer->MultTranspose(z, wb);
+        wb -= wa;
+        EXPECT_LT(wb.Normlinf(), 1e-12 * wa.Normlinf());
+      }
+    }
+  }
+}
+
 TEST(MatrixFreeProblem, GivesTheDisplacementOfTheDefault) {
   auto mesh = Mesh::MakeCartesian3D(3, 3, 3, Element::HEXAHEDRON);
   H1_FECollection fec(3, 3);

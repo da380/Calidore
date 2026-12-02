@@ -8,7 +8,7 @@
 # build, so that a benchmark is run from the build tree and writes there
 # (see README.md here). BENCHMARKS_PYTHON names a Python with planetmodel,
 # pyslfp and matplotlib; when empty, the root poetry environment
-# (ADGIA_POETRY_PYTHON, found by the top-level CMakeLists) is used.
+# (CALIDORE_POETRY_PYTHON, found by the top-level CMakeLists) is used.
 
 if(NOT USE_MPI)
     message(STATUS "Benchmarks: skipped (they need USE_MPI)")
@@ -18,7 +18,7 @@ endif()
 set(BENCHMARKS_PYTHON "" CACHE FILEPATH
     "Python interpreter with planetmodel, pyslfp and matplotlib; the root poetry environment if empty")
 if(NOT BENCHMARKS_PYTHON)
-    set(BENCHMARKS_PYTHON "${ADGIA_POETRY_PYTHON}")
+    set(BENCHMARKS_PYTHON "${CALIDORE_POETRY_PYTHON}")
 endif()
 set(BENCHMARKS_PYTHON_FALLBACK 0)
 if(BENCHMARKS_PYTHON)
@@ -45,7 +45,7 @@ endif()
 # built into <build>/benchmarks/bin with common/ on its include path.
 function(benchmark_driver family driver)
     add_executable(${driver} ${family}/${driver}.cpp)
-    target_link_libraries(${driver} AdGIA)
+    target_link_libraries(${driver} Calidore)
     target_include_directories(${driver} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/common")
     set_target_properties(${driver} PROPERTIES
@@ -88,14 +88,14 @@ benchmark_launcher(common love_numbers make_case)
 # The exchange files this driver writes record which commit computed them.
 execute_process(COMMAND git rev-parse --short HEAD
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE ADGIA_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE CALIDORE_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET)
-if(NOT ADGIA_GIT_COMMIT)
-    set(ADGIA_GIT_COMMIT "unknown")
+if(NOT CALIDORE_GIT_COMMIT)
+    set(CALIDORE_GIT_COMMIT "unknown")
 endif()
 benchmark_driver(elastic/nongrav traction_benchmark)
 target_compile_definitions(traction_benchmark PRIVATE
-    ADGIA_GIT_COMMIT="${ADGIA_GIT_COMMIT}")
+    CALIDORE_GIT_COMMIT="${CALIDORE_GIT_COMMIT}")
 benchmark_launcher(elastic/nongrav elastic/nongrav reference)
 benchmark_launcher(elastic/nongrav elastic/nongrav compare)
 # pyslfp_reference.py runs from the pyslfp checkout's own environment

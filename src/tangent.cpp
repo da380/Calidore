@@ -1,12 +1,16 @@
-#include "AdGIA/tangent.hpp"
+#include "Calidore/tangent.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mixed_problem.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/displacement_block_pa.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/stage_trajectory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -84,6 +88,7 @@ void TangentTrajectory::Record(real_t t, const Vector& m,
   u_.push_back(detail::MakeGridFunction(
       const_cast<FiniteElementSpace*>(u.FESpace())));
   *u_.back() = u;
+  u_.back()->HostRead();  // read at points by coefficients
   real_t uniform = 0.0;
   Vector omega;
   if (auto* g = dynamic_cast<LinearQuasiStaticMixedSelfGravitatingProblem*>(
@@ -92,6 +97,7 @@ void TangentTrajectory::Record(real_t t, const Vector& m,
     phi_.push_back(detail::MakeGridFunction(
         const_cast<FiniteElementSpace*>(phi.FESpace())));
     *phi_.back() = phi;
+    phi_.back()->HostRead();
     uniform = g->UniformPotentialTerm();
     omega = g->AngularVelocity();
   }
@@ -134,18 +140,84 @@ void TrapezoidWeightSecondDerivatives(real_t h, real_t& d2e, real_t& d2alpha,
 
 }  // namespace detail
 
-namespace {
+namespace detail {
 
-int InternalOrder(const ViscoelasticOperator& op) {
-  return const_cast<ViscoelasticOperator&>(op).InternalScalarSpace().FEColl()
-      ->GetOrder();
+void VerifyDerivativeRoute(LinearQuasiStaticProblem& twin,
+                           const ViscoelasticOperator& forward,
+                           const char* who) {
+  auto* fwd = dynamic_cast<LinearQuasiStaticProblemBase*>(&forward.Problem());
+  auto* tw = dynamic_cast<LinearQuasiStaticProblemBase*>(&twin);
+  const bool fwd_mf = fwd && fwd->MatrixFree();
+  const bool tw_mf = tw && tw->MatrixFree();
+  MFEM_VERIFY(fwd_mf == tw_mf &&
+                  (!fwd_mf || fwd->MatrixFreeOptions().quadrature_excess ==
+                                  tw->MatrixFreeOptions().quadrature_excess),
+              who << ": the twin must hold its stiffness as the forward "
+                     "problem does (SetMatrixFree and its rule).");
+  // The Born forces are the derivative of the stiffness as it is held:
+  // on a named rule, that is known only with the moduli at its points.
+  MFEM_VERIFY(!fwd_mf || fwd->MatrixFreeOptions().quadrature_excess < 0 ||
+                  forward.RefreshesModuliAtPoints(),
+              who << ": the forward problem's stiffness is on a named "
+                     "quadrature rule and the internal variables are not "
+                     "collocated with it.");
 }
 
-}  // namespace
+// The elastic form with no matrix on the rule of a stiffness so held, an
+// isotropic tensor whose two moduli are written at the points.
+class PointBornForm {
+ public:
+  PointBornForm(FiniteElementSpace& fes, int excess)
+      : one_(1.0),
+        C_(fes.GetMesh()->Dimension(), one_, one_) {
+    form_ = MakeBilinearForm(&fes);
+    form_->SetAssemblyLevel(AssemblyLevel::PARTIAL);
+    integrator_ = new ElasticTensorIntegrator(C_);
+    form_->AddDomainIntegrator(integrator_);
+    MatrixFreePMultigrid::SetQuadrature(*form_, excess);
+    form_->Assemble();
+    MFEM_VERIFY(integrator_->PartialAssembly().Isotropic(),
+                "PointBornForm: the tensor is not kept as two moduli.");
+  }
+  int NumPoints() { return integrator_->PartialAssembly().NumPoints(); }
+  /// The moduli at the points (not weighted).
+  void Set(const Vector& lambda, const Vector& mu) {
+    auto& block = integrator_->PartialAssembly();
+    const int np = block.NumPoints();
+    wl_.SetSize(np);
+    wm_.SetSize(np);
+    const real_t* w = block.Weights().HostRead();
+    const real_t* l = lambda.HostRead();
+    const real_t* m = mu.HostRead();
+    real_t* wl = wl_.HostWrite();
+    real_t* wm = wm_.HostWrite();
+    for (int i = 0; i < np; i++) {
+      wl[i] = w[i] * l[i];
+      wm[i] = w[i] * m[i];
+    }
+    block.SetIsotropicModuli(wl_, wm_);
+  }
+  /// f -= K u (the layout of AddForce).
+  void AddTo(const Vector& u, Vector& f) {
+    buf_.SetSize(u.Size());
+    form_->Mult(u, buf_);
+    f.Add(-1.0, buf_);
+  }
+
+ private:
+  ConstantCoefficient one_;
+  IsotropicElasticTensorCoefficient C_;
+  std::unique_ptr<BilinearForm> form_;
+  ElasticTensorIntegrator* integrator_ = nullptr;  // the form's
+  Vector wl_, wm_, buf_;
+};
+
+}  // namespace detail
 
 TangentViscoelasticOperator::TangentViscoelasticOperator(
     LinearQuasiStaticProblem& twin, const ViscoelasticOperator& forward)
-    : ViscoelasticOperator(twin, InternalOrder(forward), forward.Map()) {
+    : ViscoelasticOperator(twin, forward) {
+  detail::VerifyDerivativeRoute(twin, forward, "TangentViscoelasticOperator");
   MFEM_VERIFY(IsLinear(),
               "TangentViscoelasticOperator: a linear rheology (the tangent "
               "of a state-dependent law is a different operator).");
@@ -154,13 +226,90 @@ TangentViscoelasticOperator::TangentViscoelasticOperator(
   MFEM_VERIFY(Height() == forward.Height(),
               "TangentViscoelasticOperator: the twin's internal layout "
               "differs from the forward's (same rheology and spaces?).");
+  MFEM_VERIFY(RefreshesModuliAtPoints() == forward.RefreshesModuliAtPoints(),
+              "TangentViscoelasticOperator: the twin does not hold its "
+              "moduli as the forward problem does.");
   SetForceHook([this](real_t t) { Inject(t); });
+}
+
+TangentViscoelasticOperator::~TangentViscoelasticOperator() = default;
+
+void TangentViscoelasticOperator::SetPointBorn(bool effective) {
+  if (point_born_set_ && !effective && !point_born_effective_) {
+    return;  // the unrelaxed moduli are in place; the effective ones are
+             // made again by BuildEffectiveBorn() when the step changes
+  }
+  // At the nodes: delta mu = delta mu_inf + sum_k [beta_k delta mu_k +
+  // delta beta_k mu_k] (unrelaxed: beta_k = 1, delta beta_k = 0), and
+  // delta lambda = delta kappa - 2 delta mu / 3; then to the points.
+  Vector dmu(dmu_inf_node_);
+  real_t* m = dmu.HostReadWrite();
+  for (int k = 0; k < NumBranches(); k++) {
+    const Array<int>& nodes = nodes_[k];
+    const real_t* dmu_k = dmu_[k].HostRead();
+    const real_t* two_mu = branch_modulus_[k].HostRead();
+    const real_t* beta = beta_[k]->HostRead();
+    const real_t* dbeta = dbeta_[k]->HostRead();
+    for (int q = 0; q < nodes.Size(); q++) {
+      const int p = nodes[q];
+      if (effective) {
+        m[p] += beta[p] * dmu_k[q] + dbeta[p] * 0.5 * two_mu[q];
+      } else {
+        m[p] += dmu_k[q];
+      }
+    }
+  }
+  const int np = point_node_.Size();
+  point_lambda_.SetSize(np);
+  point_mu_.SetSize(np);
+  const real_t* kn = dkappa_node_.HostRead();
+  real_t* pl = point_lambda_.HostWrite();
+  real_t* pm = point_mu_.HostWrite();
+  for (int i = 0; i < np; i++) {
+    const int p = point_node_[i];
+    pm[i] = m[p];
+    pl[i] = kn[p] - (2.0 / 3.0) * m[p];
+  }
+  point_born_->Set(point_lambda_, point_mu_);
+  point_born_effective_ = effective;
+  point_born_set_ = true;
 }
 
 void TangentViscoelasticOperator::SetDirection(const TangentDirection& dir) {
   const int K = NumBranches();
   dir_ = dir;
-  born_ = std::make_unique<ModuliBornForce>(problem_.DisplacementSpace(), dir, K);
+  born_.reset();
+  if (RefreshesModuliAtPoints()) {
+    // The Born forces from the direction's moduli at the stiffness's
+    // points, which are the internal nodes.
+    point_born_nonzero_ = dir.HasElasticModuli() ||
+                          std::any_of(dir.eta.begin(), dir.eta.end(),
+                                      [](auto* c) { return c != nullptr; });
+    if (point_born_nonzero_ && !point_born_) {
+      point_born_ = std::make_unique<detail::PointBornForm>(
+          problem_.DisplacementSpace(), RuleExcess());
+      MFEM_VERIFY(point_born_->NumPoints() == point_node_.Size(),
+                  "TangentViscoelasticOperator: the Born form's points are "
+                  "not the stiffness's.");
+    }
+    point_born_set_ = false;
+    GridFunction at_nodes(sfes_.get());
+    auto sample_nodes = [&](Coefficient* c, Vector& out) {
+      out.SetSize(nd_);
+      out = 0.0;
+      if (c) {
+        at_nodes.ProjectCoefficient(*c);
+        at_nodes.HostRead();
+        out = at_nodes;
+      }
+      out.HostReadWrite();
+    };
+    sample_nodes(dir.kappa, dkappa_node_);
+    sample_nodes(dir.mu_longterm, dmu_inf_node_);
+  } else {
+    born_ = std::make_unique<ModuliBornForce>(problem_.DisplacementSpace(),
+                                              dir, K);
+  }
   born_eff_.reset();
   born_eff_dt_ = -1.0;
   dmu_.assign(K, Vector());
@@ -213,6 +362,13 @@ void TangentViscoelasticOperator::BuildEffectiveBorn() {
   // forward's effective stiffness is assembled with).
   eff_owned_.clear();
   born_eff_.reset();
+  if (point_born_) {
+    if (point_born_nonzero_) {
+      SetPointBorn(true);
+    }
+    born_eff_dt_ = step_dt_;
+    return;
+  }
   const int K = NumBranches();
   const int dim = problem_.DisplacementSpace().GetMesh()->Dimension();
   Coefficient* dmu = dir_.mu_longterm;
@@ -271,7 +427,12 @@ void TangentViscoelasticOperator::ComputeSources(TangentData& data, int n,
     if (born_eff_dt_ != step_dt_) {
       BuildEffectiveBorn();
     }
-    if (born_eff_) {
+    if (point_born_ && point_born_nonzero_) {
+      if (!point_born_set_ || !point_born_effective_) {
+        SetPointBorn(true);
+      }
+      point_born_->AddTo(data.Displacement(n), f_u);
+    } else if (born_eff_) {
       const GridFunction& u = data.Displacement(n);
       bbuf_.SetSize(u.Size());
       born_eff_->Mult(u, bbuf_);
@@ -287,14 +448,19 @@ void TangentViscoelasticOperator::ComputeSources(TangentData& data, int n,
   // An unrelaxed solve: the Born force of the moduli on the forward
   // displacement and the branch-modulus perturbation on the forward
   // internal variables at this node.
-  if (born_ && !born_->Empty()) {
+  if (point_born_ && dir_.HasElasticModuli()) {
+    SetPointBorn(false);
+    point_born_->AddTo(data.Displacement(n), f_u);
+  } else if (born_ && !born_->Empty()) {
     born_->AddTo(data.Displacement(n), f_u);
   }
   for (int k = 0; k < NumBranches(); k++) {
     const int nd = nodes_[k].Size();
     if (has_dmu_[k]) {
+      data.State(n).HostRead();
       Vector mk = Branch(data.State(n), k);
       zeta[k].SetSize(nd * nc_);
+      zeta[k].HostWrite();
       for (int c = 0; c < nc_; c++) {
         for (int q = 0; q < nd; q++) {
           zeta[k][c * nd + q] = 2.0 * dmu_[k][q] * mk[c * nd + q];
@@ -325,11 +491,28 @@ void TangentViscoelasticOperator::Inject(real_t) {
 
 void TangentViscoelasticOperator::RelaxationSource(TangentData& data, int n0,
                                                    int n1) {
-  const real_t dt = data.Time(n1) - data.Time(n0);
-  data.Strain(n0, dn_);
+  StepSource(data, n0, n1, data.Time(n1) - data.Time(n0),
+             Scheme::ExponentialTrapezoid);
+}
+
+void TangentViscoelasticOperator::StepSource(TangentData& data, int n0, int n1,
+                                             real_t dt, Scheme scheme) {
+  const bool trapezoid = scheme == Scheme::ExponentialTrapezoid;
+  if (trapezoid) {
+    data.Strain(n0, dn_);
+  } else {
+    // A backward Euler stage takes nothing from the strain it starts at.
+    dn_.SetSize(nd_ * nc_);
+    dn_ = 0.0;
+  }
   data.Strain(n1, dn1_);
-  const bool new_dt = dt != step_dt_ || born_eff_dt_ < 0.0;
+  dn_.HostRead();
+  dn1_.HostRead();
+  data.State(n0).HostRead();
+  const bool new_dt =
+      dt != step_dt_ || scheme != step_scheme_ || born_eff_dt_ < 0.0;
   step_dt_ = dt;
+  step_scheme_ = scheme;
   for (int k = 0; k < NumBranches(); k++) {
     const Array<int>& nodes = nodes_[k];
     const int nd = nodes.Size();
@@ -346,11 +529,23 @@ void TangentViscoelasticOperator::RelaxationSource(TangentData& data, int n0,
     rel = 0.0;
     known_[k].SetSize(nd * nc_);
     known_[k] = 0.0;
+    // Host loops: the vectors are claimed there.
+    rel.HostReadWrite();
+    s_[k].HostReadWrite();
+    known_[k].HostReadWrite();
+    if (has_ditau_[k]) dbeta_[k]->HostReadWrite();
     for (int q = 0; q < nd; q++) {
       const real_t h = dt * itau0_[k][q];
       real_t e, alpha, beta, de, da, db;
-      detail::ExponentialTrapezoidWeights(h, e, alpha, beta);
-      detail::TrapezoidWeightDerivatives(h, de, da, db);
+      if (trapezoid) {
+        detail::ExponentialTrapezoidWeights(h, e, alpha, beta);
+        detail::TrapezoidWeightDerivatives(h, de, da, db);
+      } else {
+        detail::BackwardEulerWeights(h, e, alpha, beta);
+        de = -e * e;  // d/dh of 1/(1+h) and of h/(1+h)
+        da = 0.0;
+        db = e * e;
+      }
       const real_t dh = has_ditau_[k] ? dt * ditau_[k][q] : 0.0;
       const int p = nodes[q];
       if (has_ditau_[k] && new_dt) {
@@ -369,6 +564,7 @@ void TangentViscoelasticOperator::RelaxationSource(TangentData& data, int n0,
     if (has_ditau_[k]) {
       ApplyBranchModulus(k, rel, zbuf_);
       known_[k] += zbuf_;
+      known_[k].HostReadWrite();
     }
   }
   if (new_dt) {
@@ -406,10 +602,12 @@ bool TangentViscoelasticOperator::Step(Vector& dm, real_t& t, TangentData& data,
   // Complete the state with the relaxation source: the solve of the step
   // already carried it, so the displacement is consistent with the
   // completed state.
+  dm.HostReadWrite();
   for (int k = 0; k < NumBranches(); k++) {
     if (has_ditau_[k]) {
-      Vector mk = Branch(dm, k);
-      mk += s_[k];
+      const real_t* s = s_[k].HostRead();
+      real_t* mk = dm.GetData() + BranchOffset(k);
+      for (int i = 0; i < s_[k].Size(); i++) mk[i] += s[i];
     }
   }
   t = data.Time(n1);  // no drift against the data's grid
@@ -440,6 +638,83 @@ bool TangentViscoelasticOperator::Run(ForwardTrajectory& forward,
   return true;
 }
 
+// --- the stages of an implicit Runge-Kutta solver ---------------------------
+
+void TangentViscoelasticOperator::BeginStages(TangentData& stages) {
+  stage_data_ = &stages;
+  stage_cursor_ = 0;
+}
+
+void TangentViscoelasticOperator::PrepareStage(TangentData& stages, int i,
+                                               real_t h) {
+  data_ = &stages;
+  SetEffectiveModulus(h, Scheme::BackwardEuler);
+  StepSource(stages, i, i, h, Scheme::BackwardEuler);
+}
+
+void TangentViscoelasticOperator::ImplicitSolve(real_t dt, const Vector& dm,
+                                                Vector& dk) {
+  if (!stage_data_) {
+    ViscoelasticOperator::ImplicitSolve(dt, dm, dk);
+    return;
+  }
+  MFEM_VERIFY(stage_cursor_ < stage_data_->Size(),
+              "TangentViscoelasticOperator: the solver takes more stages "
+              "than the forward run recorded for this step.");
+  const int i = stage_cursor_++;
+  StepSource(*stage_data_, i, i, dt, Scheme::BackwardEuler);
+  data_ = stage_data_;
+  node_ = i;
+  in_step_ = true;
+  ViscoelasticOperator::ImplicitSolve(dt, dm, dk);
+  in_step_ = false;
+  // The state's source, in the slope: the stage's state is the twin's
+  // plus s_k.
+  dk.HostReadWrite();
+  for (int k = 0; k < NumBranches(); k++) {
+    if (has_ditau_[k]) {
+      const real_t* s = s_[k].HostRead();
+      real_t* kk = dk.GetData() + BranchOffset(k);
+      for (int j = 0; j < s_[k].Size(); j++) kk[j] += s[j] / dt;
+    }
+  }
+  InvalidateDisplacement();  // the cache's key is without the source
+}
+
+bool TangentViscoelasticOperator::RunStages(StageTrajectory& forward,
+                                            ODESolver& solver,
+                                            TangentTrajectory& out) {
+  ForwardTrajectory& nodes = forward.Nodes();
+  ForwardTrajectoryData node_data(nodes);
+  out.Clear();
+  const int N = nodes.Size() - 1;
+  MFEM_VERIFY(N >= 0, "TangentViscoelasticOperator: an empty trajectory.");
+  Vector dm(Height());
+  dm = 0.0;
+  real_t t = nodes.Time(0);
+  if (!Start(dm, t, node_data, 0)) {
+    return false;
+  }
+  out.Record(t, dm, problem_);
+  solver.Init(*this);
+  for (int n = 0; n < N; n++) {
+    StageData stages(forward, n);
+    BeginStages(stages);
+    real_t dt = nodes.Time(n + 1) - nodes.Time(n);
+    solver.Step(dm, t, dt);
+    MFEM_VERIFY(stage_cursor_ == stages.Size(),
+                "TangentViscoelasticOperator: the solver's stages are not "
+                "the forward run's (another solver?).");
+    stage_data_ = nullptr;
+    t = nodes.Time(n + 1);  // no drift against the record
+    if (!Start(dm, t, node_data, n + 1)) {
+      return false;
+    }
+    out.Record(t, dm, problem_);
+  }
+  return true;
+}
+
 // --- TangentLinearSolver ---------------------------------------------------
 
 TangentLinearSolver::TangentLinearSolver(
@@ -452,10 +727,21 @@ TangentLinearSolver::TangentLinearSolver(LinearQuasiStaticProblem& twin,
   op_ = std::make_unique<TangentViscoelasticOperator>(twin, forward.Op());
 }
 
+TangentLinearSolver::TangentLinearSolver(LinearQuasiStaticProblem& twin,
+                                         StageTrajectory& forward,
+                                         ODESolver& solver)
+    : twin_(twin),
+      forward_(&forward.Nodes()),
+      stages_(&forward),
+      solver_(&solver) {
+  op_ = std::make_unique<TangentViscoelasticOperator>(twin, forward.Op());
+}
+
 bool TangentLinearSolver::Run() {
   if (op_) {
     op_->SetDirection(dir_);
-    return op_->Run(*forward_, traj_);
+    return stages_ ? op_->RunStages(*stages_, *solver_, traj_)
+                   : op_->Run(*forward_, traj_);
   }
   // Static: one solve with the Born force (the twin's own load is the
   // load direction).
@@ -558,4 +844,4 @@ real_t TangentLinearSolver::Pair(const AdjointForce& force) const {
   return dJ;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

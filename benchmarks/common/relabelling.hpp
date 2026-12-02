@@ -1,9 +1,7 @@
 // ============================================================================
 // relabelling.hpp
 //
-// The relabelled (mapped) 3-D benchmark's local pieces (doc/methods/mappings.md;
-// doc/benchmarks/benchmarks.tex, "The relabelling family" and "The perturbation
-// family"):
+// The relabelled (mapped) 3-D benchmark's local pieces:
 //
 //  - RadialProfiles: the model's exact radial fields, read from the
 //    radial_profiles.txt that make_case.py writes (Chebyshev points of
@@ -38,7 +36,7 @@
 // The exactness mode is the mapping object's: the analytic
 // CallableDiffeomorphism here gives convergence-to-reference runs (the
 // exact-F mapped benchmark, love_benchmark -map); its nodal interpolant
-// (AdGIA::Interpolate) gives the discrete change-of-variables
+// (Calidore::Interpolate) gives the discrete change-of-variables
 // identity against the mapped mesh (the
 // relabelled-identity benchmark, relabelled_identity).
 // ============================================================================
@@ -55,12 +53,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace benchmark {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 // The exact radial profiles of the model's fields, by layer.
 class RadialProfiles {

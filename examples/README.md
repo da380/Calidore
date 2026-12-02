@@ -130,7 +130,7 @@ and 2 posed on the buffered mesh with outer Dirichlet conditions — with
 only the H2 representative mathematically right for continuous moduli.
 Conventions are stated in the header; the gravitating version, where
 the equilibrium state varies too, is `gia_kernels` and the `-kernel`
-mode of `ice_age_loading` (Yu et al. 2025, `doc/Elasticity/ggae388.pdf`). Shows (`-vis`):
+mode of `ice_age_loading` (Yu et al. 2025). Shows (`-vis`):
 the forward and adjoint displacements and each modulus's sensitivity in
 the three metrics, on the physical sub-domain. `-vd`/`-va` add a smooth
 radial / harmonic-polynomial variation of the base moduli. `./adjoint_elasticity -r 1`
@@ -186,7 +186,7 @@ table of cost and agreement: Dahlen (Schur CG and block MINRES), the gauged
 and welded referential gauge-penalty treatments, and the Maxwell
 architecture (the referential problem with the core an artificial Maxwell
 solid relaxed to the secular static state through `SetFluid`; the general
-fluid treatment, `doc/theory/static_fluid_core.tex`), plus the slipping-interface
+fluid treatment), plus the slipping-interface
 solvers (the KKT enforcement of the slipping
 interface is exercised by `slipping_interface -enforce kkt`). Shows: the solution, and the difference field
 of the architecture that agrees least (rigid modes removed). Add `-no-slip`
@@ -376,7 +376,7 @@ off = frozen shorelines, first-order exact), printing the extra passes
 taken. 3-D only — the sea-level equation is not wired for 2-D (2-D
 elastic solves with gravity remain useful; a 2-D ocean is not).
 With `-kernel` the same solve runs in its reciprocity reading
-(Al-Attar et al. 2024, `doc/Elasticity/ggad434.pdf`; gate GA1b): the
+(Al-Attar et al. 2024; gate GA1b): the
 direct load becomes a unit-mass Gaussian cap at an observation site
 (`-obs-lat`/`-obs-lon`/`-obs-width`; Boston by default) and the
 exported sea-level field IS the raw L2 sensitivity kernel of that
@@ -550,7 +550,7 @@ hydrostatic equilibrium. Shows: the minimum-deviatoric pressure, and
 `-e 0`.
 
 **`equilibrium_density`**: density restoration, the first milestone of
-the equilibrium-figures programme (`doc/theory/equilibrium_figures.tex`): a
+the equilibrium-figures programme: a
 layered model starts without a static state, and the fluid-only
 feasibility functional is driven to its floor — by default the study's
 measured recipe, Levenberg–Marquardt Gauss–Newton with a roughness

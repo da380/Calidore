@@ -24,12 +24,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -94,7 +94,7 @@ Vector UnitDir(real_t a, real_t b, real_t c) {
 }
 
 void Report(const std::string& what, real_t dJ, real_t dJ_tan) {
-  if (Mpi::Root() && std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (Mpi::Root() && std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << what << ": discrete " << dJ << " tangent " << dJ_tan
               << " | discrete/tangent - 1 = " << dJ / dJ_tan - 1.0 << "\n";
   }
@@ -175,7 +175,7 @@ int main(int argc, char* argv[]) {
       f = 0.0;
       born.AddTo(u, f);
       const real_t dJ_local = GlobalSum(f * discrete.StaticDual(0));
-      if (Mpi::Root() && std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (Mpi::Root() && std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << "static, " << names[p] << ": local sums " << dJ_local
                   << " | local/discrete - 1 = " << dJ_local / dJ - 1.0
                   << "\n";
@@ -420,7 +420,7 @@ int main(int argc, char* argv[]) {
         paired += ramp(trajectory.Time(n)) *
                   discrete.PairLoad(discrete.LoadDual(n), cap_gf);
       }
-      if (Mpi::Root() && std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (Mpi::Root() && std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << "load duals, " << fnames[f] << ": " << paired
                   << " | /DirectionalLoad - 1 = " << paired / dJ[1] - 1.0
                   << "\n";

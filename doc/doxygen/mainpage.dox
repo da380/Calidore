@@ -1,5 +1,5 @@
 /**
- * @mainpage AdGIA
+ * @mainpage Calidore
  *
  * @section intro Introduction
  * An open-source finite-element library, built on
@@ -198,9 +198,7 @@
  * @section docs Documentation index
  * Paths are relative to the source tree. The practical documentation is
  * `INSTALL.md`, `examples/README.md`, `meshes/README.md`,
- * `benchmarks/README.md`, `earth_data/README.md`. The method and theory
- * notes are in `doc/` (Markdown notes and LaTeX notes); `README.md`
- * lists them.
+ * `benchmarks/README.md`, `earth_data/README.md`.
  *
  * @section install Installation
  * MFEM must be built first, serial or parallel. Configuration is with CMake;
@@ -209,7 +207,7 @@
  * `BUILD_BENCHMARKS`, `BUILD_DOCS`, mesh generation) with its default.
  *
  * @section proj_structure Project structure
- * - `include/`, `src/`: the library (`include/AdGIA.hpp` includes
+ * - `include/`, `src/`: the library (`include/Calidore.hpp` includes
  *   every public header).
  * - `examples/`: example programs (`BUILD_EXAMPLES`).
  * - `tests/`: googletest suite and MPI test programs (`BUILD_TESTS`).

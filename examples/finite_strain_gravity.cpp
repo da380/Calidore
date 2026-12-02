@@ -3,7 +3,7 @@
 //
 // A self-gravitating ball under a surface mass, at finite strain: the
 // static problem of NonlinearSelfGravitatingProblem
-// (AdGIA/nonlinear_problem.hpp, doc/methods/finite_strain.md) on a
+// (Calidore/nonlinear_problem.hpp) on a
 // homogeneous body in hydrostatic equilibrium, with the quadratic law
 // about that state, over a ladder of loads. For each load it prints the
 // mean radial displacement of the surface in the linear problem and in
@@ -45,11 +45,11 @@
 #include <iostream>
 #include <numbers>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

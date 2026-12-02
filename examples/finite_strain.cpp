@@ -2,8 +2,8 @@
 // finite_strain.cpp
 //
 // A clamped beam bent by a dead load on its end, at finite strain: the
-// static problem of AdGIA/nonlinear_problem.hpp with the quadratic law
-// of AdGIA/material_law.hpp (doc/methods/finite_strain.md), over a
+// static problem of Calidore/nonlinear_problem.hpp with the quadratic law
+// of Calidore/material_law.hpp, over a
 // ladder of loads. For each load it prints the largest displacement of
 // the linear problem and of the nonlinear one, their relative
 // difference, the Newton iterations and the assemblies of the tangent.
@@ -42,11 +42,11 @@
 #include <iostream>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

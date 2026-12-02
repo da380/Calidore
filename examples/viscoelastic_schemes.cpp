@@ -133,8 +133,7 @@
 // the exponential trapezoid's order drops there. Under this sustained
 // periodic pull the adaptive trapezoid at best matches the cheapest
 // fixed-step scheme (on the stiff body) and otherwise falls behind it: its
-// conservative error estimate keeps its steps small. These are the cases
-// of doc/methods/viscoelasticity.md, "Choosing a scheme".
+// conservative error estimate keeps its steps small.
 //
 // One source serves the serial and the parallel build; the genuine
 // differences are the mesh partitioning and the global reductions on the
@@ -156,12 +155,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

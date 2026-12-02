@@ -15,7 +15,7 @@
     (sum-factorised), on curved meshes at orders 1 to 4, with and without
     the mass term, with the default rule and with a given one.
 
-  Set ADGIA_TEST_DEVICE (e.g. to cuda, ceed-cpu) to run on a device.
+  Set CALIDORE_TEST_DEVICE (e.g. to cuda, ceed-cpu) to run on a device.
 */
 
 namespace {
@@ -25,7 +25,7 @@ constexpr double kPi = std::numbers::pi;
 class DeviceEnvironment : public testing::Environment {
  public:
   void SetUp() override {
-    const char* name = std::getenv("ADGIA_TEST_DEVICE");
+    const char* name = std::getenv("CALIDORE_TEST_DEVICE");
     device_ = std::make_unique<Device>(name ? name : "cpu");
   }
   void TearDown() override { device_.reset(); }

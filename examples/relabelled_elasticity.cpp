@@ -47,8 +47,7 @@
 //      the natural picture reappears.
 //
 // Self-gravitating relabelled runs, where the potential joins the game,
-// live in the relabelled benchmark (benchmarks/relabelling,
-// doc/benchmarks/benchmarks.tex "The relabelling family"); this example keeps gravity
+// live in the relabelled benchmark (benchmarks/relabelling); this example keeps gravity
 // off so the symmetry itself is the whole story.
 //
 // Mesh requirements: 2-D only. The default is
@@ -85,12 +84,12 @@
 #include <memory>
 #include <string>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 #ifdef MFEM_USE_MPI
 using MeshType = ParMesh;

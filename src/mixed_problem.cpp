@@ -3,8 +3,8 @@
  * @brief Implementation of LinearQuasiStaticMixedSelfGravitatingProblem.
  */
 
-#include "AdGIA/gradient_coupling.hpp"
-#include "AdGIA/mixed_problem.hpp"
+#include "Calidore/gradient_coupling.hpp"
+#include "Calidore/mixed_problem.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,12 +13,12 @@
 #include <numbers>
 #include <random>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/centrifugal.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mesh.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/centrifugal.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/mesh.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -43,6 +43,7 @@ class MatrixFreeCoupling : public Operator {
         phi_(fes_phi.GetVSize()),
         shadow_(shadow_phi.GetVSize()),
         u_(fes_u.GetVSize()) {
+    phi_.UseDevice(true);
     shadow_.UseDevice(true);
     u_.UseDevice(true);
   }
@@ -53,7 +54,7 @@ class MatrixFreeCoupling : public Operator {
       P_phi_->Mult(x, phi_);
       phi = &phi_;
     }
-    injection_->MultTranspose(*phi, shadow_);
+    injection_->DeviceMultTranspose(*phi, shadow_);
     if (P_u_) {
       form_.Mult(shadow_, u_);
       P_u_->MultTranspose(u_, y);
@@ -70,10 +71,10 @@ class MatrixFreeCoupling : public Operator {
     }
     form_.MultTranspose(*u, shadow_);
     if (P_phi_) {
-      injection_->Mult(shadow_, phi_);
+      injection_->DeviceMult(shadow_, phi_);
       P_phi_->MultTranspose(phi_, y);
     } else {
-      injection_->Mult(shadow_, y);
+      injection_->DeviceMult(shadow_, y);
     }
   }
 
@@ -92,7 +93,7 @@ class MatrixFreeCoupling : public Operator {
 LinearQuasiStaticMixedSelfGravitatingProblem::
     LinearQuasiStaticMixedSelfGravitatingProblem(
         FiniteElementSpace* fes_u, FiniteElementSpace* fes_phi,
-        const AdGIA::Rheology& rheology, Coefficient& density,
+        const Calidore::Rheology& rheology, Coefficient& density,
         real_t gravitational_constant, int dtn_degree,
         Coefficient* background_potential,
         const std::vector<FluidRegion>& fluids,
@@ -174,8 +175,7 @@ LinearQuasiStaticMixedSelfGravitatingProblem::
         "bdr_attributes.Max().");
     // The CMB-approximation ladder: a non-Full treatment owns its
     // degradations, so the fields it prescribes must be left at their
-    // defaults (the ladder is defined in doc/methods/quasi_static_models.tex,
-    // "Fluid regions and the ladder of CMB approximations").
+    // defaults.
     if (f.treatment == FluidRegion::Treatment::Full) {
       MFEM_VERIFY(f.uniform_density == 0.0,
                   "LinearQuasiStaticMixedSelfGravitatingProblem: "
@@ -1090,7 +1090,7 @@ real_t LinearQuasiStaticMixedSelfGravitatingProblem::SurfaceIntegralOnMarker(
 
 DenseMatrix LinearQuasiStaticMixedSelfGravitatingProblem::ModelInertiaTensor() {
   MFEM_VERIFY(dim_ == 3, "ModelInertiaTensor: 3-D only.");
-  // Whole-body (G9 of doc/theory/dahlen_closure.tex): the solid over the
+  // Whole-body: the solid over the
   // displacement SubMesh, every fluid region's hydrostatic density over
   // the parent's fluid elements. phi_e = id on this class.
   DenseMatrix I(3);
@@ -2229,8 +2229,7 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveLinearSystem(
       // the SAME pairing as the potential — the discrete
       // int N_i(Phi0) psi_k dV, the nu column against the psi
       // interpolant — and the omega rows gain the transposes by the
-      // symmetry of the functional (doc/theory/dahlen_closure.tex,
-      // "Rotation"). This is the -f' part of the fluid's inertia
+      // symmetry of the functional. This is the -f' part of the fluid's inertia
       // perturbation that the reduction alone lacks.
       rot_level_nu_.clear();
       for (const auto& L : level_) {
@@ -3141,8 +3140,7 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveUnbordered(
 
 
 // ---------------------------------------------------------------------------
-// The level border (SetLevelBorder): doc/theory/dahlen_closure.tex, "The closure in
-// the cumulative-volume variable" and "Implementation".
+// The level border (SetLevelBorder).
 
 namespace {
 
@@ -3209,7 +3207,7 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::BuildLevelBorders() {
     ctx.grad_pot0_coef = level_grad_phi0_;
   }
   ctx.n = level_n_;
-  level_ = AdGIA::BuildLevelBorders(ctx, fluids_, fluid_markers_,
+  level_ = Calidore::BuildLevelBorders(ctx, fluids_, fluid_markers_,
                                     fluid_rho_prime_, level_coefs_);
 }
 
@@ -3429,4 +3427,4 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::AddLevelBorderForce(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

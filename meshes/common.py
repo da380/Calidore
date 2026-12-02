@@ -137,7 +137,7 @@ def build_mfem(spec, name: str, args, moved: str) -> None:
               f"smallest Jacobian ratio {ratio:.3f}")
         print(f"  manifest: {exported.manifest_path}")
     finally:
-        for p in (reference.msh_path, reference.manifest_path):
+        for p in (reference.mesh_path, reference.manifest_path):
             p.unlink(missing_ok=True)
 
 
@@ -195,7 +195,7 @@ class SeaLevelBand:
 
 def report(result) -> None:
     """Say what a build wrote: the files, the counts and the checks."""
-    print(f"{result.msh_path.name}: {result.summary()}")
+    print(f"{result.mesh_path.name}: {result.summary()}")
     for warning in result.validation.warnings:
         print(f"  warning: {warning}")
     print(f"  manifest: {result.manifest_path}")

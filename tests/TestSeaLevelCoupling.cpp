@@ -5,9 +5,7 @@
 
 /*
   Tests of the coupled water load (SetWaterLoad: the condensed water
-  system with frozen shoreline; the derivation is in
-  doc/methods/quasi_static_models.tex, the mixed class's sea-level section) on the
-  canned two-layer meshes, all-ocean
+  system with frozen shoreline) on the canned two-layer meshes, all-ocean
   (C0 = 1) with a small water density.
 
   1. Monolithic == fixed point: the pyslfp-style iteration — assumed sea

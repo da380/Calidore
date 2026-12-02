@@ -14,7 +14,7 @@ The compared quantities are the traction numbers: U(a) and V(a) per
 unit normal and per unit tangential traction, SI (m per Pa), per unit
 coefficient of the fully normalised Y_lm — pyslfp's
 `traction_numbers(..., gravitating=False)`, sl3dpp's
-`ComputeTractionNumbers(material, lmax, false)`, and AdGIA's
+`ComputeTractionNumbers(material, lmax, false)`, and Calidore's
 traction problem analysed on the surface (`traction_benchmark`). Self-adjointness gives
 h_v = l(l+1) l_u in every code.
 
@@ -35,7 +35,7 @@ Each code reduces its answer to one exchange file per model
   <out.txt>`, fed the decks `common/decks.py` writes (its E1 gate
   `TestTractionNumbers` already holds it to pyslfp at 1e-10 on the
   committed fixtures).
-- **AdGIA** — `traction_benchmark` (built into `<build>/benchmarks/bin`
+- **Calidore** — `traction_benchmark` (built into `<build>/benchmarks/bin`
   with the other drivers): the non-gravitating traction problem on a
   case of `make_case.py`, the surface displacement analysed into
   harmonic coefficients, rigid modes projected in the solver. Degree-l
@@ -47,7 +47,7 @@ Each code reduces its answer to one exchange file per model
           --out elastic/nongrav/cases/two_solid
       mpiexec -np 8 ./bin/traction_benchmark \
           -c elastic/nongrav/cases/two_solid/case.json -lmax 8 -o 3 \
-          -out elastic/nongrav/e1_two_solid_adgia.txt
+          -out elastic/nongrav/e1_two_solid_calidore.txt
 
 ## Comparing
 

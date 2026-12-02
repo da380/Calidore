@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.26)
 
 project(
-    AdGIA
+    Calidore
     VERSION 0.0.1
     LANGUAGES CXX)
 
@@ -45,7 +45,7 @@ endif()
 # v4.10 is the reference version (CI); v4.9 is the oldest known to pass the
 # full test suite (see README, Installation).
 if(MFEM_VERSION VERSION_LESS 4.9)
-    message(FATAL_ERROR "MFEM ${MFEM_VERSION} is too old: AdGIA needs MFEM "
+    message(FATAL_ERROR "MFEM ${MFEM_VERSION} is too old: Calidore needs MFEM "
                         ">= 4.9 (v4.10 is the reference version).")
 endif()
 
@@ -82,7 +82,7 @@ endif()
 include(FetchContent)
 FetchContent_Declare(planetmodel
     GIT_REPOSITORY https://github.com/da380/planetmodel.git
-    GIT_TAG        v2.2.0
+    GIT_TAG        v3.0.0
     SOURCE_SUBDIR  cpp)
 if(USE_MPI)
     get_filename_component(_mpi_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -127,7 +127,7 @@ else()
     target_link_libraries(${PROJECT_NAME} PUBLIC mfem)
 endif()
 # $<BUILD_LOCAL_INTERFACE:...> keeps planetmodel (a FetchContent'd target,
-# in no export set of its own) out of the installed AdGIA export.
+# in no export set of its own) out of the installed Calidore export.
 target_link_libraries(${PROJECT_NAME}
     PUBLIC $<BUILD_LOCAL_INTERFACE:planetmodel::planetmodel>)
 
@@ -141,7 +141,7 @@ add_subdirectory(src)
 # here; `poetry install` once, see INSTALL.md). It is looked for once
 # here and is the default for MESHES_PYTHON, BENCHMARKS_PYTHON and
 # EARTH_DATA_PYTHON, each of which still overrides it individually.
-set(ADGIA_POETRY_PYTHON "")
+set(CALIDORE_POETRY_PYTHON "")
 find_program(POETRY_EXECUTABLE poetry)
 if(POETRY_EXECUTABLE)
     execute_process(
@@ -149,7 +149,7 @@ if(POETRY_EXECUTABLE)
         OUTPUT_VARIABLE _venv OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET RESULT_VARIABLE _result)
     if(_result EQUAL 0 AND EXISTS "${_venv}/bin/python")
-        set(ADGIA_POETRY_PYTHON "${_venv}/bin/python")
+        set(CALIDORE_POETRY_PYTHON "${_venv}/bin/python")
         message(STATUS "Python tooling: the poetry environment ${_venv}")
     endif()
 endif()
@@ -196,7 +196,7 @@ if(BUILD_EXAMPLES OR BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/data ${CMAKE_BINARY_DIR}/data
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
             )
-    add_dependencies(AdGIA CopyData)
+    add_dependencies(Calidore CopyData)
 endif()
 if(GENERATE_MESHES)
     add_subdirectory(meshes)
@@ -214,17 +214,17 @@ target_include_directories(
            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 # Install the library (headers and library file)
-install(TARGETS AdGIA 
-        EXPORT AdGIATargets
+install(TARGETS Calidore 
+        EXPORT CalidoreTargets
         DESTINATION lib)
 install(DIRECTORY include/
         DESTINATION include)
 
 
 # Create the CMake package configuration file
-install(EXPORT AdGIATargets        
-        FILE AdGIATargets.cmake
-        DESTINATION lib/cmake/AdGIA)
+install(EXPORT CalidoreTargets        
+        FILE CalidoreTargets.cmake
+        DESTINATION lib/cmake/Calidore)
 
 include(CMakePackageConfigHelpers)        
 
@@ -233,26 +233,26 @@ set(INCLUDE_INSTALL_DIRS ${PROJECT_BINARY_DIR})
 
 set(LIB_INSTALL_DIR ${PROJECT_BINARY_DIR})
 configure_package_config_file(${CMAKE_CURRENT_SOURCE_DIR}/Config.cmake.in
-  "${CMAKE_CURRENT_BINARY_DIR}/AdGIAConfig.cmake"
-  INSTALL_DESTINATION "lib/cmake/AdGIA"
+  "${CMAKE_CURRENT_BINARY_DIR}/CalidoreConfig.cmake"
+  INSTALL_DESTINATION "lib/cmake/Calidore"
   NO_SET_AND_CHECK_MACRO
   NO_CHECK_REQUIRED_COMPONENTS_MACRO  
   )
 
 write_basic_package_version_file(
-  "${CMAKE_CURRENT_BINARY_DIR}/AdGIAConfigVersion.cmake"
-  VERSION "${AdGIA_VERSION_MAJOR}.${AdGIA_VERSION_MINOR}"
+  "${CMAKE_CURRENT_BINARY_DIR}/CalidoreConfigVersion.cmake"
+  VERSION "${Calidore_VERSION_MAJOR}.${Calidore_VERSION_MINOR}"
   COMPATIBILITY AnyNewerVersion
 )
 
 install(FILES
-  ${CMAKE_CURRENT_BINARY_DIR}/AdGIAConfig.cmake
-  ${CMAKE_CURRENT_BINARY_DIR}/AdGIAConfigVersion.cmake
-  DESTINATION lib/cmake/AdGIA
+  ${CMAKE_CURRENT_BINARY_DIR}/CalidoreConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/CalidoreConfigVersion.cmake
+  DESTINATION lib/cmake/Calidore
   )
 
-export(EXPORT AdGIATargets
-  FILE "${CMAKE_CURRENT_BINARY_DIR}/AdGIATargets.cmake"
+export(EXPORT CalidoreTargets
+  FILE "${CMAKE_CURRENT_BINARY_DIR}/CalidoreTargets.cmake"
 )
 
 

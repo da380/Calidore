@@ -1,12 +1,12 @@
-#include "AdGIA/adjoint.hpp"
+#include "Calidore/adjoint.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/index.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/index.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -135,6 +135,7 @@ void ForwardTrajectory::Record(const Vector& m, real_t t) {
   if (keep_fields_) {
     u_.push_back(detail::MakeGridFunction(&op_.Problem().DisplacementSpace()));
     *u_.back() = op_.Problem().Displacement();
+    u_.back()->HostRead();  // read at points by coefficients
   }
 }
 
@@ -770,4 +771,4 @@ bool AdjointSolver::RunEvolution() {
   return ok;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

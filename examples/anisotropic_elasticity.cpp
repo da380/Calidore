@@ -4,7 +4,7 @@
 // Static linear elasticity with a transversely isotropic material whose
 // symmetry axis is the radial direction (radial anisotropy, as in PREM),
 // taken about the centre of the mesh's bounding box, and assembled with
-// AdGIA::ElasticTensorIntegrator. The boundary attribute 1 is
+// Calidore::ElasticTensorIntegrator. The boundary attribute 1 is
 // clamped and a uniform body force is applied.
 //
 // With -iso the Love constants are set to their isotropic values
@@ -52,12 +52,12 @@
 #include <iostream>
 #include <memory>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

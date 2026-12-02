@@ -46,12 +46,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

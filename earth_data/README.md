@@ -1,7 +1,7 @@
 # Earth data
 
 Python tools that exchange surface fields between real-Earth datasets
-and AdGIA: pyslfp's ICE-NG ice histories and topography in, gridded
+and Calidore: pyslfp's ICE-NG ice histories and topography in, gridded
 NetCDF and maps out. The scripts live here and run from the build tree,
 in the style of `meshes/` and `benchmarks/`; more datasets will join
 them as the need arises (tomographic models for conversion into

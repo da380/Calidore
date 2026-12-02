@@ -1436,14 +1436,14 @@ xmp = ["defusedxml"]
 
 [[package]]
 name = "planetmodel"
-version = "2.2.0"
+version = "3.0.0"
 description = "Spherically layered planetary models: reference bodies, fields, mappings and meshes"
 optional = false
 python-versions = ">=3.12"
 groups = ["main"]
 files = [
-    {file = "planetmodel-2.2.0-py3-none-any.whl", hash = "sha256:685ea7be9fee7265526f563cb35e23061b29047c1bd196e12998aa1f20b70407"},
-    {file = "planetmodel-2.2.0.tar.gz", hash = "sha256:6127ff4304c00855ca27c018ab9da2784f3d9ea21fea5aba002257ff228a27af"},
+    {file = "planetmodel-3.0.0-py3-none-any.whl", hash = "sha256:8717800362ad7b33dfe71c8104f0b3539caf1a987a3718224f9b41233ce481dc"},
+    {file = "planetmodel-3.0.0.tar.gz", hash = "sha256:c55d348de4dc0a3bb13fc9fb30bc3381fa2ecefc4031de091de1324361b5ae67"},
 ]
 
 [package.dependencies]
@@ -1528,14 +1528,14 @@ test = ["pytest", "pytest-doctestplus (>=0.7)"]
 
 [[package]]
 name = "pygeoinf"
-version = "2.5.0"
+version = "2.5.1"
 description = "A package for solving geophysical inference and inverse problems"
 optional = false
 python-versions = ">=3.12"
 groups = ["main"]
 files = [
-    {file = "pygeoinf-2.5.0-py3-none-any.whl", hash = "sha256:d7aa9e82461022bcdf546e61498610405f1585607fa6927d00b574689d856975"},
-    {file = "pygeoinf-2.5.0.tar.gz", hash = "sha256:cbf925f46b56a61c45d3df540d530ad88805c45928ebea02d9de97e49837cca4"},
+    {file = "pygeoinf-2.5.1-py3-none-any.whl", hash = "sha256:171adedc64a21c6a8901a7353ad2406c5a1961fb6215ff0a55fb894d86b89501"},
+    {file = "pygeoinf-2.5.1.tar.gz", hash = "sha256:d28a5af1ec2dba51b689945ddc1a02be5a84c98f68eb94376b2ea9a9b35e17d9"},
 ]
 
 [package.dependencies]
@@ -1545,7 +1545,7 @@ finufft = ">=2.5.1"
 joblib = ">=1.5.3"
 matplotlib = ">=3.9.0"
 numpy = ">=2.0.0"
-planetmodel = ">=2.1.0"
+planetmodel = ">=3.0.0"
 pyshtools = {version = ">=4.14.1", optional = true, markers = "extra == \"sphere\""}
 scipy = ">=1.13.0"
 shapely = {version = ">=2.0.0", optional = true, markers = "extra == \"sphere\""}
@@ -1751,14 +1751,14 @@ pygmt = ["pygmt (>=0.7)"]
 
 [[package]]
 name = "pyslfp"
-version = "4.3.0"
+version = "4.3.1"
 description = "Sea level fingerprints and glacial isostatic adjustment"
 optional = false
 python-versions = ">=3.12"
 groups = ["main"]
 files = [
-    {file = "pyslfp-4.3.0-py3-none-any.whl", hash = "sha256:b3e66cbd36006a5994f367c8d7630e4e300447a911d329ba6c9a9ae666a9b9c0"},
-    {file = "pyslfp-4.3.0.tar.gz", hash = "sha256:480a430a89fb7edb45e71be0d22eb9810acad23762e4228f11eb793d75ebdc94"},
+    {file = "pyslfp-4.3.1-py3-none-any.whl", hash = "sha256:69ce559c34a06a35b262a4d76d8e3511a6cef731779e14c9b0a02ea667d58dfd"},
+    {file = "pyslfp-4.3.1.tar.gz", hash = "sha256:2948181294bc9eee1832135d583b77025d087afcf146245815ff9e0c8bb20dd7"},
 ]
 
 [package.dependencies]
@@ -1767,8 +1767,8 @@ cf-xarray = ">=0.10.11,<0.11.0"
 ducc0 = ">=0.35"
 matplotlib = ">=3.9.0"
 numpy = ">=2.0.0"
-planetmodel = {version = ">=2.2.0,<3.0.0", extras = ["netcdf"]}
-pygeoinf = {version = ">=2.5.0", extras = ["sphere"]}
+planetmodel = {version = ">=3.0.0,<4.0.0", extras = ["netcdf"]}
+pygeoinf = {version = ">=2.5.1", extras = ["sphere"]}
 pyshtools = ">=4.14.1"
 regionmask = ">=0.13.0,<0.14.0"
 scipy = ">=1.13.0"
@@ -2269,4 +2269,4 @@ maps = ["cartopy", "pyshtools"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12"
-content-hash = "eb884d583de3add0bdc81c577d28fa4abbefa6ce9c5fcffd0a5bbc69f274e5ea"
+content-hash = "de8b5cb13cc468be1e82db589c1d98aabf94e6cf93044133be75e8e1f2bbed45"

@@ -113,13 +113,13 @@
 #include <vector>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 #include "kernel_sampling.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace examples;
 
 namespace {

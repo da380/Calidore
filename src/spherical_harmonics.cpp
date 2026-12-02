@@ -3,14 +3,14 @@
  * @brief Implementation of spherical_harmonics.hpp.
  */
 
-#include "AdGIA/spherical_harmonics.hpp"
+#include "Calidore/spherical_harmonics.hpp"
 
-#include "AdGIA/mappings.hpp"
+#include "Calidore/mappings.hpp"
 
 #include <cmath>
 #include <numbers>
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -608,4 +608,4 @@ BoundaryHarmonicCoefficients::GradientExpansion(const Vector& c,
                                                                 R_, map);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

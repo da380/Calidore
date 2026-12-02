@@ -99,7 +99,7 @@ TEST_P(InterpolatorTests, DeformationGradientInterpolator) {
 
   auto b = DiscreteLinearOperator(vector_fes.get(), matrix_fes.get());
   b.AddDomainInterpolator(
-      new AdGIA::DeformationGradientInterpolator());
+      new Calidore::DeformationGradientInterpolator());
   b.Assemble();
 
   auto F = GridFunction(matrix_fes.get());
@@ -115,7 +115,7 @@ TEST_P(InterpolatorTests, StrainInterpolator) {
   u.ProjectCoefficient(*uF);
 
   auto b = DiscreteLinearOperator(vector_fes.get(), strain_fes.get());
-  b.AddDomainInterpolator(new AdGIA::StrainInterpolator());
+  b.AddDomainInterpolator(new Calidore::StrainInterpolator());
   b.Assemble();
 
   auto E = GridFunction(strain_fes.get());
@@ -133,7 +133,7 @@ TEST_P(InterpolatorTests, DeviatoricStrainInterpolator) {
 
   auto b =
       DiscreteLinearOperator(vector_fes.get(), deviatoric_strain_fes.get());
-  b.AddDomainInterpolator(new AdGIA::DeviatoricStrainInterpolator());
+  b.AddDomainInterpolator(new Calidore::DeviatoricStrainInterpolator());
   b.Assemble();
 
   auto D = GridFunction(deviatoric_strain_fes.get());

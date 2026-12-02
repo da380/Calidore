@@ -3,13 +3,13 @@
  * @brief Implementation of LocalState and PowerLawRelaxation.
  */
 
-#include "AdGIA/relaxation_law.hpp"
+#include "Calidore/relaxation_law.hpp"
 
 #include <cmath>
 
-#include "AdGIA/elastic_tensor.hpp"
+#include "Calidore/elastic_tensor.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -98,4 +98,4 @@ void PowerLawRelaxation::Gradient(const real_t* p, const LocalState& s,
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

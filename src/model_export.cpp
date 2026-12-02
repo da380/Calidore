@@ -3,7 +3,7 @@
  * @brief Implementation of model_export.hpp.
  */
 
-#include "AdGIA/model_export.hpp"
+#include "Calidore/model_export.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 
 #include "planetmodel/error.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -155,4 +155,4 @@ void WriteKernelModelFile(const std::filesystem::path& path,
   planetmodel::WriteModelFile(path, file);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

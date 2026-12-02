@@ -38,7 +38,7 @@ exchange file has the same time column) are hit exactly. `-tide` evolves
 the tidal forcing as well.
 
 On a model with a fluid layer `-level-border <n>` closes the Dahlen
-fluid by the level border of `doc/theory/dahlen_closure.tex` (the default
+fluid by the level border (the default
 static route), so that the degree-0 history is benchmarked; without it
 the naked reduction's degree 0 is wrong by design. The results file
 records `"level_border"`.
@@ -77,7 +77,7 @@ against it.
   (`-DSL3DPP_BUILD_BENCHMARKS=ON`): `love_histories <deck> <lmax>
   <taus> <out.txt> [steps] [dtmax]`, taus in seconds per layer (the
   fluid included), `inf` elastic.
-- **AdGIA** — `./from_results <json> --out <file>` converts a
+- **Calidore** — `./from_results <json> --out <file>` converts a
   `viscoelastic_love` results file; `--channel tide` writes the tidal
   triple.
 - Comparison by the shared exchange comparer,
@@ -91,7 +91,7 @@ From `<build>/benchmarks/viscoelastic/love/` (`mpiexec` is the build's
 MPICH), for a model `<model>` at order 2:
 
 ```
-<adgia python> <repo>/benchmarks/common/decks.py <model> --out runs   # sl3dpp's deck
+<calidore python> <repo>/benchmarks/common/decks.py <model> --out runs   # sl3dpp's deck
 (cd <pyslfp checkout> && poetry run python \
     <repo>/benchmarks/viscoelastic/love/pyslfp_histories.py <model> \
     --tau <taus> --out <build>/benchmarks/viscoelastic/love/runs)
@@ -100,11 +100,11 @@ MPICH), for a model `<model>` at order 2:
 ./make_case <model> --h 0.3 --out cases/<model>_h03
 mpiexec -np 8 ../../bin/viscoelastic_love -c cases/<model>_h03/case.json \
     -o 2 -lmin 0 -lmax 4 -tau <taus> -scheme exptrap -level-border 16 \
-    -out runs/v1_<model>_adgia_h03_o2.json
-./from_results runs/v1_<model>_adgia_h03_o2.json \
-    --out runs/v1_<model>_adgia_h03_o2.txt
+    -out runs/v1_<model>_calidore_h03_o2.json
+./from_results runs/v1_<model>_calidore_h03_o2.json \
+    --out runs/v1_<model>_calidore_h03_o2.txt
 ../../elastic/nongrav/compare runs/v1_<model>_pyslfp.txt \
-    runs/v1_<model>_sl3dpp.txt runs/v1_<model>_adgia_h03_o2.txt
+    runs/v1_<model>_sl3dpp.txt runs/v1_<model>_calidore_h03_o2.txt
 ```
 
 The Maxwell times follow two conventions. `viscoelastic_love` takes one

@@ -61,11 +61,11 @@
 #include <memory>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace examples;
 
 namespace {

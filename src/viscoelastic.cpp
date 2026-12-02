@@ -4,17 +4,17 @@
  * solver adaptors.
  */
 
-#include "AdGIA/viscoelastic.hpp"
+#include "Calidore/viscoelastic.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/relaxation_law.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/relaxation_law.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -55,6 +55,43 @@ std::unique_ptr<SparseMatrix> BuildBlockMassInverse(FiniteElementSpace& sfes) {
   }
   Minv->Finalize(0);
   return Minv;
+}
+
+// The inverse of the L2 mass matrix on the rule whose points are the
+// space's nodes: diagonal, the reciprocal of weight times Jacobian.
+std::unique_ptr<SparseMatrix> BuildCollocatedMassInverse(
+    FiniteElementSpace& sfes, const IntegrationRule* ir) {
+  const int n = sfes.GetVSize();
+  auto Minv = std::make_unique<SparseMatrix>(n, n);
+  Array<int> dofs;
+  for (int e = 0; e < sfes.GetNE(); e++) {
+    sfes.GetElementDofs(e, dofs);
+    ElementTransformation& T = *sfes.GetElementTransformation(e);
+    for (int i = 0; i < dofs.Size(); i++) {
+      const IntegrationPoint& ip = ir->IntPoint(i);
+      T.SetIntPoint(&ip);
+      Minv->Set(dofs[i], dofs[i], 1.0 / (ip.weight * T.Weight()));
+    }
+  }
+  Minv->Finalize(0);
+  return Minv;
+}
+
+// y = A x for a finalized sparse matrix, on the host whatever the device:
+// the operator's loops are host code, and a product on the device through
+// aliases of a host vector would leave its host values stale.
+void HostMult(const SparseMatrix& A, const real_t* x, real_t* y) {
+  const int* I = A.HostReadI();
+  const int* J = A.HostReadJ();
+  const real_t* a = A.HostReadData();
+  const int n = A.Height();
+  for (int i = 0; i < n; i++) {
+    real_t v = 0.0;
+    for (int j = I[i]; j < I[i + 1]; j++) {
+      v += a[j] * x[J[j]];
+    }
+    y[i] = v;
+  }
 }
 
 // Inverse of the Frobenius metric G_{cc'} = E_c : E_{c'} of the symmetric
@@ -171,7 +208,9 @@ Vector NodalUnrelaxedTensors(FiniteElementSpace& sfes, const Rheology& rh) {
 }  // namespace
 
 ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
-                                           int internal_order, StrainMap map)
+                                           int internal_order, StrainMap map,
+                                           Coupling coupling,
+                                           int quadrature_excess)
     : TimeDependentOperator(0, 0.0, TimeDependentOperator::EXPLICIT),
       problem_(problem),
       map_(map) {
@@ -194,12 +233,41 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   }
 #endif
 
+  // The rule of the forms: the problem's, when it holds its stiffness
+  // with no matrix and names one, unless one is named here.
+  auto* base = dynamic_cast<LinearQuasiStaticProblemBase*>(&problem_);
+  MFEM_VERIFY(quadrature_excess >= kProblemRule,
+              "ViscoelasticOperator: quadrature_excess is kProblemRule, "
+              "kOwnRules or not negative.");
+  const int excess =
+      quadrature_excess != kProblemRule
+          ? quadrature_excess
+          : (base && base->MatrixFree()
+                 ? base->MatrixFreeOptions().quadrature_excess
+                 : kOwnRules);
+  const int p_u = ufes_->GetMaxElementOrder();
+  const bool has_tensor = mesh->HasGeometry(Geometry::SQUARE) ||
+                          mesh->HasGeometry(Geometry::CUBE);
+  const bool has_other = mesh->HasGeometry(Geometry::TRIANGLE) ||
+                         mesh->HasGeometry(Geometry::TETRAHEDRON) ||
+                         mesh->HasGeometry(Geometry::PRISM) ||
+                         mesh->HasGeometry(Geometry::PYRAMID);
+  // Collocation: on quadrilaterals or hexahedra with a named rule and
+  // the order left to the operator, the internal nodes are the points of
+  // the stiffness's rule (the Gauss rule of n points a direction is the
+  // node set of the Gauss-Legendre L2 basis of order n - 1).
+  collocated_ = internal_order < 0 && excess >= 0 && has_tensor && !has_other;
+  excess_ = excess;
+
   // Default internal order: the smallest L2 order containing eps(u)
   // exactly, p - 1 on simplices and p on tensor-product elements (the
-  // gradient of a Q_p field has Q_{p,p-1} components).
+  // gradient of a Q_p field has Q_{p,p-1} components); collocated, the
+  // rule's points a direction less one.
   int order = internal_order;
-  if (order < 0) {
-    const int p = ufes_->GetMaxElementOrder();
+  if (collocated_) {
+    order = (2 * p_u + excess) / 2;
+  } else if (order < 0) {
+    const int p = p_u;
     const bool tensor = mesh->HasGeometry(Geometry::SQUARE) ||
                         mesh->HasGeometry(Geometry::CUBE) ||
                         mesh->HasGeometry(Geometry::PRISM) ||
@@ -213,7 +281,8 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     }
 #endif
   }
-  fec_ = std::make_unique<L2_FECollection>(order, dim);
+  fec_ = std::make_unique<L2_FECollection>(order, dim,
+                                           BasisType::GaussLegendre);
   tracefree_ = rh.TraceFreeInternalVariables();
   ns_ = SymmetricComponentOrder::Count(dim);
   nc_ = tracefree_ ? SymmetricComponentOrder::TraceFreeCount(dim) : ns_;
@@ -225,15 +294,61 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   // Geometric coupling, unit coefficient: all material weighting is
   // applied pointwise at the internal nodes. Trace-free deviatoric
   // strain for the isotropic body, the full strain otherwise.
-  B_ = std::make_unique<MixedBilinearForm>(ufes_, dfes_.get());
-  if (tracefree_) {
-    B_->AddDomainIntegrator(
-        new DomainTraceFreeSymmetricMatrixDeviatoricStrainIntegrator());
-  } else {
-    B_->AddDomainIntegrator(new DomainSymmetricMatrixStrainIntegrator());
+  // With no matrix under a problem that holds its stiffness so (or when
+  // asked): the same form by kernels. The rule: the stiffness's when
+  // collocated; of order p + p' + excess for the two spaces' orders when
+  // a rule is named otherwise; else the integrators' own.
+  const IntegrationRule* ir = nullptr;
+  if (excess >= 0 && mesh->GetNE() > 0) {
+    ir = &IntRules.Get(mesh->GetTypicalElementGeometry(),
+                       collocated_ ? 2 * p_u + excess : p_u + order + excess);
   }
-  B_->Assemble();
-  B_->Finalize();
+  if (collocated_ && ir) {
+    // The premise, checked: the L2 basis at the rule's points is the
+    // identity.
+    const FiniteElement& fe = *sfes_->GetTypicalFE();
+    MFEM_VERIFY(fe.GetDof() == ir->GetNPoints(),
+                "ViscoelasticOperator: the collocated space and the rule "
+                "differ in size.");
+    Vector shape(fe.GetDof());
+    for (int i = 0; i < ir->GetNPoints(); i++) {
+      fe.CalcShape(ir->IntPoint(i), shape);
+      shape[i] -= 1.0;
+      MFEM_VERIFY(shape.Normlinf() < 1e-10,
+                  "ViscoelasticOperator: the internal nodes are not the "
+                  "rule's points.");
+    }
+  }
+  bool matrix_free = coupling == Coupling::MatrixFree;
+  if (coupling == Coupling::Auto && base && base->MatrixFree() &&
+      map_ == StrainMap::Galerkin && dim == 3) {
+    Array<Geometry::Type> geoms;
+    mesh->GetGeometries(dim, geoms);
+    matrix_free = geoms.Size() <= 1;
+  }
+  if (matrix_free) {
+    MFEM_VERIFY(map_ == StrainMap::Galerkin,
+                "ViscoelasticOperator: Coupling::MatrixFree is for the "
+                "Galerkin strain map.");
+    B_mf_ = std::make_unique<StrainCouplingOperator>(*ufes_, *dfes_,
+                                                     tracefree_, ir);
+    coupled_.SetSize(nd_ * nc_);
+    coupled_ = 0.0;
+  } else {
+    B_ = std::make_unique<MixedBilinearForm>(ufes_, dfes_.get());
+    BilinearFormIntegrator* strain = nullptr;
+    if (tracefree_) {
+      strain = new DomainTraceFreeSymmetricMatrixDeviatoricStrainIntegrator();
+    } else {
+      strain = new DomainSymmetricMatrixStrainIntegrator();
+    }
+    if (ir) {
+      strain->SetIntRule(ir);
+    }
+    B_->AddDomainIntegrator(strain);
+    B_->Assemble();
+    B_->Finalize();
+  }
 
   if (map_ == StrainMap::Interpolation) {
     D_interp_ = std::make_unique<DiscreteLinearOperator>(ufes_, dfes_.get());
@@ -245,7 +360,8 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     D_interp_->Assemble();
     D_interp_->Finalize();
   } else {
-    Minv_ = BuildBlockMassInverse(*sfes_);
+    Minv_ = collocated_ ? BuildCollocatedMassInverse(*sfes_, ir)
+                        : BuildBlockMassInverse(*sfes_);
     Ginv_ = MetricInverse(dim, tracefree_);
   }
 
@@ -266,7 +382,7 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   linear_ = rh.IsLinear();
   offsets_.SetSize(1);
   offsets_[0] = 0;
-  const SparseMatrix& Bmat = B_->SpMat();
+  const SparseMatrix* Bmat = B_ ? &B_->SpMat() : nullptr;
   int max_block = nd_ * nc_;
   bool all_marked = K > 0;
   for (int k = 0; k < K; k++) {
@@ -355,15 +471,17 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     // The rows of B for the branch's nodes (an L2 node's row involves its
     // own element only, so these are the rows a form assembled on the
     // region alone would have).
-    if (!marker) {
-      Bk_[k] = &Bmat;
+    if (!Bmat) {
+      // With no matrix: the rows are picked out at the nodes.
+    } else if (!marker) {
+      Bk_[k] = Bmat;
     } else {
-      auto Bk = std::make_unique<SparseMatrix>(ndk * nc_, Bmat.Width());
+      auto Bk = std::make_unique<SparseMatrix>(ndk * nc_, Bmat->Width());
       Array<int> cols;
       Vector vals;
       for (int c = 0; c < nc_; c++) {
         for (int q = 0; q < ndk; q++) {
-          Bmat.GetRow(c * nd_ + nodes[q], cols, vals);
+          Bmat->GetRow(c * nd_ + nodes[q], cols, vals);
           if (cols.Size() > 0) {
             Bk->AddRow(c * ndk + q, cols, vals);
           }
@@ -383,7 +501,7 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   // G^{-1} acts node-locally. Decided per rank in parallel — a rank whose
   // elements all carry branches keeps the whole-mesh path; no collectives
   // are involved either way.
-  if (all_marked) {
+  if (all_marked && Bmat) {
     Array<int> uni;
     for (int k = 0; k < K; k++) {
       uni.Append(nodes_[k]);
@@ -414,7 +532,7 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
         if (map_ == StrainMap::Interpolation) {
           D_union_ = restrict_rows(D_interp_->SpMat());
         } else {
-          B_union_ = restrict_rows(Bmat);
+          B_union_ = restrict_rows(*Bmat);
           // M^{-1} with rows and columns in union numbering; the columns
           // of a union row all lie in the union (element closure). GetRow
           // of a finalized matrix aliases its internal arrays, so the
@@ -451,6 +569,21 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     CU_ = NodalUnrelaxedTensors(*sfes_, rh);
   }
 
+  // Collocated on the rule of a problem that holds its stiffness with no
+  // matrix: the effective modulus goes to the operator's data at the
+  // points. The stiffness's points are the rule's, element by element;
+  // here, the internal node of each.
+  if (collocated_ && tracefree_ && dim == 3 && base && base->MatrixFree() &&
+      base->MatrixFreeOptions().quadrature_excess == excess) {
+    base_problem_ = base;
+    moduli_at_points_ = true;
+    Array<int> dofs;
+    for (int e = 0; e < mesh->GetNE(); e++) {
+      sfes_->GetElementDofs(e, dofs);
+      point_node_.Append(dofs);
+    }
+  }
+
   d_.SetSize(nd_ * nc_);
   d_prev_.SetSize(nd_ * nc_);
   // The restricted strain path writes union rows only; the others must
@@ -464,6 +597,17 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   height = width = offsets_.Last();
 }
 
+ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
+                                           const ViscoelasticOperator& like)
+    : ViscoelasticOperator(
+          problem, like.collocated_ ? -1 : like.fec_->GetOrder(), like.map_,
+          like.B_mf_ ? Coupling::MatrixFree : Coupling::Assembled,
+          like.excess_) {
+  MFEM_VERIFY(collocated_ == like.collocated_ && Height() == like.Height(),
+              "ViscoelasticOperator: the problem is not a twin of the "
+              "operator's (the same spaces and rheology).");
+}
+
 Vector ViscoelasticOperator::Branch(const Vector& m, int k) const {
   Vector v;
   v.MakeRef(const_cast<Vector&>(m), BranchOffset(k), BranchSize(k));
@@ -474,6 +618,8 @@ void ViscoelasticOperator::BranchToFull(const Vector& m, int k,
                                         Vector& full) const {
   full.SetSize(nd_ * nc_);
   full = 0.0;
+  full.HostReadWrite();
+  m.HostRead();
   const Vector b = Branch(m, k);
   const Array<int>& nodes = nodes_[k];
   const int ndk = nodes.Size();
@@ -489,19 +635,20 @@ void ViscoelasticOperator::ComputeStrain(const GridFunction& u,
   d.SetSize(nd_ * nc_);
   if (map_ == StrainMap::Interpolation) {
     D_interp_->Mult(u, d);
+    d.HostReadWrite();  // what follows a product is host code
     return;
   }
   // d = (G^{-1} (x) M^{-1}) B u: scalar mass inverse per component, then the
   // inverse basis-tensor metric across components.
   dual_.SetSize(nd_ * nc_);
   zeta_.SetSize(nd_ * nc_);
-  B_->Mult(u, dual_);
-  Vector tc, duc;
+  ApplyCoupling(u, dual_);
+  const real_t* dual = dual_.HostRead();
+  real_t* zeta = zeta_.HostWrite();
   for (int c = 0; c < nc_; c++) {
-    tc.MakeRef(zeta_, c * nd_, nd_);
-    duc.MakeRef(dual_, c * nd_, nd_);
-    Minv_->Mult(duc, tc);
+    HostMult(*Minv_, dual + c * nd_, zeta + c * nd_);
   }
+  d.HostWrite();
   for (int c = 0; c < nc_; c++) {
     for (int p = 0; p < nd_; p++) {
       real_t v = 0.0;
@@ -521,8 +668,10 @@ void ViscoelasticOperator::ComputeStrainRestricted(const GridFunction& u,
     return;  // no branch nodes on this rank; d stays zero
   }
   dual_.SetSize(nu * nc_);
+  d.HostReadWrite();
   if (map_ == StrainMap::Interpolation) {
     D_union_->Mult(u, dual_);
+    dual_.HostReadWrite();
     for (int c = 0; c < nc_; c++) {
       for (int q = 0; q < nu; q++) {
         d[c * nd_ + union_nodes_[q]] = dual_[c * nu + q];
@@ -533,11 +682,10 @@ void ViscoelasticOperator::ComputeStrainRestricted(const GridFunction& u,
   // The union rows of d = (G^{-1} (x) M^{-1}) B u, as in ComputeStrain().
   zeta_.SetSize(nu * nc_);
   B_union_->Mult(u, dual_);
-  Vector tc, duc;
+  const real_t* dual = dual_.HostRead();
+  real_t* zeta = zeta_.HostWrite();
   for (int c = 0; c < nc_; c++) {
-    tc.MakeRef(zeta_, c * nu, nu);
-    duc.MakeRef(dual_, c * nu, nu);
-    Minv_union_->Mult(duc, tc);
+    HostMult(*Minv_union_, dual + c * nu, zeta + c * nu);
   }
   for (int c = 0; c < nc_; c++) {
     for (int q = 0; q < nu; q++) {
@@ -561,6 +709,8 @@ void ViscoelasticOperator::ComputeCurrentStrain() const {
 void ViscoelasticOperator::ApplyBranchModulus(int k, const Vector& x,
                                               Vector& y) const {
   y.SetSize(x.Size());
+  x.HostRead();
+  y.HostWrite();
   const Vector& w = branch_modulus_[k];
   const int nd = nodes_[k].Size();
   MFEM_ASSERT(x.Size() == nd * nc_, "ApplyBranchModulus: branch layout");
@@ -591,6 +741,8 @@ void ViscoelasticOperator::EvaluateRelaxationTimes(const Vector& d,
   if (linear_) {
     return;
   }
+  d.HostRead();
+  m.HostRead();
   const int dim = ufes_->GetMesh()->Dimension();
   const int ns = ns_, nc = nc_, nd = nd_;
   const int K = NumBranches();
@@ -740,10 +892,81 @@ real_t ViscoelasticOperator::GlobalMax(real_t v) const {
   return v;
 }
 
+void ViscoelasticOperator::ApplyCoupling(const Vector& u, Vector& dual) const {
+  dual.SetSize(nd_ * nc_);
+  if (B_mf_) {
+    B_mf_->Mult(u, dual);
+  } else {
+    B_->Mult(u, dual);
+  }
+  dual.HostReadWrite();  // what follows is host code
+}
+
+void ViscoelasticOperator::ApplyCouplingTranspose(const Vector& zeta,
+                                                  Vector& force) const {
+  force.SetSize(ufes_->GetVSize());
+  if (B_mf_) {
+    B_mf_->MultTranspose(zeta, force);
+  } else {
+    B_->MultTranspose(zeta, force);
+  }
+  force.HostReadWrite();
+}
+
+void ViscoelasticOperator::ApplyStrainMapTranspose(const Vector& x,
+                                                   Vector& force) const {
+  MFEM_VERIFY(map_ == StrainMap::Galerkin,
+              "ApplyStrainMapTranspose: the Galerkin strain map.");
+  // G^{-1} across components, M^{-1} per component, then B^T.
+  dual_.SetSize(nd_ * nc_);
+  zeta_.SetSize(nd_ * nc_);
+  const real_t* xh = x.HostRead();
+  real_t* dual = dual_.HostWrite();
+  for (int c = 0; c < nc_; c++) {
+    for (int p = 0; p < nd_; p++) {
+      real_t v = 0.0;
+      for (int cp = 0; cp < nc_; cp++) {
+        v += Ginv_(c, cp) * xh[cp * nd_ + p];
+      }
+      dual[c * nd_ + p] = v;
+    }
+  }
+  real_t* zeta = zeta_.HostWrite();
+  for (int c = 0; c < nc_; c++) {
+    HostMult(*Minv_, dual + c * nd_, zeta + c * nd_);
+  }
+  ApplyCouplingTranspose(zeta_, force);
+}
+
 void ViscoelasticOperator::AddCoupledForce(int k, const Vector& zeta) const {
+  if (B_mf_) {
+    // Summed at the internal nodes; FlushCoupledForce() applies B^T.
+    const Array<int>& nodes = nodes_[k];
+    const int nd = nodes.Size();
+    zeta.HostRead();
+    coupled_.HostReadWrite();
+    for (int c = 0; c < nc_; c++) {
+      for (int q = 0; q < nd; q++) {
+        coupled_[c * nd_ + nodes[q]] += zeta[c * nd + q];
+      }
+    }
+    coupled_pending_ = true;
+    return;
+  }
   force_.SetSize(ufes_->GetVSize());
   Bk_[k]->MultTranspose(zeta, force_);
+  force_.HostReadWrite();
   problem_.AddForce(force_);
+}
+
+void ViscoelasticOperator::FlushCoupledForce() const {
+  if (!coupled_pending_) {
+    return;
+  }
+  ApplyCouplingTranspose(coupled_, force_);
+  problem_.AddForce(force_);
+  coupled_ = 0.0;
+  coupled_pending_ = false;
 }
 
 bool ViscoelasticOperator::ElasticUpdate(const Vector& m, real_t t) const {
@@ -751,10 +974,12 @@ bool ViscoelasticOperator::ElasticUpdate(const Vector& m, real_t t) const {
   if (force_hook_) {
     force_hook_(t);
   }
+  m.HostRead();
   for (int k = 0; k < NumBranches(); k++) {
     ApplyBranchModulus(k, Branch(m, k), zeta_);
     AddCoupledForce(k, zeta_);
   }
+  FlushCoupledForce();
   return problem_.Solve();
 }
 
@@ -807,6 +1032,7 @@ void ViscoelasticOperator::SetEffectiveModulus(real_t dt, Scheme scheme) const {
   }
   for (int k = 0; k < NumBranches(); k++) {
     GridFunction& beta_k = *beta_[k];
+    beta_k.HostReadWrite();
     const Array<int>& nodes = nodes_[k];
     for (int q = 0; q < nodes.Size(); q++) {
       if (scheme == Scheme::BackwardEuler) {
@@ -816,7 +1042,34 @@ void ViscoelasticOperator::SetEffectiveModulus(real_t dt, Scheme scheme) const {
       }
     }
   }
-  problem_.SetRelaxationWeights(beta_ptrs_);
+  bool at_points = false;
+  if (moduli_at_points_) {
+    // sum_k (1 - beta_k) mu_k at the stiffness's points, from the nodal
+    // values (the nodes are the points).
+    const int np = point_node_.Size();
+    shear_reduction_.SetSize(np);
+    real_t* r = shear_reduction_.HostWrite();
+    for (int i = 0; i < np; i++) {
+      r[i] = 0.0;
+    }
+    for (int k = 0; k < NumBranches(); k++) {
+      const real_t* beta = beta_[k]->HostRead();
+      const real_t* two_mu = branch_modulus_[k].HostRead();
+      const Array<int>& slot = slot_[k];
+      for (int i = 0; i < np; i++) {
+        const int node = point_node_[i];
+        const int q = slot[node];
+        if (q >= 0) {
+          r[i] += (1.0 - beta[node]) * 0.5 * two_mu[q];
+        }
+      }
+    }
+    at_points = base_problem_->SetRelaxationWeightsAtPoints(beta_ptrs_,
+                                                            shear_reduction_);
+  }
+  if (!at_points) {
+    problem_.SetRelaxationWeights(beta_ptrs_);
+  }
   scheme_ = scheme;
   effective_dt_ = dt;
   effective_version_ = tau_version_;
@@ -862,6 +1115,8 @@ bool ViscoelasticOperator::CacheMatches(const Vector& m, real_t t) const {
   // relative tolerance far below any solver tolerance accepts them, so
   // the displacement is not solved again for the same state.
   constexpr real_t rel = 1e-12;
+  m.HostRead();
+  cached_m_.HostRead();
   int ok = cache_valid_ && m.Size() == cached_m_.Size() &&
            std::abs(t - cached_t_) <=
                rel * std::max<real_t>(1.0, std::abs(cached_t_));
@@ -911,6 +1166,9 @@ void ViscoelasticOperator::Mult(const Vector& m, Vector& k) const {
   ComputeCurrentStrain();
   k.SetSize(m.Size());
   EvaluateRelaxationTimes(d_, m);
+  m.HostRead();
+  d_.HostRead();
+  k.HostWrite();
   for (int b = 0; b < NumBranches(); b++) {
     Vector kb = Branch(k, b);
     Rate(b, Branch(m, b), d_, kb);
@@ -935,10 +1193,12 @@ void ViscoelasticOperator::ImplicitSolve(real_t dt, const Vector& m,
     if (force_hook_) {
       force_hook_(t);
     }
+    m.HostRead();
     for (int b = 0; b < NumBranches(); b++) {
       Vector mb = Branch(m, b);
       const int nd = nodes_[b].Size();
       dual_.SetSize(nd * nc_);
+      dual_.HostWrite();
       for (int c = 0; c < nc_; c++) {
         const int o = c * nd;
         for (int q = 0; q < nd; q++) {
@@ -949,9 +1209,14 @@ void ViscoelasticOperator::ImplicitSolve(real_t dt, const Vector& m,
       ApplyBranchModulus(b, dual_, zeta_);
       AddCoupledForce(b, zeta_);
     }
+    FlushCoupledForce();
     CheckSolve(problem_.Solve(), "ViscoelasticOperator::ImplicitSolve");
     ComputeCurrentStrain();
 
+    m.HostRead();
+    d_.HostRead();
+    k.HostWrite();
+    cached_m_.HostWrite();
     for (int b = 0; b < NumBranches(); b++) {
       Vector mb = Branch(m, b);
       Vector kb = Branch(k, b);
@@ -993,6 +1258,36 @@ void ViscoelasticOperator::ImplicitSolve(real_t dt, const Vector& m,
   // K(beta C)).
   cached_t_ = t;
   cache_valid_ = true;
+  if (stage_hook_) {
+    stage_hook_(t, dt, m);
+  }
+}
+
+void ViscoelasticOperator::BackwardEulerSlope(real_t dt, const Vector& m,
+                                              const GridFunction& u,
+                                              Vector& k) const {
+  MFEM_VERIFY(linear_, "ViscoelasticOperator::BackwardEulerSlope: a linear "
+                       "rheology.");
+  Vector d;
+  ComputeStrain(u, d);
+  k.SetSize(m.Size());
+  m.HostRead();
+  d.HostRead();
+  k.HostWrite();
+  for (int b = 0; b < NumBranches(); b++) {
+    const real_t* mb = m.GetData() + BranchOffset(b);
+    real_t* kb = k.GetData() + BranchOffset(b);
+    const Array<int>& nodes = nodes_[b];
+    const int nd = nodes.Size();
+    for (int c = 0; c < nc_; c++) {
+      const int o = c * nd, of = c * nd_;
+      for (int q = 0; q < nd; q++) {
+        const real_t h = dt * itau_[b][q];
+        const real_t m_new = (mb[o + q] + h * d[of + nodes[q]]) / (1.0 + h);
+        kb[o + q] = (m_new - mb[o + q]) / dt;
+      }
+    }
+  }
 }
 
 void ViscoelasticOperator::ExponentialEulerStep(Vector& m, real_t& t,
@@ -1006,6 +1301,8 @@ void ViscoelasticOperator::ExponentialEulerStep(Vector& m, real_t& t,
     ComputeCurrentStrain();
   }
   EvaluateRelaxationTimes(d_, m);  // frozen over the step
+  m.HostReadWrite();
+  d_.HostRead();
   for (int b = 0; b < NumBranches(); b++) {
     Vector mb = Branch(m, b);
     LocalExponentialUpdate(b, dt, mb, d_);
@@ -1034,6 +1331,8 @@ void ViscoelasticOperator::ExponentialTrapezoidStep(Vector& m, real_t& t,
   m_start_ = m;
   predictor_diff_ = m;
   m_scale_.SetSize(m.Size());
+  predictor_diff_.HostReadWrite();
+  d_prev_.HostRead();
   for (int b = 0; b < NumBranches(); b++) {
     Vector pb = Branch(predictor_diff_, b);
     LocalExponentialUpdate(b, dt, pb, d_prev_);
@@ -1047,11 +1346,14 @@ void ViscoelasticOperator::ExponentialTrapezoidStep(Vector& m, real_t& t,
       force_hook_(t + dt);
     }
     EnsureTrapezoidWeights(dt);
+    m_start_.HostRead();
+    d_prev_.HostRead();
     for (int b = 0; b < NumBranches(); b++) {
       Vector mb = Branch(m_start_, b);
       const Array<int>& nodes = nodes_[b];
       const int nd = nodes.Size();
       dual_.SetSize(nd * nc_);
+      dual_.HostWrite();
       for (int q = 0; q < nd; q++) {
         const real_t e = etw_e_[b][q], alpha = etw_alpha_[b][q];
         for (int c = 0; c < nc_; c++) {
@@ -1062,10 +1364,15 @@ void ViscoelasticOperator::ExponentialTrapezoidStep(Vector& m, real_t& t,
       ApplyBranchModulus(b, dual_, zeta_);
       AddCoupledForce(b, zeta_);
     }
+    FlushCoupledForce();
     CheckSolve(problem_.Solve(),
                "ViscoelasticOperator::ExponentialTrapezoidStep");
     ComputeCurrentStrain();  // d^{n+1}
 
+    m.HostReadWrite();
+    m_start_.HostRead();
+    d_prev_.HostRead();
+    d_.HostRead();
     for (int b = 0; b < NumBranches(); b++) {
       Vector mb = Branch(m, b);
       Vector m0 = Branch(m_start_, b);
@@ -1107,6 +1414,10 @@ void ViscoelasticOperator::ExponentialTrapezoidStep(Vector& m, real_t& t,
     }
   }
 
+  m.HostRead();
+  m_start_.HostRead();
+  predictor_diff_.HostReadWrite();
+  m_scale_.HostWrite();
   for (int j = 0; j < m.Size(); j++) {
     predictor_diff_[j] = m[j] - predictor_diff_[j];
     m_scale_[j] = std::max(std::abs(m_start_[j]), std::abs(m[j]));
@@ -1120,6 +1431,8 @@ void ViscoelasticOperator::ExponentialTrapezoidStep(Vector& m, real_t& t,
 
 real_t ViscoelasticOperator::ErrorEstimate(real_t rtol, real_t atol) const {
   real_t sum = 0.0;
+  predictor_diff_.HostRead();
+  m_scale_.HostRead();
   for (int j = 0; j < predictor_diff_.Size(); j++) {
     const real_t w = atol + rtol * m_scale_[j];
     const real_t r = predictor_diff_[j] / w;
@@ -1272,4 +1585,4 @@ int AdaptiveExponentialTrapezoidSolver::Integrate(Vector& x, real_t& t,
   return steps;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

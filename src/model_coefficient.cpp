@@ -3,7 +3,7 @@
  * @brief Implementation of model_coefficient.hpp.
  */
 
-#include "AdGIA/model_coefficient.hpp"
+#include "Calidore/model_coefficient.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 
 #include "planetmodel/error.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -92,4 +92,4 @@ real_t ModelScalarCoefficient::Eval(ElementTransformation& T,
   return static_cast<real_t>(field.Value(r, theta, phi));
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

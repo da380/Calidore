@@ -1,9 +1,9 @@
-#include "AdGIA/bilininteg.hpp"
+#include "Calidore/bilininteg.hpp"
 
 #include <cmath>
 #include <numbers>
 
-namespace AdGIA {
+namespace Calidore {
 
 const mfem::IntegrationRule& DomainVectorScalarIntegrator::GetRule(
     const mfem::FiniteElement& trial_fe, const mfem::FiniteElement& test_fe,
@@ -1382,8 +1382,8 @@ namespace {
 /// by Nanson's formula). P_T F^{-1} alone agrees on the constraint set
 /// (nu . jump = 0) but is not invariant under face-fixing shears of F off
 /// it; the projected form is, which preserves the discrete
-/// change-of-variables identity through the slipping interface
-/// (doc/methods/slip_interface.tex). Unmapped kernels are unchanged: there nu = n
+/// change-of-variables identity through the slipping interface.
+/// Unmapped kernels are unchanged: there nu = n
 /// and the extra projector is contained in P_T.
 void SlipDirection(const mfem::DenseMatrix& PT, const mfem::DenseMatrix& Fi,
                    const mfem::Vector& nu, bool mapped,
@@ -1794,4 +1794,4 @@ void BoundaryVectorScalarIntegrator::AssembleElementMatrix2(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

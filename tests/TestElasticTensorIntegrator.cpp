@@ -289,8 +289,7 @@ TEST(ElasticTensorPlaneStrain, SlabEnergy) {
   EXPECT_NEAR(e3 / h, e2, 1e-12 * std::abs(e2));
 }
 
-// Pull-back identity (doc/methods/mappings.md, "The discrete change-of-variables
-// identity"): with the mapping
+// Pull-back identity: with the mapping
 // interpolated on the mesh's geometric space and one integration rule on
 // both sides, the mapped integrator on the reference mesh — referential
 // tensor, gshape -> gshape F^{-1}, w -> J w, the pulled-back 45-component

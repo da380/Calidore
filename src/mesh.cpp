@@ -1,12 +1,12 @@
 
-#include "AdGIA/mesh.hpp"
+#include "Calidore/mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -628,4 +628,4 @@ mfem::real_t ValueAtPoint(const mfem::GridFunction& field,
   return value;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

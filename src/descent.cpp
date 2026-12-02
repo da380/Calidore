@@ -1,8 +1,8 @@
-#include "AdGIA/descent.hpp"
+#include "Calidore/descent.hpp"
 
 #include <algorithm>
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -326,4 +326,4 @@ DescentResult LevenbergMarquardt(const DescentFunctional& f,
   return result;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

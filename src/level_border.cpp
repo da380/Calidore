@@ -1,13 +1,13 @@
-#include "AdGIA/level_border.hpp"
+#include "Calidore/level_border.hpp"
 
 #include <algorithm>
 #include <functional>
 #include <limits>
 
-#include "AdGIA/coefficient.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/coefficient.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -162,8 +162,7 @@ real_t LevelBorder::FluidBlockMinEigenvalue(Vector* eigenvalues) const {
   // Restricted to the interior nodes: the wall values of U are fixed by
   // the solid through the constraint rows, and it is on that set that
   // the closure's form is coercive (the boundary terms of the
-  // null-Lagrangian identity vanish there; doc/theory/dahlen_closure.tex,
-  // "Existence, uniqueness and stability").
+  // null-Lagrangian identity vanish there).
   std::vector<int> free;
   for (int i = 0; i < nU; i++) {
     const int node = centre ? i + 1 : i;
@@ -347,10 +346,8 @@ std::vector<LevelBorder> BuildLevelBorders(
     const real_t range = c_top - c_bot;
     // The level-wall check: each wall is taken at the area mean of Phi0
     // and must be a level surface of it to the tolerance (transverse
-    // walls, doc/theory/dahlen_closure.tex "Transverse walls" and "Disconnected
-    // levels: the closure on the tree", are not built); on a shell the
-    // two walls' bands of levels must not overlap ("The level structure
-    // of the potential": the region's Reeb graph is then a single edge).
+    // walls are not built); on a shell the two walls' bands of levels
+    // must not overlap (the region's Reeb graph is then a single edge).
     L.wall_level_min = {top_min};
     L.wall_level_max = {top_max};
     MFEM_VERIFY(top_max - top_min <= ctx.wall_level_tol * range,
@@ -358,8 +355,7 @@ std::vector<LevelBorder> BuildLevelBorders(
                     << r << " is not a level surface of Phi0 (spread "
                     << top_max - top_min << " against the level range "
                     << range << ", tolerance " << ctx.wall_level_tol
-                    << "); transverse walls are not built "
-                       "(doc/theory/dahlen_closure.tex).");
+                    << "); transverse walls are not built.");
     if (!L.centre) {
       L.wall_level_min.push_back(bot_min);
       L.wall_level_max.push_back(bot_max);
@@ -368,14 +364,13 @@ std::vector<LevelBorder> BuildLevelBorders(
                       << r << " is not a level surface of Phi0 (spread "
                       << bot_max - bot_min << " against the level range "
                       << range << ", tolerance " << ctx.wall_level_tol
-                      << "); transverse walls are not built "
-                         "(doc/theory/dahlen_closure.tex).");
+                      << "); transverse walls are not built.");
       MFEM_VERIFY(bot_max < top_min,
                   "SetLevelBorder: the inner and outer walls of region "
                       << r << " span overlapping bands of Phi0 (inner up to "
                       << bot_max << ", outer from " << top_min
                       << "); the fluid's level structure is not a single "
-                         "edge (doc/theory/dahlen_closure.tex).");
+                         "edge.");
     }
     if (root) {
       std::cout << "Level border, region " << r << ": outer wall Phi0 spread "
@@ -577,4 +572,4 @@ std::vector<LevelBorder> BuildLevelBorders(
   return level;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

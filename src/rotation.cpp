@@ -3,14 +3,14 @@
  * @brief Implementation of RotationalFeedback.
  */
 
-#include "AdGIA/rotation.hpp"
+#include "Calidore/rotation.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -160,4 +160,4 @@ real_t RotationalFeedback::ConsistencyResidual(
   return rmax / (scale + 1e-300);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

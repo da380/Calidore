@@ -9,7 +9,7 @@
   solution CG reaches with BoomerAMG on the assembled matrix, in a
   bounded number of iterations.
 
-  Set ADGIA_TEST_DEVICE (e.g. to cuda) to run on a device.
+  Set CALIDORE_TEST_DEVICE (e.g. to cuda) to run on a device.
 */
 
 #include <mpi.h>
@@ -20,11 +20,11 @@
 #include <numbers>
 #include <string>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -164,16 +164,49 @@ void Case(int order, bool clamped) {
 
 }  // namespace
 
+// MakePTransfer on the vector space of hexahedra against mfem's transfer,
+// on true dofs.
+void Transfer(int lo_order, int hi_order) {
+  auto smesh = Mesh::MakeCartesian3D(3, 3, 3, Element::HEXAHEDRON);
+  smesh.SetCurvature(2);
+  smesh.Transform(Jiggle);
+  ParMesh pmesh(MPI_COMM_WORLD, smesh);
+  H1_FECollection lo_fec(lo_order, 3), hi_fec(hi_order, 3);
+  ParFiniteElementSpace lo(&pmesh, &lo_fec, 3), hi(&pmesh, &hi_fec, 3);
+  TrueTransferOperator reference(lo, hi);
+  const auto transfer = MakePTransfer(lo, hi);
+  const std::string tag = "transfer " + std::to_string(lo_order) + " to " +
+                          std::to_string(hi_order) + ": ";
+  const auto dot = [](const Vector& a, const Vector& b) {
+    return InnerProduct(MPI_COMM_WORLD, a, b);
+  };
+  Vector x(lo.GetTrueVSize()), ya(hi.GetTrueVSize()), yb(hi.GetTrueVSize());
+  x.Randomize(7 + Mpi::WorldRank());
+  reference.Mult(x, ya);
+  transfer->Mult(x, yb);
+  yb -= ya;
+  Check(std::sqrt(dot(yb, yb) / dot(ya, ya)), 1e-12, tag + "the embedding");
+  Vector z(hi.GetTrueVSize()), wa(lo.GetTrueVSize()), wb(lo.GetTrueVSize());
+  z.Randomize(11 + Mpi::WorldRank());
+  reference.MultTranspose(z, wa);
+  transfer->MultTranspose(z, wb);
+  wb -= wa;
+  Check(std::sqrt(dot(wb, wb) / dot(wa, wa)), 1e-12, tag + "its transpose");
+}
+
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   for (const int order : {3, 4}) {
     for (const bool clamped : {true, false}) {
       Case(order, clamped);
     }
   }
+  Transfer(1, 2);
+  Transfer(2, 4);
+  Transfer(3, 6);
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks
               << " checks passed\n";

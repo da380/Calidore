@@ -4,7 +4,7 @@
 // Loading and unloading of a layered Maxwell box: a surface load (an "ice
 // sheet") presses on the top of a layered viscoelastic box for a while and
 // is then removed. Built on the same building blocks as viscoelasticity.cpp
-// (AdGIA/quasi_static_problem.hpp, viscoelastic.hpp): a
+// (Calidore/quasi_static_problem.hpp, viscoelastic.hpp): a
 // LinearQuasiStaticClampedProblem (bottom clamped, load traction on top) with
 // an IsotropicMaxwellRheology, stepped by the ViscoelasticOperator.
 //
@@ -105,12 +105,12 @@
 #include <memory>
 #include <sstream>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

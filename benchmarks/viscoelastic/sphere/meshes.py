@@ -51,7 +51,7 @@ def mesh_path(out: Path, dim: int, radii, h: float, order: int = 2,
     spec = MeshSpec(geometry, UniformInterfaces(h, h, 1.0), dimension=dim,
                     order=order)
     result = build_layered_mesh(spec, stem, verbose=verbose)
-    print(f"{result.msh_path.name}: {result.summary()}", flush=True)
+    print(f"{result.mesh_path.name}: {result.summary()}", flush=True)
     return result.manifest_path
 
 

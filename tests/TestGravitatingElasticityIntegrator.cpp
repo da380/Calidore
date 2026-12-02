@@ -13,7 +13,7 @@
     transposes, a mass term), on tetrahedra and hexahedra.
   - Its partial assembly applies that matrix and gives its diagonal: by
     the library's kernels, or by libCEED on a device that uses it
-    (ADGIA_TEST_DEVICE, e.g. cuda, ceed-cpu, ceed-cuda:/gpu/cuda/gen).
+    (CALIDORE_TEST_DEVICE, e.g. cuda, ceed-cpu, ceed-cuda:/gpu/cuda/gen).
   - Without the gravity terms (the elastic form and a mass term), the
     same.
 */
@@ -25,7 +25,7 @@ constexpr double kPi = std::numbers::pi;
 class DeviceEnvironment : public testing::Environment {
  public:
   void SetUp() override {
-    const char* name = std::getenv("ADGIA_TEST_DEVICE");
+    const char* name = std::getenv("CALIDORE_TEST_DEVICE");
     device_ = std::make_unique<Device>(name ? name : "cpu");
   }
   void TearDown() override { device_.reset(); }

@@ -27,7 +27,7 @@
 #include "benchmark_case.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 int main(int argc, char* argv[]) try {
   const char* manifest_file = "case.json";

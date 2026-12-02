@@ -20,12 +20,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 constexpr real_t kKappa0 = 5.4, kMu0 = 2.7, kEta0 = 2.7, kP0 = 0.05;
@@ -195,7 +195,7 @@ TEST(DiscreteSecondOrder, SymmetricAndMatchesFD2D) {
       real_t scale = 0.0;
       for (int q = 0; q < 3; q++) scale = std::max(scale, std::abs(fd[q]));
       for (int q = 0; q < 3; q++) {
-        if (std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << (continuous ? "continuous" : "final-time") << " H[" << names[p]
                     << "," << names[q] << "] " << H[p][q] << " fd " << fd[q]
                     << " | H[" << names[q] << "," << names[p] << "] " << H[q][p] << "\n";
@@ -215,7 +215,7 @@ TEST(DiscreteSecondOrder, SymmetricAndMatchesFD2D) {
 // kernel dual of AssembleKernels() paired with a nodal blob on the
 // internal scalar space equals Directional() along the same blob read
 // as a coefficient. Measured |Pair - Directional| / |Directional|
-// (ADGIA_TEST_VERBOSE=1): at most 3.5e-13 (v = kappa, kappa kernel, an
+// (CALIDORE_TEST_VERBOSE=1): at most 3.5e-13 (v = kappa, kappa kernel, an
 // entry 8e3 times below the block's largest), the mu and eta kernels
 // along v = mu, eta (where the cross terms enter) at most 2.3e-14;
 // without the nodal cross terms those rows are off by 8e-2 to 12.
@@ -345,7 +345,7 @@ TEST(DiscreteSecondOrder, KernelDualsPairExactly2D) {
         const real_t H = second.Directional(deltas[q], sdtwin);
         const real_t pair = second.Pair(ids[q], nodal[q]);
         const real_t rel = std::abs(pair - H) / std::abs(H);
-        if (std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << (continuous ? "continuous" : "final-time")
                     << " v = " << v_names[p] << ", " << d_names[q]
                     << " kernel: pair " << pair << " directional " << H
@@ -438,7 +438,7 @@ TEST(DiscreteSecondOrder, Static2D) {
     const real_t fd[2] = {(plus.k - minus.k) / (2 * eps), (plus.m - minus.m) / (2 * eps)};
     const real_t scale = std::max(std::abs(fd[0]), std::abs(fd[1]));
     for (int q = 0; q < 2; q++) {
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << "static H[" << p << "," << q << "] " << H[p][q] << " fd " << fd[q]
                   << " | H[" << q << "," << p << "] " << H[q][p] << "\n";
       }
@@ -663,7 +663,7 @@ TEST(DiscreteSecondOrder, WaterLoadFrozen3D) {
         scale = std::max(scale, std::abs(fd[q]));
       }
       for (int q = 0; q < 2; q++) {
-        if (std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << "water, " << fnames[f] << ": H[" << names[p] << ","
                     << names[q] << "] " << H[f][p][q] << " fd " << fd[q]
                     << " | H[" << names[q] << "," << names[p] << "] "

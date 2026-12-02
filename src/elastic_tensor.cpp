@@ -4,11 +4,11 @@
  * coefficients.
  */
 
-#include "AdGIA/elastic_tensor.hpp"
+#include "Calidore/elastic_tensor.hpp"
 
 #include <numbers>
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -478,4 +478,4 @@ void BareElasticTensorCoefficient::Eval(DenseMatrix& K,
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

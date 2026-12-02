@@ -116,8 +116,8 @@ struct Case {
 };
 
 // Diagnostic output of the passing tests is printed only when the
-// environment variable ADGIA_TEST_VERBOSE is set.
-bool Verbose() { return std::getenv("ADGIA_TEST_VERBOSE") != nullptr; }
+// environment variable CALIDORE_TEST_VERBOSE is set.
+bool Verbose() { return std::getenv("CALIDORE_TEST_VERBOSE") != nullptr; }
 
 double RelDiff(const GridFunction& a, const GridFunction& b) {
   GridFunction d(a);
@@ -442,10 +442,8 @@ TEST_P(MixedProblemFluidTest, LoadPotentialIgnoresTheFluidMass) {
 }
 
 // The approximate CMB conditions of the GIA literature are degenerate
-// cases of the FluidRegion machinery (doc/methods/self_gravitation.md, "The CMB
-// approximations of the GIA literature"; the ladder is defined in
-// doc/methods/quasi_static_models.tex, "Fluid regions and the ladder of CMB
-// approximations"): 'uniform' = constant interface density with the fluid
+// cases of the FluidRegion machinery:
+// 'uniform' = constant interface density with the fluid
 // mass term dropped, 'winkler' = uniform without the interface potential
 // coupling. Both stay symmetric (the two solvers agree), and both
 // move the answer.

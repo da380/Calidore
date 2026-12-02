@@ -3,7 +3,7 @@
 //
 // Self-gravitating elastic deformation of a body under a surface mass load
 // or a tidal potential, as a driver of
-// LinearQuasiStaticMixedSelfGravitatingProblem (AdGIA/mixed_problem.hpp).
+// LinearQuasiStaticMixedSelfGravitatingProblem (Calidore/mixed_problem.hpp).
 // The models and loads are those of layered_model.hpp, chosen by the mesh:
 //
 //   uniform      a solid of constant density and moduli (-rho, -kappa, -mu),
@@ -55,8 +55,7 @@
 //           sense), for experiments [off: the term is kept]. For the
 //           PREM-like core it changes the response by a factor of about
 //           three, because the potential block is not far from losing its
-//           positivity (doc/methods/self_gravitation.md, "3. Solvers",
-//           "Definiteness of the potential block").
+//           positivity.
 //   -pv / -no-pv   write ParaView data collections [off]: ParaView/
 //           elastogravity_layered (displacement, on the solid SubMesh) and
 //           ParaView/elastogravity_layered_potential (potentials, on the
@@ -108,12 +107,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "layered_model.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace layered;
 
 namespace {

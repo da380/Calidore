@@ -1,8 +1,8 @@
-#include "AdGIA/poisson.hpp"
+#include "Calidore/poisson.hpp"
 
 #include <cmath>
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -704,4 +704,4 @@ void PoissonLinearisedMultipoleOperator::AssembleRightElementMatrix(
                                         density_, elmat);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

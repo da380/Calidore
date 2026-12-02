@@ -19,12 +19,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 constexpr real_t kPi = std::numbers::pi;
@@ -187,7 +187,7 @@ TEST(Measurement, WaterLoadedBall3D) {
     const real_t e_u = RelDiff(d.u, g_sl_u), e_phi = RelDiff(d.phi, g_sl_phi),
                  e_un = std::abs(d.uniform / sl_uniform - 1.0),
                  e_om = RelDiff(d.omega, sl_omega);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "sea-level dual vs hand-built (discrete g vs g0): u " << e_u
                 << " phi " << e_phi << " uniform " << e_un << " omega " << e_om
                 << "\n";
@@ -225,7 +225,7 @@ TEST(Measurement, WaterLoadedBall3D) {
     // is the radius the operator measures on the discrete boundary (the
     // area-weighted mean over its quadrature points), R - 1 = -2.45e-4 on
     // this coarse curved ball, so the unscaled pairing differs from c_i
-    // by 4.9e-4. Measured (ADGIA_TEST_VERBOSE=1): |c_i / value - 1| at
+    // by 4.9e-4. Measured (CALIDORE_TEST_VERBOSE=1): |c_i / value - 1| at
     // rounding.
     using BHC = BoundaryHarmonicCoefficients;
     BHC radial(fes_u, surface, 2, BHC::Component::Radial);
@@ -239,7 +239,7 @@ TEST(Measurement, WaterLoadedBall3D) {
     Vector c;
     radial.Coefficients(prob_fwd->Displacement(), c);
     const real_t analysed = c[radial.Basis().Index(2, 1)];
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "harmonic value " << d0[5]
                 << ", R - 1 = " << radial.Radius() - 1.0
                 << ", |c_i / value - 1| = "
@@ -279,7 +279,7 @@ TEST(Measurement, WaterLoadedBall3D) {
     AdjointForce force = set.Force(&e);
     const real_t dJ_tan = tangent.Pair(force);
     const real_t dJ_fd = (dplus[i] - dminus[i]) / (2 * eps);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << ms[i]->Name() << ": J " << d0[i] << " dJ tangent " << dJ_tan
                 << " fd " << dJ_fd << " | ratio - 1 = " << dJ_tan / dJ_fd - 1.0
                 << "\n";
@@ -426,7 +426,7 @@ TEST(Measurement, TimeIntegrated2D) {
     discrete.SetForce(force);
     ASSERT_TRUE(discrete.Run());
     const real_t dJ_disc = discrete.Directional(dir);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << names[i] << ": J " << d0[i] << " tangent " << dJ_tan
                 << " fd " << dJ_fd << " discrete " << dJ_disc << "\n";
     }

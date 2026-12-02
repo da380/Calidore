@@ -26,14 +26,14 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "NonlinearTestCommon.hpp"
 #include "mfem.hpp"
 
 namespace {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace nonlinear_test;
 
 constexpr double kG = 1.0, kRho = 1.0, kLambda = 5.0, kMu = 5.0;

@@ -13,7 +13,7 @@
 #include <string>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "planetmodel/json.hpp"
 
 namespace fault_test {

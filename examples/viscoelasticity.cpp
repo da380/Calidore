@@ -3,7 +3,7 @@
 //
 // Quasi-static generalised Maxwell viscoelasticity with the library's
 // ViscoelasticOperator on top of a LinearQuasiStaticProblem
-// (AdGIA/quasi_static_problem.hpp, viscoelastic.hpp).
+// (Calidore/quasi_static_problem.hpp, viscoelastic.hpp).
 //
 // The rheology is a Maxwell body (mu_inf = 0, one branch) or, with -mu-inf,
 // a standard linear solid (mu_inf > 0, one branch). With -ti the body is
@@ -85,12 +85,12 @@
 #include <memory>
 #include <sstream>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

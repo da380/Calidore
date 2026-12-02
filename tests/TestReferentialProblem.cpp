@@ -3,8 +3,7 @@
 
 /*
   Tests for LinearQuasiStaticReferentialSelfGravitatingProblem, the general linearised
-  referential problem (doc/theory/gravitating_elasticity.md, §3.1 "The linearised
-  referential system"), on the canned uniform-body and two-layer meshes.
+  referential problem, on the canned uniform-body and two-layer meshes.
 
   - Translation null pairs (t, 0) are EXACT discrete null vectors of the
     full block operator (every term vanishes pointwise for Du = 0), for a
@@ -440,7 +439,7 @@ class BodyOnlyTensor : public MatrixCoefficient {
 
 }  // namespace
 
-// Ball-wide mode (option (a) of doc/theory/gravitating_elasticity.md §3.1): the
+// Ball-wide mode: the
 // displacement carries the gauge vacuum extension through the buffer under
 // a small harmonic stiffness (no refinement sweeps), and the gravity terms
 // extend to the DtN sphere. The mode is accurate only in its biased O(eps)
@@ -549,9 +548,8 @@ TEST(ReferentialProblem, HydrostaticCrossCheckBallWide2D) {
       z_diff.push_back(L2Norm(z_body) / std::max(1e-30, L2Norm(z)));
     }
   }
-  // The ball-wide vacuum extension works only in the biased O(eps) regime
-  // (doc/theory/gravitating_elasticity.md §3.1; doc/methods/gauge_penalty_iteration.tex,
-  // "When it must fail: the spectral condition"). Iterated Tikhonov
+  // The ball-wide vacuum extension works only in the biased O(eps) regime.
+  // Iterated Tikhonov
   // cannot remove the bias here: the physical operator has no buffer
   // stiffness to compare with (only the zeroth-order gravity terms),
   // while the harmonic penalty scales like 1/h^2, so the contraction
@@ -687,8 +685,7 @@ TEST(ReferentialProblem, TransformationLawCoefficients) {
 }
 
 // Eliminated fluid regions, the construction step of the referential
-// closure (doc/theory/dahlen_closure.tex, "Implementation", the referential
-// variant): geometry and the background potential. At phi_e = id on the
+// closure: geometry and the background potential. At phi_e = id on the
 // two-layer fluid-core mesh the referential background problem is the
 // mixed class's — the same density forms against the same Laplace-DtN
 // system — so zeta0 == Phi0 to the two assemblies' common quadrature;
@@ -1453,8 +1450,7 @@ TEST(ReferentialProblem, RelabelledEquilibrium2D) {
   // Agreement at the 1.5 % level at both orders. The error does
   // not fall with the FIELD order because the mesh geometry is fixed at
   // order 2 and the exact analytic map carries the geometric
-  // interpolation error (the exact-F-versus-interpolated-F effect of
-  // doc/methods/mappings.md, "The discrete change-of-variables identity"): the
+  // interpolation error (the exact-F-versus-interpolated-F effect): the
   // floor is the mesh's, not the fields'.
   EXPECT_LT(u_err[0], 1.5e-2);
   EXPECT_LT(u_err[1], 1.5e-2);

@@ -19,7 +19,7 @@
 
   - the same on tetrahedra, at orders 1 to 3.
 
-  Set ADGIA_TEST_DEVICE (e.g. to cuda) to run the kernels on a device. On a
+  Set CALIDORE_TEST_DEVICE (e.g. to cuda) to run the kernels on a device. On a
   device that uses libCEED (e.g. ceed-cpu, ceed-cuda:/gpu/cuda/gen) the
   form is a libCEED operator in place of the library's kernels.
 */
@@ -45,12 +45,12 @@ Mesh CurvedHexMesh() {
   return mesh;
 }
 
-// The kernels run on the mfem device named by ADGIA_TEST_DEVICE (the host
+// The kernels run on the mfem device named by CALIDORE_TEST_DEVICE (the host
 // if unset), so that a device build can run this test on its device.
 class DeviceEnvironment : public testing::Environment {
  public:
   void SetUp() override {
-    const char* name = std::getenv("ADGIA_TEST_DEVICE");
+    const char* name = std::getenv("CALIDORE_TEST_DEVICE");
     device_ = std::make_unique<Device>(name ? name : "cpu");
   }
   void TearDown() override { device_.reset(); }

@@ -9,7 +9,7 @@
     tetrahedra at order 3, by block MINRES and by the Schur complement:
     the displacement and the potential of the default route.
 
-  The device is ADGIA_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
+  The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
 */
 
 #include <mpi.h>
@@ -19,12 +19,12 @@
 #include <iostream>
 #include <string>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace self_grav_test;
 
 namespace {
@@ -167,7 +167,7 @@ void GravitatingBody() {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   ElasticBody();
   GravitatingBody();

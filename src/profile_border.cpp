@@ -1,13 +1,13 @@
-#include "AdGIA/profile_border.hpp"
+#include "Calidore/profile_border.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -552,4 +552,4 @@ std::vector<ProfileBorder> BuildProfileBorders(
   return borders;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

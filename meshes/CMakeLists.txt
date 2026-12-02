@@ -4,9 +4,10 @@
 #
 # A Python able to `import planetmodel.mesh3d` and `import mfem.ser` (the
 # aspherical meshes are written through PyMFEM) is needed, with planetmodel
-# at least PLANETMODEL_MINIMUM_VERSION (1.3.0 added the model file that
-# the coefficient route of the drivers reads). MESHES_PYTHON
-# names one; otherwise the root poetry environment (ADGIA_POETRY_PYTHON,
+# at least PLANETMODEL_MINIMUM_VERSION and below the next major version
+# (the scripts are written to the 3.x interface, and the C++ library the
+# build fetches is of the same series). MESHES_PYTHON
+# names one; otherwise the root poetry environment (CALIDORE_POETRY_PYTHON,
 # found by the top-level CMakeLists) is tried, then the Python found by
 # CMake, and failing those a virtual environment is created under the
 # build directory and planetmodel[meshing,mfem] is installed into it
@@ -14,9 +15,10 @@
 
 set(MESHES_PYTHON "" CACHE FILEPATH
     "Python interpreter with planetmodel[meshing]; found or created if empty")
-set(PLANETMODEL_MINIMUM_VERSION "1.3.0")
+set(PLANETMODEL_MINIMUM_VERSION "3.0.0")
+set(PLANETMODEL_NEXT_MAJOR "4")
 set(PLANETMODEL_REQUIREMENT
-    "planetmodel[meshing,mfem]>=${PLANETMODEL_MINIMUM_VERSION}" CACHE STRING
+    "planetmodel[meshing,mfem]>=${PLANETMODEL_MINIMUM_VERSION},<${PLANETMODEL_NEXT_MAJOR}" CACHE STRING
     "pip requirement installed into the build's venv when no suitable Python is found")
 
 function(meshes_python_works python out_var)
@@ -27,7 +29,7 @@ import re
 from importlib.metadata import version
 import planetmodel.mesh3d, mfem.ser
 found = tuple(int(n) for n in re.findall(r'\\d+', version('planetmodel'))[:3])
-raise SystemExit(0 if found >= (${_minimum}) else 1)"
+raise SystemExit(0 if (${_minimum}) <= found < (${PLANETMODEL_NEXT_MAJOR},) else 1)"
         RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
     if(result EQUAL 0)
         set(${out_var} TRUE PARENT_SCOPE)
@@ -38,10 +40,10 @@ endfunction()
 
 if(NOT MESHES_PYTHON)
     set(_python "")
-    if(ADGIA_POETRY_PYTHON)
-        meshes_python_works("${ADGIA_POETRY_PYTHON}" _works)
+    if(CALIDORE_POETRY_PYTHON)
+        meshes_python_works("${CALIDORE_POETRY_PYTHON}" _works)
         if(_works)
-            set(_python "${ADGIA_POETRY_PYTHON}")
+            set(_python "${CALIDORE_POETRY_PYTHON}")
         endif()
     endif()
     if(NOT _python)
@@ -83,7 +85,7 @@ endif()
 meshes_python_works("${MESHES_PYTHON}" _works)
 if(NOT _works)
     message(FATAL_ERROR "${MESHES_PYTHON} cannot import planetmodel.mesh3d (version "
-                        "${PLANETMODEL_MINIMUM_VERSION} or later) and mfem.ser; install "
+                        "${PLANETMODEL_MINIMUM_VERSION} or later, below ${PLANETMODEL_NEXT_MAJOR}) and mfem.ser; install "
                         "${PLANETMODEL_REQUIREMENT} for it or unset MESHES_PYTHON")
 endif()
 message(STATUS "Meshes: generated with ${MESHES_PYTHON}")

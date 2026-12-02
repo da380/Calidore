@@ -21,11 +21,11 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -217,7 +217,7 @@ int main(int argc, char* argv[]) {
       for (int q = 0; q < 3; q++) {
         const std::string what =
             fname + " H[" + names[p] + "," + names[q] + "]";
-        if (Mpi::Root() && std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (Mpi::Root() && std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << what << " " << H[p][q] << " fd " << fd[q] << " | H["
                     << names[q] << "," << names[p] << "] " << H[q][p] << "\n";
         }

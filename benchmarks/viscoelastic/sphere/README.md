@@ -5,9 +5,7 @@ balls (3-D) and discs (2-D) under a surface pressure `S(t) Y_l`, against
 exact references for radial models, and against a much smaller step on
 the same mesh for laterally varying viscosity. The companion of the box
 sub-family (`../box`), whose histories, comparison and AAA/Talbot
-machinery it reuses. The problem, the models, the Euler-type radial
-reference and the measured results are in `doc/benchmarks/benchmarks.tex` (the
-sphere subsections of "The viscoelastic family").
+machinery it reuses.
 
 | file | what it is |
 |---|---|

@@ -42,7 +42,7 @@
 #include "viscoelastic_common.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace benchmark;
 using namespace vebench;
 

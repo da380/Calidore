@@ -1,9 +1,7 @@
 # Perturbation
 
 Derivatives of the response with respect to the model, checked against
-the radial solver on perturbed models. The method, its assumptions and
-the measured results are in `doc/benchmarks/benchmarks.tex` (section "The
-perturbation family").
+the radial solver on perturbed models.
 
 ## The degree-0 interface shift
 
@@ -84,4 +82,4 @@ eps = 0.02 in the local profile and 0.01, 0.02 in the server profile.
 The referential derivatives agree with the reference to about 1 % at
 degree 0 and 1–2 % in k'; the slip_broken derivatives at degrees 2 and 3
 are not verified (they are several times further off than the
-referential ones on the same mesh). The numbers are in `doc/benchmarks/benchmarks.tex`.
+referential ones on the same mesh).

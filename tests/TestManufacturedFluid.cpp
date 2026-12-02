@@ -41,7 +41,7 @@ namespace {
 using namespace self_grav_test;
 namespace mf = manufactured_fluid;
 
-bool Verbose() { return std::getenv("ADGIA_TEST_VERBOSE") != nullptr; }
+bool Verbose() { return std::getenv("CALIDORE_TEST_VERBOSE") != nullptr; }
 
 mf::Results SolveCase(int order, const mf::Options& opt, const char* label) {
   Mesh parent(TwoLayerMeshFile(3).c_str(), 1, 1);

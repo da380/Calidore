@@ -1,8 +1,8 @@
-#include "AdGIA/riesz.hpp"
+#include "Calidore/riesz.hpp"
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -153,4 +153,4 @@ void SobolevRieszMap::Mult(const Vector& dual, Vector& g) const {
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

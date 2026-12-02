@@ -42,7 +42,7 @@ namespace {
 
 using namespace self_grav_test;
 
-bool Verbose() { return std::getenv("ADGIA_TEST_VERBOSE") != nullptr; }
+bool Verbose() { return std::getenv("CALIDORE_TEST_VERBOSE") != nullptr; }
 
 // Integrals int N_i q dc of a function of the level against the hat
 // functions of the grid c (5-point Gauss-Legendre per element: exact for
@@ -210,7 +210,7 @@ class LevelBorderSources : public testing::TestWithParam<Model> {};
 // Reciprocity of the bordered operator, one pairing per row kind.
 // Measured (3-D, order 1, 12 levels, solver tolerance 1e-13): relative
 // asymmetries between 1e-16 and 7e-15 on both meshes (printed under
-// ADGIA_TEST_VERBOSE); the gate 1e-10 leaves room for looser solves.
+// CALIDORE_TEST_VERBOSE); the gate 1e-10 leaves room for looser solves.
 void Reciprocity(Model model, int dim, double tol) {
   BorderCase bc(model, 1, 12, false, false, dim);
   auto& p = *bc.problem;

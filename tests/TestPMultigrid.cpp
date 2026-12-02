@@ -18,13 +18,13 @@
 #include <tuple>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 namespace {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 Mesh MakeBody(int dim) {
   return dim == 2 ? Mesh::MakeCartesian2D(4, 4, Element::TRIANGLE)

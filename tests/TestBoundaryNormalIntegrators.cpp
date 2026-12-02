@@ -4,8 +4,7 @@
 
 /*
   Tests for the boundary integrators and coefficients used by the fluid–solid
-  interface terms of the self-gravitating problem (doc/methods/self_gravitation.md,
-  "Fluid–solid interface conditions"):
+  interface terms of the self-gravitating problem:
 
   - BoundaryNormalNormalIntegrator  (u, v) -> int q (n.u)(n.v) dS
   - BoundaryNormalScalarIntegrator  (v, p) -> int q p (n.v) dS

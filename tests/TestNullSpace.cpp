@@ -25,7 +25,7 @@
 namespace {
 
 using namespace elastic_test;
-using namespace AdGIA;
+using namespace Calidore;
 
 using Param = std::tuple<int, int, int>;  // (dim, elementType, order)
 

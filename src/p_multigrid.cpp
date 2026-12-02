@@ -1,11 +1,12 @@
-#include "AdGIA/p_multigrid.hpp"
+#include "Calidore/p_multigrid.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -27,7 +28,129 @@ int UniformOrder(const FiniteElementSpace& fes) {
   return fes.GetMaxElementOrder();
 }
 
+// The transfer of a vector space on a tensor basis between two orders, on
+// true dofs: the scalar sum-factorised transfer of mfem, one component at
+// a time. (mfem gives a vector space its transfer by element matrices on
+// the host; on a device that is a round trip in every cycle.)
+class VectorTensorTransfer : public Operator {
+ public:
+  VectorTensorTransfer(const FiniteElementSpace& lo, const FiniteElementSpace& hi)
+      : Operator(hi.GetTrueVSize(), lo.GetTrueVSize()),
+        vdim_(lo.GetVDim()),
+        by_nodes_(lo.GetOrdering() == Ordering::byNODES),
+        lo_scalar_(lo.GetMesh(), lo.FEColl()),
+        hi_scalar_(hi.GetMesh(), hi.FEColl()),
+        local_(lo_scalar_, hi_scalar_),
+        P_(lo.GetProlongationMatrix()),
+        R_(hi.GetRestrictionMatrix()),
+        n_lo_(lo_scalar_.GetVSize()),
+        n_hi_(hi_scalar_.GetVSize()) {
+    MFEM_VERIFY(hi.GetVDim() == vdim_ && hi.GetOrdering() == lo.GetOrdering() &&
+                    lo.GetVSize() == vdim_ * n_lo_ &&
+                    hi.GetVSize() == vdim_ * n_hi_,
+                "VectorTensorTransfer: the two spaces' layouts.");
+    MFEM_VERIFY(!P_ || R_, "VectorTensorTransfer: a prolongation with no "
+                           "restriction.");
+    lo_s_.SetSize(n_lo_);
+    hi_s_.SetSize(n_hi_);
+    lo_s_.UseDevice(true);
+    hi_s_.UseDevice(true);
+    if (P_) {
+      lo_l_.SetSize(lo.GetVSize());
+      lo_l_.UseDevice(true);
+    }
+    if (R_) {
+      hi_l_.SetSize(hi.GetVSize());
+      hi_l_.UseDevice(true);
+    }
+  }
+
+  void Mult(const Vector& x, Vector& y) const override {
+    const Vector* in = &x;
+    if (P_) {
+      P_->Mult(x, lo_l_);
+      in = &lo_l_;
+    }
+    if (R_) {
+      Local(false, *in, hi_l_);
+      R_->Mult(hi_l_, y);
+    } else {
+      Local(false, *in, y);
+    }
+  }
+
+  void MultTranspose(const Vector& x, Vector& y) const override {
+    const Vector* in = &x;
+    if (R_) {
+      R_->MultTranspose(x, hi_l_);
+      in = &hi_l_;
+    }
+    if (P_) {
+      Local(true, *in, lo_l_);
+      P_->MultTranspose(lo_l_, y);
+    } else {
+      Local(true, *in, y);
+    }
+  }
+
+ private:
+  // On local vectors, a component at a time through the scalar transfer.
+  void Local(bool transpose, const Vector& x, Vector& y) const {
+    Vector& s_in = transpose ? hi_s_ : lo_s_;
+    Vector& s_out = transpose ? lo_s_ : hi_s_;
+    const int vdim = vdim_;
+    const bool by_nodes = by_nodes_;
+    for (int c = 0; c < vdim; c++) {
+      detail::pa::GatherComponent(by_nodes, vdim, c, x, s_in);
+      if (transpose) {
+        local_.MultTranspose(s_in, s_out);
+      } else {
+        local_.Mult(s_in, s_out);
+      }
+      detail::pa::ScatterComponent(by_nodes, vdim, c, s_out, y);
+    }
+  }
+
+  int vdim_;
+  bool by_nodes_;
+  FiniteElementSpace lo_scalar_, hi_scalar_;
+  TensorProductPRefinementTransferOperator local_;
+  const Operator* P_;
+  const SparseMatrix* R_;
+  int n_lo_, n_hi_;
+  mutable Vector lo_s_, hi_s_, lo_l_, hi_l_;
+};
+
 }  // namespace
+
+std::unique_ptr<Operator> MakePTransfer(const FiniteElementSpace& lo,
+                                        const FiniteElementSpace& hi) {
+  const bool tensor =
+      lo.GetNE() > 0 &&
+      dynamic_cast<const TensorBasisElement*>(lo.GetTypicalFE()) &&
+      dynamic_cast<const TensorBasisElement*>(hi.GetTypicalFE());
+  bool all_tensor = tensor;
+#ifdef MFEM_USE_MPI
+  // One kind of transfer on every rank (a rank may have no elements).
+  if (auto* par = dynamic_cast<const ParFiniteElementSpace*>(&lo)) {
+    Mesh& mesh = *lo.GetMesh();
+    const int local = mesh.HasGeometry(Geometry::SQUARE) ||
+                      mesh.HasGeometry(Geometry::CUBE) ||
+                      mesh.HasGeometry(Geometry::SEGMENT);
+    const int other = mesh.HasGeometry(Geometry::TRIANGLE) ||
+                      mesh.HasGeometry(Geometry::TETRAHEDRON) ||
+                      mesh.HasGeometry(Geometry::PRISM) ||
+                      mesh.HasGeometry(Geometry::PYRAMID);
+    (void)par;
+    all_tensor = local && !other;
+  }
+#endif
+  if (lo.GetVDim() > 1 && all_tensor && !lo.IsVariableOrder() &&
+      !hi.IsVariableOrder()) {
+    return std::make_unique<VectorTensorTransfer>(lo, hi);
+  }
+  return std::make_unique<TrueTransferOperator>(lo, hi);
+}
 
 std::vector<int> PMultigridOrders(int order, int coarse_order) {
   MFEM_VERIFY(coarse_order >= 1, "PMultigridOrders: coarse order >= 1.");
@@ -345,8 +468,24 @@ MatrixFreePMultigrid::MatrixFreePMultigrid(FiniteElementSpace& fes,
     hierarchy_ = std::make_unique<FiniteElementSpaceHierarchy>(
         mesh, coarse_space, false, true);
   }
+  // The levels above, as mfem's AddOrderRefinedLevel() makes them, with
+  // the transfer of MakePTransfer().
   for (auto l = 1; l < levels; l++) {
-    hierarchy_->AddOrderRefinedLevel(collections_[l].get(), vdim, ordering);
+    FiniteElementSpace& below = hierarchy_->GetFinestFESpace();
+    FiniteElementSpace* level = nullptr;
+#ifdef MFEM_USE_MPI
+    if (pfes) {
+      level = new ParFiniteElementSpace(pfes->GetParMesh(),
+                                        collections_[l].get(), vdim, ordering);
+    }
+#endif
+    if (!level) {
+      level = new FiniteElementSpace(fes.GetMesh(), collections_[l].get(), vdim,
+                                     ordering);
+    }
+    hierarchy_->AddLevel(fes.GetMesh(), level,
+                         MakePTransfer(below, *level).release(), false, true,
+                         true);
   }
   MFEM_VERIFY(hierarchy_->GetFinestFESpace().GetTrueVSize() == fes.GetTrueVSize(),
               "MatrixFreePMultigrid: the finest level is not the space.");
@@ -437,4 +576,4 @@ const Array<int>& MatrixFreePMultigrid::FineEssentialTrueDofs() const {
   return cycle_->EssentialTrueDofs(static_cast<int>(orders_.size()) - 1);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -394,7 +394,7 @@ def build(args, dim: int, out_name: str) -> dict:
                              "width": args.fault_width,
                              "strike_direction": list(strike)})
     return {
-        "schema": "adgia.faulted_box/1",
+        "schema": "calidore.faulted_box/1",
         "dimension": dim,
         "mesh": {"file": msh_path.name, "nodes": n_nodes,
                  "elements": len(element_tags), "min_sicn": quality},

@@ -3,15 +3,15 @@
  * @brief Implementation of the rheologies and their stiffness objects.
  */
 
-#include "AdGIA/rheology.hpp"
+#include "Calidore/rheology.hpp"
 
 #include <cstdlib>
 #include <functional>
 #include <string>
 
-#include "AdGIA/bilininteg.hpp"
+#include "Calidore/bilininteg.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -672,4 +672,4 @@ std::string CompositeRheology::BranchLabel(int k) const {
   return regions_[r].name + "_" + Region(r).BranchLabel(local_branch_[k]);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -228,9 +228,9 @@ def identity_figure(campaign: Path, out: Path) -> None:
         if path is not None:
             bars.append((label, measured(path), GOOD, False))
     # The slipping interface: read the campaign's slip identity log when
-    # it exists; the fallback constant is the measurement of
-    # doc/benchmarks/benchmarks.tex, "Leg B" (fluid_core, A = 0.02, h = 0.3), and is
-    # hatched and labelled so it cannot pass for a measurement of this
+    # it exists; the fallback constant is a recorded measurement
+    # (fluid_core, A = 0.02, h = 0.3), and is hatched
+    # and labelled so it cannot pass for a measurement of this
     # tree. The slipping-interface forms are not certified covariant, so
     # this bar is informational.
     slip_log = find_log("identity_aw_core_slip_h*.txt")
@@ -238,8 +238,8 @@ def identity_figure(campaign: Path, out: Path) -> None:
         bars.append(("fluid core (slip interface)", measured(slip_log),
                      WARN, False))
     else:
-        bars.append(("fluid core (slip interface)\nnot rerun: the number "
-                     "of doc/benchmarks/benchmarks.tex", 1.2e-2, WARN, True))
+        bars.append(("fluid core (slip interface)\nnot rerun: "
+                     "a recorded number", 1.2e-2, WARN, True))
     fig, ax = plt.subplots(figsize=(9.2, 4.2))
     y = range(len(bars))[::-1]
     ax.barh(y, [b[1] for b in bars], color=[b[2] for b in bars],

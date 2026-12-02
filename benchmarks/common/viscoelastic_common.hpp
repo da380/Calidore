@@ -36,13 +36,13 @@
 #include <type_traits>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace vebench {
 
 using namespace mfem;
 using planetmodel::Json;
-using AdGIA::LinearQuasiStaticProblemBase;
+using Calidore::LinearQuasiStaticProblemBase;
 
 // --- the case ----------------------------------------------------------------
 //
@@ -316,7 +316,7 @@ inline bool KnownScheme(const std::string& s) {
 
 template <class Observe>
 EvolveResult Evolve(LinearQuasiStaticProblemBase& problem,
-                    AdGIA::ViscoelasticOperator& visco,
+                    Calidore::ViscoelasticOperator& visco,
                     LoadHistory& history, const std::vector<real_t>& times,
                     const StepOptions& opt, Observe observe) {
   using Clock = std::chrono::steady_clock;
@@ -345,15 +345,15 @@ EvolveResult Evolve(LinearQuasiStaticProblemBase& problem,
             [](const Mark& a, const Mark& b) { return a.time < b.time; });
 
   std::unique_ptr<ODESolver> ode;
-  AdGIA::AdaptiveExponentialTrapezoidSolver adaptive;
+  Calidore::AdaptiveExponentialTrapezoidSolver adaptive;
   if (opt.scheme == "sdirk23") {
     ode = std::make_unique<SDIRK23Solver>(2);  // the L-stable variant
   } else if (opt.scheme == "exptrap") {
-    ode = std::make_unique<AdGIA::ExponentialTrapezoidSolver>();
+    ode = std::make_unique<Calidore::ExponentialTrapezoidSolver>();
   } else if (opt.scheme == "be") {
     ode = std::make_unique<BackwardEulerSolver>();
   } else if (opt.scheme == "etd1") {
-    ode = std::make_unique<AdGIA::ExponentialEulerSolver>();
+    ode = std::make_unique<Calidore::ExponentialEulerSolver>();
   } else if (opt.scheme == "rk4") {
     ode = std::make_unique<RK4Solver>();
   } else {

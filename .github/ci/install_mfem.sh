@@ -1,13 +1,13 @@
 #!/bin/bash
 #
-# Build and install the MFEM that AdGIA is tested against.
+# Build and install the MFEM that Calidore is tested against.
 #
 #   install_mfem.sh serial   <prefix>
 #   install_mfem.sh parallel <prefix>
 #
 # The parallel build compiles hypre and MFEM with one pair of MPI compiler
 # wrappers (MPICC, MPICXX; default mpicc and mpicxx on PATH), so that every
-# MPI-dependent library, AdGIA and the mpiexec that runs the tests come from
+# MPI-dependent library, Calidore and the mpiexec that runs the tests come from
 # the same MPI. Mixing MPIs (e.g. hypre from one, mpiexec from another) is
 # the usual cause of link errors and of launch failures at run time. METIS
 # is serial and is taken from METIS_DIR (default /usr, Ubuntu's

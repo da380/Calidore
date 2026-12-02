@@ -4,7 +4,7 @@
 // Are the entities that a ParSubMesh shares between ranks matched, on a
 // given mesh and partition? mfem can pair the shared vertices and edges
 // of a ParSubMesh wrongly on some partitions (SharedEntityMismatch() in
-// AdGIA/submesh.hpp), and every space on the SubMesh is then wrong
+// Calidore/submesh.hpp), and every space on the SubMesh is then wrong
 // without an error. This program makes the ParSubMesh of sets of the
 // mesh's domain attributes and checks each.
 //
@@ -35,10 +35,10 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);

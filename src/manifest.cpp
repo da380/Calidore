@@ -3,14 +3,14 @@
  * @brief Implementation of manifest.hpp.
  */
 
-#include "AdGIA/manifest.hpp"
+#include "Calidore/manifest.hpp"
 
 #include <format>
 #include <fstream>
 
 #include "planetmodel/error.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -101,4 +101,4 @@ void Print(const planetmodel::MeshManifest& manifest, std::ostream& os) {
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -6,17 +6,17 @@
  * LinearQuasiStaticReferentialSelfGravitatingSlipProblem.
  */
 
-#include "AdGIA/referential_problem.hpp"
+#include "Calidore/referential_problem.hpp"
 
 #include <cmath>
 #include <functional>
 #include <numbers>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mesh.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mesh.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -1295,7 +1295,7 @@ LinearQuasiStaticReferentialSelfGravitatingProblem::LinearQuasiStaticReferential
   Zeta_true_ = 0.0;
 
   // The DtN operator on the outer boundary: the mapping is the identity
-  // there, so the plain closure applies (doc/theory/gravitating_elasticity.md §3).
+  // there, so the plain closure applies.
 #ifdef MFEM_USE_MPI
   if (pfes_zeta_) {
     dtn_ = std::make_unique<PoissonDtNOperator>(pfes_zeta_->GetComm(),
@@ -1615,8 +1615,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupRigidModes() {
     }
   }
 
-  // The block projector: displacement modes with zero potential partners
-  // (doc/theory/gravitating_elasticity.md §3.1), plus the constant in 2-D.
+  // The block projector: displacement modes with zero potential partners,
+  // plus the constant in 2-D.
 #ifdef MFEM_USE_MPI
   if (pfes_) {
     projector_block_ = std::make_unique<NullSpaceProjector>(pfes_->GetComm());
@@ -1656,7 +1656,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSurfaceLoad(
   auto& marker = load_markers_.back();
   auto minus_sigma = std::make_unique<ProductCoefficient>(-1.0, sigma);
   // Potential row only: the u-row load of the Eulerian form is absorbed
-  // by the change of variables (doc/theory/gravitating_elasticity.md §3.1).
+  // by the change of variables.
   b_zeta_->AddBoundaryIntegrator(new BoundaryLFIntegrator(*minus_sigma),
                                  marker);
   load_coefs_.push_back(std::move(minus_sigma));
@@ -2350,7 +2350,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetFluidPotentialGlue(
   }
 
   // The Eulerian fluid blocks, exactly as the mixed class assembles
-  // them (doc/methods/self_gravitation.md): A_F = K_F / 4 pi G + M_F on the
+  // them: A_F = K_F / 4 pi G + M_F on the
   // parent's fluid elements, C_F = -oint rho_F phi (m.v) on the wall.
   Array<int> empty;
   Array<int>& marker = fluid_markers_.front();
@@ -2420,8 +2420,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetFluidPotentialGlue(
   std::unique_ptr<SparseMatrix> Xc(Add(1.0, C_F, -1.0, *StAF));
   ext_C_total_.reset(Add(*ext_C_total_, *Xc));
 
-  // The gravity half of the wall seam (doc/theory/dahlen_closure.tex,
-  // "The wall seam"): W3 the symmetrised gravity kernel +1/2(G_A + G_A^T) into the
+  // The gravity half of the wall seam: W3 the symmetrised gravity kernel
+  // +1/2(G_A + G_A^T) into the
   // uu fold, W4 the scalar gravity kernel B_s into the coupling and,
   // conjugated through the glue's wall rows, -1/2(B_s S + S^T B_s^T)
   // into the uu fold. The seam uses only the wall trace of S, so it is
@@ -2664,8 +2664,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetFluidPotentialGlue(
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::CheckWallTraction(
     Coefficient& wall_pressure) {
-  // Step (v) of the referential closure (doc/theory/dahlen_closure.tex, "A
-  // general pre-stressed solid"): the wall seam is derived under
+  // Step (v) of the referential closure: the wall seam is derived under
   // S_e n = -p0 n on the wall — the pre-stress carries the fluid's
   // normal traction and no shear there. Measure the relative misfit at
   // the wall quadrature points and refuse an inadmissible pre-stress
@@ -2717,8 +2716,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::CheckWallTraction(
               "SetFluidPotentialGlue: the equilibrium stress does not carry "
               "the wall pressure (|S_e n + p0 n| / |p0| = "
                   << wall_traction_res_
-                  << " on the wall): the wall seam requires S_e n = -p0 n "
-                     "(doc/theory/dahlen_closure.tex, step (v)).");
+                  << " on the wall): the wall seam requires S_e n = -p0 n.");
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::
@@ -2726,8 +2724,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::
   CheckWallTraction(wall_pressure);
   // The solid-side wall terms, shared by the serial and parallel glue:
   // the wall buoyancy term F2 (normal-normal) exactly as the mixed
-  // class has it, and the integrator half of the hybrid wall seam
-  // (doc/theory/dahlen_closure.tex, "The wall seam"): W1 the normal--surface-
+  // class has it, and the integrator half of the hybrid wall seam:
+  // W1 the normal--surface-
   // divergence kernel at pi_minus = p0 - |grad zeta0|^2/8piG and W2 the
   // symmetrised one-sided pressure kernel at p0 — together the follower
   // load, -p0 times the second variation of the enclosed volume, with
@@ -2799,7 +2797,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetLevelBorder(
   ctx.grad_pot0 = grad_zeta0_.get();
   ctx.grad_pot0_shadow = grad_zeta0_shadow_.get();
   ctx.n = level_n_;
-  level_ = AdGIA::BuildLevelBorders(ctx, fluids_, fluid_markers_,
+  level_ = Calidore::BuildLevelBorders(ctx, fluids_, fluid_markers_,
                                     glue_rho_prime_, level_coefs_);
   // The glue conjugation: in (u, zeta) a mixed column (b_u, b_phi)
   // becomes (b_u - S^T b_phi, b_phi); only the nu columns carry a
@@ -3128,8 +3126,7 @@ LinearQuasiStaticReferentialSelfGravitatingProblem::PotentialChangeOfVariables()
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHandle& A) {
   // A fluid region without the potential glue would silently drop the
-  // fluid's response: refuse (doc/theory/dahlen_closure.tex, "Implementation",
-  // the referential variant).
+  // fluid's response: refuse.
   MFEM_VERIFY(fluids_.empty() || glue_set_,
               "LinearQuasiStaticReferentialSelfGravitatingProblem: fluid "
               "regions need SetFluidPotentialGlue() before the first "
@@ -3564,10 +3561,8 @@ namespace {
 
 /// rho * sym(D g0_h): the discrete grad-grad-zeta0 matrix coefficient of
 /// the mismatch mass term, from the *projected* g0 field so that no
-/// density or second potential derivatives are ever taken
-/// (doc/methods/slip_interface.tex, "The gravity Hessian of the broken motion,
-/// explicitly", discrete realisation). Symmetrised pointwise
-/// so the assembled mass matrix is exactly symmetric.
+/// density or second potential derivatives are ever taken. Symmetrised
+/// pointwise so the assembled mass matrix is exactly symmetric.
 class RhoSymJacobianCoefficient : public MatrixCoefficient {
  public:
   RhoSymJacobianCoefficient(Coefficient& rho, const GridFunction& g0)
@@ -4848,8 +4843,7 @@ void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::AssembleSlipBlocks(
   c_f.Assemble();
   std::unique_ptr<SparseMatrix> EtCf(mfem::Mult(*Eft, c_f.SpMat()));
 
-  // The mismatch pieces (doc/methods/slip_interface.tex, "The gravity Hessian of
-  // the broken motion, explicitly", discrete realisation), assembled at
+  // The mismatch pieces, assembled at
   // phi_e = id: hence the IsIdentity guard above. K_c = int_Bf rho w .
   // grad zeta1.
   SubMeshMixedBilinearForm kc(fes_zeta_, fes_f_);
@@ -5298,12 +5292,10 @@ bool LinearQuasiStaticReferentialSelfGravitatingSlipProblem::SolveLinearSystem(
     return true;
   }
   // Augmented-Lagrangian iterations for the normal-jump constraint,
-  // interleaved with the Tikhonov refinement of the fluid gauge
-  // (doc/methods/slip_interface.tex, "Constraint enforcement", "Penalty and
-  // augmented Lagrangian, interleaved with the gauge refinement"):
+  // interleaved with the Tikhonov refinement of the fluid gauge:
   //   S U_{k+1} = F - w_k + eps Q u_{f,k},   w_{k+1} = w_k + theta P U.
   //
-  // Inexact sweeps (doc/methods/slip_interface.tex, "The sweep schedule"): an
+  // Inexact sweeps: an
   // early sweep need only be solved roughly (the next multiplier update
   // perturbs the right-hand side anyway), so the inner tolerance
   // tightens geometrically from `loose` to the full rel_tol_ across the
@@ -5964,4 +5956,4 @@ void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::RegisterFields(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

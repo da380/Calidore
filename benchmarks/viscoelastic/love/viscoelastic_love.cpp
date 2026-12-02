@@ -64,7 +64,7 @@
 #include "viscoelastic_common.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace benchmark;
 
 namespace {
@@ -149,7 +149,12 @@ int main(int argc, char* argv[]) try {
   args.AddOption(&lmin, "-lmin", "--min-degree", "Lowest harmonic degree.");
   args.AddOption(&tide, "-tide", "--tide", "-no-tide", "--no-tide",
                  "Evolve the tidal forcing as well (a second run).");
+  const char* device_name = "cpu";
+  args.AddOption(&device_name, "-d", "--device",
+                 "The mfem device (cpu, cuda, ceed-cpu, "
+                 "ceed-cuda:/gpu/cuda/gen, ...).");
   args.Parse();
+  Device device(device_name);
   if (!args.Good()) {
     if (root) args.PrintUsage(std::cout);
     return 1;

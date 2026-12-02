@@ -1,5 +1,5 @@
 # Builds the Doxygen documentation and publishes it to GitHub Pages
-# (https://da380.github.io/AdGIA/). Doxygen needs only the sources, so the
+# (https://da380.github.io/Calidore/). Doxygen needs only the sources, so the
 # Doxyfile template is filled in directly (the same substitutions CMake makes
 # for the local `doc` target) rather than configuring the project, which
 # would require an MFEM build. Pull requests build the docs as a check but

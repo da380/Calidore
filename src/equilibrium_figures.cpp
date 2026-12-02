@@ -1,14 +1,14 @@
-#include "AdGIA/equilibrium_figures.hpp"
+#include "Calidore/equilibrium_figures.hpp"
 
 #include <cstddef>
 #include <memory>
 #include <numbers>
 #include <vector>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/poisson.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/poisson.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -81,8 +81,8 @@ std::unique_ptr<VectorFunctionCoefficient> CoreMotion(
 // In two dimensions the operator is singular — the 2-D DtN has no
 // degree-zero term, so the constant potential is null — and a load with
 // net mass is inconsistent (the exterior monopole grows
-// logarithmically). As in the mixed problem (doc/methods/self_gravitation.md
-// §5), the load is made compatible by subtracting its mass as a uniform
+// logarithmically). As in the mixed problem, the load is made
+// compatible by subtracting its mass as a uniform
 // flux through the outer boundary — exactly the monopole's flux, so the
 // interior gradient is unaffected — and the solve runs with the
 // constant projected out. The solution is returned in the
@@ -388,7 +388,7 @@ void DensityFeasibility::Solve(Coefficient& rho_parent,
   Vector W;
   if (s.rigid) {
     // The enclosed components' loads on the border (+W: the sign the
-    // force-balance derivation fixes; doc/theory/equilibrium_figures.tex §2).
+    // force-balance derivation fixes).
     W = s.ComponentLoads(rho_parent, *phi_);
   }
   stress_ = std::make_unique<MinimumDeviatoricEquilibriumStress>(
@@ -464,7 +464,7 @@ void DensityFeasibility::Derivative(FiniteElementSpace& fes_rho,
   const real_t four_pi_G = 4.0 * std::numbers::pi * s.G;
 
   // dJ[drho] = int drho ( -u . grad Phi + 4 pi G w ) over the Stokes
-  // mesh (doc/theory/equilibrium_figures.tex, the envelope-theorem derivative).
+  // mesh (the envelope-theorem derivative).
   VectorGridFunctionCoefficient u_coeff(&stress_->Auxiliary());
   GradientGridFunctionCoefficient grad_phi(phi_sub_.get());
   InnerProductCoefficient advective(u_coeff, grad_phi);
@@ -613,4 +613,4 @@ void DensityFeasibility::DerivativeOnParent(FiniteElementSpace& fes,
   AssembleTrueRHS(fes, *lf, dual);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

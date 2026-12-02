@@ -3,14 +3,14 @@
 // element matrix. Here the data are made, on the host; the kernels that
 // apply them are in src/kernels/, and their libCEED counterparts in
 // src/ceed/.
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/ceed_operators.hpp"
-#include "AdGIA/detail/displacement_block_pa.hpp"
-#include "AdGIA/detail/pa_kernels.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mappings.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/ceed_operators.hpp"
+#include "Calidore/detail/displacement_block_pa.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mappings.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -61,9 +61,13 @@ void DisplacementBlockPA::Assemble(const FiniteElementSpace& fes,
   const int n = pa::DataSize(isotropic_, extras_);
   const int nc = isotropic_ ? pa::kIsotropicTensorSize
                             : pa::kGeneralTensorSize;
+  nq_ = nq;
+  n_ = n;
   data_.SetSize(n * nq * ne_);
   data_.UseDevice(true);
   real_t* d = data_.HostWrite();
+  weights_.SetSize(nq * ne_);
+  real_t* weights = weights_.HostWrite();
 
   // The coefficients are evaluated here, on the host, once.
   DenseMatrix Jinv(3), F(3), JF(3), Cm(6), Cv(6), H(3);
@@ -89,6 +93,7 @@ void DisplacementBlockPA::Assemble(const FiniteElementSpace& fes,
       }
       real_t* p = d + static_cast<std::size_t>(n) *
                           (q + static_cast<std::size_t>(nq) * e);
+      weights[q + static_cast<std::size_t>(nq) * e] = w;
       for (int a = 0; a < 3; a++) {
         for (int j = 0; j < 3; j++) {
           p[3 * a + j] = Jinv(a, j);
@@ -96,8 +101,8 @@ void DisplacementBlockPA::Assemble(const FiniteElementSpace& fes,
       }
       terms.tensor->Eval(Cm, T, ip);
       if (isotropic_) {
-        p[9] = w * Cm(i00, i11);
-        p[10] = w * 0.5 * Cm(i01, i01);
+        p[pa::kIsotropicLambda] = w * Cm(i00, i11);
+        p[pa::kIsotropicMu] = w * 0.5 * Cm(i01, i01);
       } else {
         SymmetricTensorBasis::ToVoigt(3, Cm, Cv);
         for (int i = 0; i < 6; i++) {
@@ -142,6 +147,54 @@ void DisplacementBlockPA::AddMult(const Vector& x, Vector& y) const {
   } else if (ne_ > 0) {
     MFEM_VERIFY(maps_, "partial assembly: AssemblePA not called.");
     pa::ApplyDisplacementBlock(isotropic_, extras_, ne_, *maps_, data_, x, y);
+  }
+}
+
+void DisplacementBlockPA::GetIsotropicModuli(Vector& w_lambda,
+                                             Vector& w_mu) const {
+  MFEM_VERIFY(isotropic_, "partial assembly: not an isotropic tensor.");
+  const int np = NumPoints();
+  w_lambda.SetSize(np);
+  w_mu.SetSize(np);
+  if (np == 0) {
+    return;
+  }
+  if (ceed_) {
+    GetCeedPointData(*ceed_, pa::kIsotropicLambda, w_lambda);
+    GetCeedPointData(*ceed_, pa::kIsotropicMu, w_mu);
+    return;
+  }
+  const real_t* d = data_.HostRead();
+  real_t* l = w_lambda.HostWrite();
+  real_t* m = w_mu.HostWrite();
+  for (int i = 0; i < np; i++) {
+    const real_t* p = d + static_cast<std::size_t>(n_) * i;
+    l[i] = p[pa::kIsotropicLambda];
+    m[i] = p[pa::kIsotropicMu];
+  }
+}
+
+void DisplacementBlockPA::SetIsotropicModuli(const Vector& w_lambda,
+                                             const Vector& w_mu) {
+  MFEM_VERIFY(isotropic_, "partial assembly: not an isotropic tensor.");
+  const int np = NumPoints();
+  MFEM_VERIFY(w_lambda.Size() == np && w_mu.Size() == np,
+              "partial assembly: a value for every quadrature point.");
+  if (np == 0) {
+    return;
+  }
+  if (ceed_) {
+    SetCeedPointData(*ceed_, pa::kIsotropicLambda, w_lambda,
+                     pa::kIsotropicMu, w_mu);
+    return;
+  }
+  real_t* d = data_.HostReadWrite();
+  const real_t* l = w_lambda.HostRead();
+  const real_t* m = w_mu.HostRead();
+  for (int i = 0; i < np; i++) {
+    real_t* p = d + static_cast<std::size_t>(n_) * i;
+    p[pa::kIsotropicLambda] = l[i];
+    p[pa::kIsotropicMu] = m[i];
   }
 }
 
@@ -379,4 +432,4 @@ void DiffusionMassIntegrator::AssembleDiagonalPA(Vector& diag) {
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

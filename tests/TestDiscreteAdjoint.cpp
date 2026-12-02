@@ -27,12 +27,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 constexpr real_t kKappa0 = 5.4, kMu0 = 2.7, kEta0 = 2.7, kP0 = 0.05;
@@ -158,7 +158,7 @@ TEST(DiscreteAdjoint, PairsWithTangent2D) {
                            K_eta.Directional(0)};
     for (int p = 0; p < 3; p++) {
       const real_t dJ = discrete.Directional(tdirs[p]);
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << fnames[f] << ", " << dnames[p] << ": discrete " << dJ
                   << " tangent " << dJ_tan[p][f] << " continuous " << cont[p]
                   << "\n";
@@ -240,7 +240,7 @@ TEST(DiscreteAdjoint, Static2D) {
     tangent.SetDirection(dir);
     ASSERT_TRUE(tangent.Run());
     const real_t dJ_tan = tangent.Pair(force);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "static, " << dnames[p] << ": discrete " << dJ
                 << " tangent " << dJ_tan << " continuous " << cont[p]
                 << " | discrete/tangent - 1 = " << dJ / dJ_tan - 1.0
@@ -318,7 +318,7 @@ TEST(DiscreteAdjoint, GravitatingStatic2D) {
     tangent.SetDirection(dir);
     ASSERT_TRUE(tangent.Run());
     const real_t dJ_tan = tangent.Pair(force);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "gravitating static, " << dnames[p] << ": discrete " << dJ
                 << " tangent " << dJ_tan << " | discrete/tangent - 1 = "
                 << dJ / dJ_tan - 1.0 << "\n";
@@ -529,7 +529,7 @@ TEST(DiscreteAdjoint, WaterLoadFrozen3D) {
     discrete.SetForce(*forces[f]);
     ASSERT_TRUE(discrete.Run());
     const real_t dJ = discrete.Directional(dir);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "water, eta blob, " << fnames[f] << ": discrete " << dJ
                 << " tangent " << dJ_tan[f] << " | discrete/tangent - 1 = "
                 << dJ / dJ_tan[f] - 1.0 << "\n";
@@ -592,7 +592,7 @@ TEST(DiscreteAdjoint, WaterLoadKernel3D) {
     for (int f = 0; f < 2; f++) dJ_tan[d][f] = tangent.Pair(*forces[f]);
   }
 
-  const bool verbose = std::getenv("ADGIA_TEST_VERBOSE") != nullptr;
+  const bool verbose = std::getenv("CALIDORE_TEST_VERBOSE") != nullptr;
   for (int f = 0; f < 2; f++) {
     discrete.SetForce(*forces[f]);
     ASSERT_TRUE(discrete.Run());
@@ -674,7 +674,7 @@ TEST(DiscreteAdjoint, WaterLoadKernelStatic3D) {
     ASSERT_TRUE(tangent.Run());
     const real_t dJ_tan = tangent.Pair(force);
     dJ[d] = discrete.DirectionalLoad(*load_twin);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "static water load, " << dnames[d] << ": discrete " << dJ[d]
                 << " tangent " << dJ_tan
                 << " | discrete/tangent - 1 = " << dJ[d] / dJ_tan - 1.0 << "\n";
@@ -688,7 +688,7 @@ TEST(DiscreteAdjoint, WaterLoadKernelStatic3D) {
                         discrete.PairLoad(discrete.LoadDual(1), cap_gf);
   const real_t integrated =
       discrete.PairLoad(discrete.IntegratedLoadDual(), cap_gf);
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << "static load duals: sum_i <j_i, cap> " << paired
               << " | /DirectionalLoad - 1 = " << paired / dJ[1] - 1.0
               << "; integrated - 1 = " << integrated / dJ[1] - 1.0 << "\n";
@@ -779,7 +779,7 @@ TEST(DiscreteAdjoint, KernelDualsPairExactly2D) {
   const real_t dJ_k = discrete.Directional(dir_k), pk = discrete.Pair(i_kappa, dk);
   const real_t dJ_m = discrete.Directional(dir_m), pm = discrete.Pair(i_mu, dm);
   const real_t dJ_e = discrete.Directional(dir_e), pe = discrete.Pair(i_eta, de);
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << "kernel duals: kappa " << pk << " vs " << dJ_k << " | mu " << pm
               << " vs " << dJ_m << " | eta " << pe << " vs " << dJ_e << "\n";
   }
@@ -860,7 +860,7 @@ TEST(DiscreteAdjoint, TractionLoad2D) {
     discrete.SetForce(*forces[f]);
     ASSERT_TRUE(discrete.Run());
     const real_t dJ = discrete.DirectionalLoad(load_twin);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "traction load, " << fnames[f] << ": discrete " << dJ
                 << " tangent " << dJ_tan[f]
                 << " | discrete/tangent - 1 = " << dJ / dJ_tan[f] - 1.0 << "\n";

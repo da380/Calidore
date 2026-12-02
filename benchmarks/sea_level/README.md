@@ -1,6 +1,6 @@
 # The sea-level fingerprint benchmark
 
-AdGIA's monolithic sea-level solve (`SetWaterLoad`: the sea-level
+Calidore's monolithic sea-level solve (`SetWaterLoad`: the sea-level
 equation folded into the elastic operator, frozen shorelines, no
 rotation) against pyslfp's pseudo-spectral solution of the same problem
 (the default leg). `--rot` adds the rotational border on both sides,
@@ -9,8 +9,7 @@ and `--timings` times the solve across the feature axis instead of
 comparing.
 
 `--method referential` runs the same comparison on the welded
-referential class (the ζζ collapse, `doc/methods/quasi_static_models.tex`,
-"The sea-level terms"), outputs tagged `_ref`
+referential class (the ζζ collapse), outputs tagged `_ref`
 beside the Eulerian ones. Measured at the toy resolution (homogeneous,
 h 0.4, order 2, lmax 16): ocean-RMS relative difference 1.2 % against
 pyslfp, next to the Dahlen leg's 1.1 % at the same settings — the same
@@ -55,7 +54,7 @@ nonlinear updates are sharp where ours are smoothed over `shore`), so
 at toy resolution only the machinery is validated — the migrating
 fingerprints agree at the frozen pair's grade while the deltas are
 resolution-starved. The resolved comparison wants the
-coastline-refined meshes, which `--coast` (below) provides. The AdGIA
+coastline-refined meshes, which `--coast` (below) provides. The Calidore
 migration runs tight here (`-mig-inexact 0`): this solver stack
 amplifies a loose residual into an O(tolerance) absolute error in
 Phi_g, and the library's contraction guard
@@ -81,7 +80,7 @@ shoreline colatitude (computed from the same flotation the state
 defines), in its own `h<h>_coast` directory. The global comparison is
 unchanged at toy resolution (spectral/FE floor), but the shoreline
 strip is where it bites: measured at h 0.4/o2, the migration loop
-converges in 1 pass instead of 2 and the AdGIA-side migration-effect
+converges in 1 pass instead of 2 and the Calidore-side migration-effect
 delta drops 4x — most of it was shoreline-quadrature noise.
 
     cd <build>/benchmarks/sea_level

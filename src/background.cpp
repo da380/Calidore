@@ -1,4 +1,4 @@
-#include "AdGIA/background.hpp"
+#include "Calidore/background.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,10 +6,10 @@
 #include <numbers>
 #include <utility>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/null_space.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/null_space.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -962,4 +962,4 @@ GridFunctionDiffeomorphism NewHarmonicExtensionMapping(
 }
 #endif
 
-}  // namespace AdGIA
+}  // namespace Calidore
