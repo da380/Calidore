@@ -152,6 +152,7 @@ meshes_add(homogeneous_body.py disc_buffer_wide_2d
 meshes_add(homogeneous_body.py ball_buffer_3d ARGS --preset ball-buffer)
 meshes_add(homogeneous_body.py ball_buffer_coarse_3d
                                ARGS --preset ball-buffer-coarse)
+meshes_add(cubed_sphere.py     ball_buffer_hex_3d MFEM)
 meshes_add(offset_disc.py      offset_disc_2d)
 meshes_add(faulted_box.py      faulted_box_2d faulted_box_3d ARGS --all)
 meshes_add(faulted_box.py      faulted_box_2d_flat faulted_box_3d_flat

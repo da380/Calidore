@@ -165,10 +165,31 @@ void DiscreteAdjointOperator::RateTranspose(const GridFunction& lambda,
 }
 
 bool DiscreteAdjointOperator::SolveStageDual(real_t h, real_t t,
-                                             const Vector& Mbar) {
+                                             const Vector& Mbar,
+                                             const AdjointForce* force,
+                                             real_t weight) {
   const int K = NumBranches();
   SetEffectiveModulus(h, Scheme::BackwardEuler);
   problem_.AssembleForce(t);
+  // The stage's share of the terms continuous in time (the solver's own
+  // quadrature of them).
+  if (force && weight != 0.0) {
+    if (force->HasContinuous()) {
+      Vector f(ufes_->GetVSize());
+      f = 0.0;
+      force->EvalContinuous(t, f);
+      f *= weight;
+      problem_.AddForce(f);
+    }
+    if (force->HasContinuousPotential()) {
+      MFEM_VERIFY(phi_slot_, "DiscreteAdjointOperator: no potential slot.");
+      Vector f(phi_slot_->PotentialForceSpace().GetVSize());
+      f = 0.0;
+      force->EvalContinuousPotential(t, f);
+      f *= weight;
+      phi_slot_->AddPotentialForce(f);
+    }
+  }
   Vector acc(nd_ * nc_), rhs;
   acc = 0.0;
   acc.HostReadWrite();
@@ -314,6 +335,12 @@ DiscreteAdjointOperator& DiscreteAdjointSolver::Operator() {
   MFEM_VERIFY(op_, "DiscreteAdjointSolver: the static configuration has no "
                    "transposed sweep.");
   return *op_;
+}
+
+void DiscreteAdjointSolver::SetStageQuadrature(bool on) {
+  MFEM_VERIFY(op_ && stages_,
+              "DiscreteAdjointSolver::SetStageQuadrature: a run by stages.");
+  op_->SetStageQuadrature(on);
 }
 
 bool DiscreteAdjointSolver::Run() {
@@ -761,6 +788,13 @@ void detail::IntegrateAgainstInternalBasis(Coefficient& density,
   // 2 OrderGrad of the displacement element), so that the dual paired
   // with a nodal direction is the derivative of the ASSEMBLED stiffness
   // along it, to rounding; a uniform mesh is assumed for the one rule.
+  // A rank with none of the body (a body in a buffer, cut by the
+  // partition) has nothing to integrate.
+  if (ufes.GetNE() == 0) {
+    out.SetSize(sfes.GetVSize());
+    out = 0.0;
+    return;
+  }
   auto lf = detail::MakeLinearForm(&sfes);
   ElementTransformation& T0 = *ufes.GetElementTransformation(0);
   const int order = 2 * T0.OrderGrad(ufes.GetFE(0));

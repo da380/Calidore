@@ -279,9 +279,17 @@ bool DiscreteAdjointOperator::RunStages(StageTrajectory& forward,
   xbar = 0.0;
   Vector g, cb(size), ck(size);
   std::vector<Vector> ybar(S);  // the duals of the stages' first states
+  // The terms continuous in time: at the nodes with the trapezoid's
+  // weights, or at the stages with the solver's.
+  const bool at_stages = stage_quadrature_ && (force.HasContinuous() ||
+                                               force.HasContinuousPotential());
   for (int n = N; n >= 0; n--) {
-    const real_t wR = n < N ? 0.5 * (nodes.Time(n + 1) - nodes.Time(n)) : 0.0;
-    const real_t wL = n > 0 ? 0.5 * (nodes.Time(n) - nodes.Time(n - 1)) : 0.0;
+    const real_t wR = at_stages || n == N
+                          ? 0.0
+                          : 0.5 * (nodes.Time(n + 1) - nodes.Time(n));
+    const real_t wL = at_stages || n == 0
+                          ? 0.0
+                          : 0.5 * (nodes.Time(n) - nodes.Time(n - 1));
     // The node's observation: its displacement is the unrelaxed solve for
     // the node's state, K_U u = f + sum_k B^T C_k x_k.
     UseUnrelaxedOperator();
@@ -333,7 +341,10 @@ bool DiscreteAdjointOperator::RunStages(StageTrajectory& forward,
       FormEndDual(dt, i, xbar, ybar, Mbar);
       // The stage's transpose: K_eff lambda = D^T sum_k b_k Mbar_k, then
       // the dual of the state it started from.
-      if (!SolveStageDual(h, stage.t, Mbar)) return false;
+      if (!SolveStageDual(h, stage.t, Mbar, at_stages ? &force : nullptr,
+                          dt * tableau.b[i])) {
+        return false;
+      }
       stage_lambda_[step][i] = detail::MakeGridFunction(ufes_);
       *stage_lambda_[step][i] = problem_.Displacement();
       stage_lambda_[step][i]->HostRead();
@@ -352,6 +363,71 @@ bool DiscreteAdjointOperator::RunStages(StageTrajectory& forward,
   }
   UseUnrelaxedOperator();
   return true;
+}
+
+// --- the objective by the solver's quadrature
+// ----------------------------------
+
+namespace {
+
+// A dual on the displacement rows with a displacement, over all ranks.
+real_t PairRows(const Vector& dual, const GridFunction& u) {
+  FiniteElementSpace& fes = *const_cast<FiniteElementSpace*>(u.FESpace());
+#ifdef MFEM_USE_MPI
+  if (auto* pf = dynamic_cast<ParFiniteElementSpace*>(&fes)) {
+    Vector dt(pf->GetTrueVSize()), ut(pf->GetTrueVSize());
+    pf->GetProlongationMatrix()->MultTranspose(dual, dt);
+    u.GetTrueDofs(ut);
+    return InnerProduct(pf->GetComm(), dt, ut);
+  }
+#endif
+  return dual * u;
+}
+
+}  // namespace
+
+real_t StageObjective(StageTrajectory& forward, const DirkTableau& tableau,
+                      const AdjointForce& force) {
+  MFEM_VERIFY(!force.HasContinuousPotential(),
+              "StageObjective: displacement-row terms only.");
+  ForwardTrajectory& nodes = forward.Nodes();
+  const int N = nodes.Size() - 1;
+  const real_t span = nodes.Time(N) - nodes.Time(0);
+  const real_t tol = 1e-8 * (span > 0.0 ? span : 1.0);
+  FiniteElementSpace& ufes = forward.Op().Problem().DisplacementSpace();
+  real_t J = 0.0;
+  for (int i = 0; i < force.NumObservations(); i++) {
+    MFEM_VERIFY(
+        !force.ObservationOnPotential(i) && !force.ObservationOnBorder(i),
+        "StageObjective: displacement-row terms only.");
+    bool found = false;
+    for (int n = 0; n <= N && !found; n++) {
+      if (std::abs(force.ObservationTime(i) - nodes.Time(n)) > tol) continue;
+      found = true;
+      // A rank with none of the body has an empty dual and pairs nothing;
+      // the pairing itself is over all ranks.
+      Vector g(ufes.GetVSize());
+      g = 0.0;
+      if (force.ObservationDualU(i).Size() > 0) g += force.ObservationDualU(i);
+      J += PairRows(g, nodes.Displacement(n));
+    }
+    MFEM_VERIFY(found, "StageObjective: an observation at no node.");
+  }
+  if (force.HasContinuous()) {
+    Vector g(ufes.GetVSize());
+    for (int step = 0; step < N; step++) {
+      const real_t dt = nodes.Time(step + 1) - nodes.Time(step);
+      MFEM_VERIFY(forward.NumStages(step) == tableau.Stages(),
+                  "StageObjective: the table's stages are not the run's.");
+      for (int i = 0; i < tableau.Stages(); i++) {
+        const StageTrajectory::Stage& stage = forward.GetStage(step, i);
+        g = 0.0;
+        force.EvalContinuous(stage.t, g);
+        J += dt * tableau.b[i] * PairRows(g, *stage.u);
+      }
+    }
+  }
+  return J;
 }
 
 // --- the driver's stage configuration

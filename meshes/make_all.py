@@ -27,6 +27,7 @@ SCRIPTS = [
     ["homogeneous_body.py", "--preset", "ball-buffer"],
     ["homogeneous_body.py", "--preset", "ball-buffer-coarse"],
     ["homogeneous_body.py", "--preset", "ball"],
+    ["cubed_sphere.py"],
     ["offset_disc.py"],
     ["faulted_box.py", "--all"],
     ["faulted_box.py", "--all", "--topography", "flat", "--name", "flat"],

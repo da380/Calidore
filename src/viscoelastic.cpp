@@ -245,13 +245,23 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
           : (base && base->MatrixFree()
                  ? base->MatrixFreeOptions().quadrature_excess
                  : kOwnRules);
-  const int p_u = ufes_->GetMaxElementOrder();
-  const bool has_tensor = mesh->HasGeometry(Geometry::SQUARE) ||
-                          mesh->HasGeometry(Geometry::CUBE);
-  const bool has_other = mesh->HasGeometry(Geometry::TRIANGLE) ||
-                         mesh->HasGeometry(Geometry::TETRAHEDRON) ||
-                         mesh->HasGeometry(Geometry::PRISM) ||
-                         mesh->HasGeometry(Geometry::PYRAMID);
+  // Over all ranks: a rank may hold no element of the body (a body in a
+  // buffer, cut by the partition), and the choices below must be one.
+  int facts[3] = {ufes_->GetMaxElementOrder(),
+                  mesh->HasGeometry(Geometry::SQUARE) ||
+                      mesh->HasGeometry(Geometry::CUBE),
+                  mesh->HasGeometry(Geometry::TRIANGLE) ||
+                      mesh->HasGeometry(Geometry::TETRAHEDRON) ||
+                      mesh->HasGeometry(Geometry::PRISM) ||
+                      mesh->HasGeometry(Geometry::PYRAMID)};
+#ifdef MFEM_USE_MPI
+  if (parallel_) {
+    MPI_Allreduce(MPI_IN_PLACE, facts, 3, MPI_INT, MPI_MAX, comm_);
+  }
+#endif
+  const int p_u = facts[0];
+  const bool has_tensor = facts[1] != 0;
+  const bool has_other = facts[2] != 0;
   // Collocation: on quadrilaterals or hexahedra with a named rule and
   // the order left to the operator, the internal nodes are the points of
   // the stiffness's rule (the Gauss rule of n points a direction is the

@@ -29,6 +29,10 @@ inline std::string MeshFile(int dim) {
                   : "../data/ball_buffer_coarse_3d.msh";
 }
 
+// The same ball in its buffer as a cubed sphere of hexahedra
+// (meshes/cubed_sphere.py), with the same attributes.
+inline std::string HexMeshFile() { return "../data/ball_buffer_hex_3d.mesh"; }
+
 // Non-dimensional constants of the tests: unit radius, G such that the
 // coupling is strong enough to matter (rho g R / mu = O(1)).
 constexpr double kG = 0.05;

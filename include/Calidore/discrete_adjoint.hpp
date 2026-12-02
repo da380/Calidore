@@ -83,6 +83,20 @@ class DiscreteAdjointOperator : public ViscoelasticOperator {
    */
   bool RunStages(StageTrajectory& forward, const DirkTableau& tableau,
                  const AdjointForce& force);
+  /**
+   * @brief How RunStages() reads the terms of a force that are continuous
+   * in time. Off (the default), they are sampled at the nodes with the
+   * trapezoid's weights, second order whatever the solver. On, the
+   * objective is the solver's own quadrature,
+   * @f$\sum_n \Delta t_n \sum_i b_i\, g(t_{n,i}) \cdot u_{n,i}@f$ with
+   * @f$u_{n,i}@f$ the displacement of stage @f$i@f$ of step @f$n@f$:
+   * the value the solver gives @f$\int g \cdot u\,dt@f$ carried as one
+   * more unknown, of the solver's order. The stages' solves then carry
+   * the observation (the nodes none of it), at no solve more.
+   * StageObjective() is that objective of a recorded run.
+   */
+  void SetStageQuadrature(bool on) { stage_quadrature_ = on; }
+  bool StageQuadrature() const { return stage_quadrature_; }
   /** @brief After RunStages(): whether node @p n was observed (it has a
    * dual Lambda(n)). */
   bool HasLambda(int n) const { return lambda_[n] != nullptr; }
@@ -181,7 +195,10 @@ class DiscreteAdjointOperator : public ViscoelasticOperator {
   std::vector<std::vector<std::unique_ptr<mfem::GridFunction>>> stage_lambda_;
   /** The solve of a stage's transpose: K_eff lambda = D^T sum_k b_k Mbar_k
    * with the effective operator of @p h, the force assembled at @p t. */
-  bool SolveStageDual(mfem::real_t h, mfem::real_t t, const mfem::Vector& Mbar);
+  bool SolveStageDual(mfem::real_t h, mfem::real_t t, const mfem::Vector& Mbar,
+                      const AdjointForce* force = nullptr,
+                      mfem::real_t weight = 0.0);
+  bool stage_quadrature_ = false;
   void FormEndDual(mfem::real_t dt, int i, const mfem::Vector& xbar,
                    const std::vector<mfem::Vector>& ybar,
                    mfem::Vector& Mbar) const;
@@ -276,6 +293,10 @@ class DiscreteAdjointSolver {
   DiscreteAdjointSolver(LinearQuasiStaticProblem& twin,
                         const ViscoelasticOperator& forward);
   void SetForce(const AdjointForce& force) { force_ = &force; }
+  /** @brief For a run by stages: the continuous terms of the force by the
+   * solver's own quadrature (DiscreteAdjointOperator::SetStageQuadrature()).
+   * Before Run(). */
+  void SetStageQuadrature(bool on);
   bool Run();
   /** @brief dJ along @p dir (global in parallel). */
   mfem::real_t Directional(const TangentDirection& dir);

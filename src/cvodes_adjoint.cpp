@@ -40,15 +40,34 @@ class Counting : public Base {
   }
 };
 
+// The solver of a run with a dual. mfem's wrapper of a vector finds its
+// length over all ranks by a reduction that a rank with no entries does
+// not make (SundialsNVector::_SetNvecDataAndSize_), so the ranks fall out
+// of step where one holds none of the body (a body in a buffer, cut by the
+// partition). Given the lengths beforehand, no rank reduces.
+class DualSolver : public Counting<CVODESSolver> {
+ public:
+  using Counting<CVODESSolver>::Counting;
+#ifdef MFEM_USE_MPI
+  void Presize(MPI_Comm comm, long state, long quadrature) {
+    long local[2] = {state, quadrature}, global[2] = {0, 0};
+    MPI_Allreduce(local, global, 2, MPI_LONG, MPI_SUM, comm);
+    yB->SetSize(static_cast<int>(state), global[0]);
+    yy->SetSize(static_cast<int>(state), global[0]);
+    qB->SetSize(static_cast<int>(quadrature), global[1]);
+  }
+#endif
+};
+
 template <class Base>
-std::unique_ptr<Counting<Base>> MakeSolver(ViscoelasticOperator& op) {
+std::unique_ptr<Base> MakeSolver(ViscoelasticOperator& op) {
 #ifdef MFEM_USE_MPI
   if (auto* pf = dynamic_cast<ParFiniteElementSpace*>(
           &op.Problem().DisplacementSpace())) {
-    return std::make_unique<Counting<Base>>(pf->GetComm(), CV_BDF);
+    return std::make_unique<Base>(pf->GetComm(), CV_BDF);
   }
 #endif
-  return std::make_unique<Counting<Base>>(CV_BDF);
+  return std::make_unique<Base>(CV_BDF);
 }
 
 }  // namespace
@@ -217,7 +236,7 @@ bool CvodesAdjoint::Forward(real_t t_end, Vector& m) {
   const real_t shift = t_end;
   System system(forward_, &kernels_, nullptr, counts_, shift);
   system.SetTime(shift);
-  auto cvodes = MakeSolver<CVODESolver>(forward_);
+  auto cvodes = MakeSolver<Counting<CVODESolver>>(forward_);
   cvodes->Init(system);
   cvodes->SetSStolerances(options_.rel_tol, options_.abs_tol);
   cvodes->SetMaxNSteps(options_.max_steps);
@@ -241,7 +260,12 @@ bool CvodesAdjoint::Run(real_t t_end, const AdjointForce& force) {
   const real_t shift = t_end;
   System system(forward_, &kernels_, &force, counts_, shift);
   system.SetTime(shift);
-  auto cvodes = MakeSolver<CVODESSolver>(forward_);
+  auto cvodes = MakeSolver<DualSolver>(forward_);
+#ifdef MFEM_USE_MPI
+  if (auto* pf = dynamic_cast<ParFiniteElementSpace*>(&ufes)) {
+    cvodes->Presize(pf->GetComm(), forward_.Height(), nq);
+  }
+#endif
   cvodes->Init(system);
   cvodes->SetSStolerances(options_.rel_tol, options_.abs_tol);
   cvodes->SetMaxNSteps(options_.max_steps);
@@ -281,6 +305,15 @@ bool CvodesAdjoint::Run(real_t t_end, const AdjointForce& force) {
       any = true;
     }
   }
+#ifdef MFEM_USE_MPI
+  // Over all ranks: a rank with none of the body has an empty dual, and
+  // the solves below are collective.
+  if (auto* pf = dynamic_cast<ParFiniteElementSpace*>(&ufes)) {
+    int flag = any ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &flag, 1, MPI_INT, MPI_MAX, pf->GetComm());
+    any = flag != 0;
+  }
+#endif
   Vector yB(forward_.Height()), direct(nq);
   yB = 0.0;
   direct = 0.0;

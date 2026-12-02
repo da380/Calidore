@@ -26,9 +26,11 @@
     solver's table (which checks the table as the run is recorded).
   - The self-gravitating mixed problem on the ball of tetrahedra with
     nothing assembled, the two-stage solver.
+  - The same on the cubed sphere of hexahedra, nothing assembled, on a
+    named rule with the internal variables collocated.
 
   The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...). An
-  argument picks one case: "hexahedra" or "ball".
+  argument picks one case: "hexahedra", "ball" or "cubed".
 */
 
 #include <mpi.h>
@@ -265,11 +267,15 @@ void Run(const Case& c, const Scheme& scheme, int route,
   }
   auto load_twin = c.make_load(rheology0, route, load_c.get());
   std::vector<real_t> load_J(nf, 0.0);
+  real_t load_J_stages = 0.0;  // the continuous one by the solver's rule
   {
     VO load_op(*load_twin);
     StageTrajectory run(load_op);
     auto solver = scheme.solver();
     Forward(load_op, *solver, c.steps, &run);
+    if (nf > 1) {
+      load_J_stages = StageObjective(run, scheme.tableau, force_cont);
+    }
     ForwardTrajectory& nodes = run.Nodes();
     const int N = nodes.Size() - 1;
     load_J[0] = Pair(*c.g, nodes.Displacement(N));
@@ -364,6 +370,84 @@ void Run(const Case& c, const Scheme& scheme, int route,
             label + ": the adjoint is the tangent's transpose, " + names[p] +
                 ", " + fnames[f]);
     }
+  }
+
+  // The continuous observation by the solver's own quadrature (the
+  // stages' displacements with the table's weights): the load derivative
+  // against the run under the load, the derivative along a parameter
+  // against differences of that objective, the kernel duals against the
+  // derivative along a nodal direction.
+  if (nf > 1) {
+    const std::string qlabel = label + ", the solver's quadrature";
+    discrete.SetStageQuadrature(true);
+    discrete.SetForce(force_cont);
+    Check(discrete.Run() ? 0.0 : 1.0, 0.0, qlabel + ": the adjoint's run");
+    {
+      const real_t dJ = discrete.DirectionalLoad(*load_twin);
+      const double err = std::abs(dJ / load_J_stages - 1.0);
+      if (verbose && Mpi::Root()) {
+        std::cout << qlabel << ", load: adjoint " << dJ << " forward "
+                  << load_J_stages << " | ratio - 1 = " << err << "\n";
+      }
+      Check(err, 1e-7, qlabel + ": the load derivative against the run");
+    }
+    auto objective_stages = [&](int p, real_t s) {
+      auto kp = Bump(*c.kappa, *c.chi, p == 0 ? s : 0.0);
+      auto mp = Bump(*c.mu, *c.chi, p == 1 ? s : 0.0);
+      auto ep = Bump(*c.eta, *c.chi, p == 2 ? s : 0.0);
+      RatioCoefficient tau(*ep.value, *mp.value);
+      auto rheology =
+          IsotropicMaxwellRheology::Maxwell(dim, *kp.value, *mp.value, tau);
+      auto bumped = c.make(rheology, true, route);
+      VO bumped_op(*bumped);
+      StageTrajectory run(bumped_op);
+      auto solver = scheme.solver();
+      Forward(bumped_op, *solver, c.steps, &run);
+      return StageObjective(run, scheme.tableau, force_cont);
+    };
+    for (const int p : fd_dirs) {
+      ProductCoefficient d(p == 0 ? *c.kappa : p == 1 ? *c.mu : *c.eta, *c.chi);
+      const real_t dJ = discrete.Directional(direction(p, d));
+      const real_t fd =
+          (objective_stages(p, eps) - objective_stages(p, -eps)) / (2.0 * eps);
+      const double err = std::abs(dJ / fd - 1.0);
+      if (verbose && Mpi::Root()) {
+        std::cout << qlabel << ", " << names[p] << ": adjoint " << dJ
+                  << " differences " << fd << " | ratio - 1 = " << err << "\n";
+      }
+      Check(err, c.fd_tol, qlabel + ": the adjoint against differences, " +
+                               names[p]);
+    }
+    if (c.kernels) {
+      discrete.AssembleKernels();
+      FiniteElementSpace& sfes = discrete.Operator().InternalScalarSpace();
+      for (int p = 0; p < 3; p++) {
+        ProductCoefficient d(p == 0   ? *c.kappa
+                             : p == 1 ? *c.mu
+                                      : *c.eta,
+                             *c.chi);
+        GridFunction nodal(&sfes);
+        nodal.ProjectCoefficient(d);
+        nodal.HostRead();
+        GridFunctionCoefficient nodal_c(&nodal);
+        TangentDirection dir;
+        dir.mu.assign(1, nullptr);
+        dir.eta.assign(1, nullptr);
+        if (p == 0) dir.kappa = &nodal_c;
+        if (p == 1) dir.mu[0] = &nodal_c;
+        if (p == 2) dir.eta[0] = &nodal_c;
+        const real_t dJ = discrete.Directional(dir);
+        const real_t paired = discrete.Pair(ik[p], nodal);
+        const double err = std::abs(paired / dJ - 1.0);
+        if (verbose && Mpi::Root()) {
+          std::cout << qlabel << ", " << names[p] << ": kernel dual "
+                    << paired << " adjoint " << dJ << " | ratio - 1 = " << err
+                    << "\n";
+        }
+        Check(err, 1e-8, qlabel + ": the kernel dual, " + names[p]);
+      }
+    }
+    discrete.SetStageQuadrature(false);
   }
 }
 
@@ -482,9 +566,12 @@ void CurvedHexahedra() {
 // --- the gravitating ball
 // -----------------------------------------------------
 
-void GravitatingBall() {
-  const int dim = 3, order = 2;
-  Mesh smesh(MeshFile(dim).c_str(), 1, 1);
+// On the ball of tetrahedra (order 2): assembled, and nothing assembled.
+// On the cubed sphere of hexahedra (order 3): nothing assembled, on the
+// rule of excess 1, the internal variables at its points.
+void GravitatingBall(bool hexahedra) {
+  const int dim = 3, order = hexahedra ? 3 : 2;
+  Mesh smesh((hexahedra ? HexMeshFile() : MeshFile(dim)).c_str(), 1, 1);
   ParMesh pmesh(MPI_COMM_WORLD, smesh);
   ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, BodyMarker(pmesh)));
   H1_FECollection fec(order, dim);
@@ -525,12 +612,13 @@ void GravitatingBall() {
   g.HostRead();
 
   Case c;
-  c.label = "gravitating ball";
+  c.label = hexahedra ? "gravitating cubed sphere" : "gravitating ball";
   // 0: assembled; 2: nothing assembled.
   c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     MixedProblemConstruction construction;
     construction.matrix_free = (route == 2);
-    construction.multigrid.coarse_order = 1;  // the space's order is 2
+    construction.multigrid.coarse_order = 1;
+    construction.multigrid.quadrature_excess = hexahedra ? 1 : -1;
     auto p = std::make_unique<LinearQuasiStaticMixedSelfGravitatingProblem>(
         &fes_u, &fes_phi, rheology, rho, kG, kDtNDegree, nullptr,
         std::vector<FluidRegion>(), construction);
@@ -543,6 +631,9 @@ void GravitatingBall() {
   // The load's direction: a cap of the surface, as a field of the load
   // duals' space.
   FunctionCoefficient load_shape([](const Vector& x) {
+    // The field is projected on the body, and the cubed sphere has a node
+    // at the centre.
+    if (x.Norml2() == 0.0) return 0.0;
     Vector n(3);
     n[0] = -0.4;
     n[1] = 0.6;
@@ -558,6 +649,7 @@ void GravitatingBall() {
     MixedProblemConstruction construction;
     construction.matrix_free = (route == 2);
     construction.multigrid.coarse_order = 1;
+    construction.multigrid.quadrature_excess = hexahedra ? 1 : -1;
     auto p = std::make_unique<LinearQuasiStaticMixedSelfGravitatingProblem>(
         &fes_u, &fes_phi, rheology, rho, kG, kDtNDegree, nullptr,
         std::vector<FluidRegion>(), construction);
@@ -577,6 +669,18 @@ void GravitatingBall() {
   // differences move between 2e-7 and 1.4e-5 from run to run and device
   // to device, the tangent not at all.
   c.fd_tol = 1e-4;
+  if (hexahedra) {
+    {
+      RatioCoefficient tau(eta, mu);
+      auto rheology = IsotropicMaxwellRheology::Maxwell(dim, kappa, mu, tau);
+      auto prob = c.make(rheology, true, 2);
+      VO op(*prob);
+      Check(op.Collocated() && op.RefreshesModuliAtPoints() ? 0.0 : 1.0, 0.0,
+            c.label + ": collocated, the moduli at the points");
+    }
+    Run(c, TwoStage(), 2, {2}, true);
+    return;
+  }
   Run(c, TwoStage(), 0, {}, false);
   Run(c, TwoStage(), 2, {2}, true);
 }
@@ -590,7 +694,8 @@ int main(int argc, char* argv[]) {
   Device device(name ? name : "cpu");
   const std::string only = argc > 1 ? argv[1] : "";
   if (only.empty() || only == "hexahedra") CurvedHexahedra();
-  if (only.empty() || only == "ball") GravitatingBall();
+  if (only.empty() || only == "ball") GravitatingBall(false);
+  if (only.empty() || only == "cubed") GravitatingBall(true);
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks
               << " checks passed\n";

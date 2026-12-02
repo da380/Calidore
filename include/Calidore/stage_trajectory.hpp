@@ -160,4 +160,17 @@ class StageData : public TangentData {
   int step_;
 };
 
+/**
+ * @brief The objective of the recorded run @p forward of the solver of
+ * table @p tableau for @p force, the terms continuous in time by the
+ * solver's own quadrature: the point observations at the nodes, and
+ * @f$\sum_n \Delta t_n \sum_i b_i\, g(t_{n,i}) \cdot u_{n,i}@f$ over
+ * the stages' displacements. It is the objective whose derivatives
+ * DiscreteAdjointOperator::RunStages() gives with SetStageQuadrature().
+ * Displacement-row terms only (global in parallel).
+ */
+mfem::real_t StageObjective(StageTrajectory& forward,
+                            const DirkTableau& tableau,
+                            const AdjointForce& force);
+
 }  // namespace Calidore

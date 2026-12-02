@@ -90,6 +90,7 @@ gitignored. Pass `--out <build>/data` to replace the canned meshes.
 | `homogeneous_body.py --preset disc-buffer-wide` | `disc_buffer_wide_2d.msh` (buffer out to radius 2, for strongly non-trivial equilibrium mappings) | prestress_loading |
 | `homogeneous_body.py --preset ball-buffer` | `ball_buffer_3d.msh` | gia_kernels |
 | `homogeneous_body.py --preset ball-buffer-coarse` | `ball_buffer_coarse_3d.msh` | coupled_poisson, elastogravity_layered, generalised_rotation, ice_age_loading, love_numbers, referential_elastogravity, shoreline_refinement, viscoelastic_love_numbers; tests |
+| `cubed_sphere.py` | `ball_buffer_hex_3d.mesh` (the unit ball in a buffer as a cubed sphere of hexahedra, made by planetmodel with no mesher, in MFEM's format; `--edge`, `--radii`, `--dr`, `--order` for finer or layered ones) | tests |
 | `layered_earth.py --all --shape none` | `earth_fluidcore_2d.msh` | adjoint_elasticity, elastogravity_layered, equilibrium_density, gauged_fluid_cavity, relabelled_elasticity, self_gravitating_relaxation, self_gravitating_solvers, sliding_fluid_ellipse, viscoelastic_adjoint; tests |
 | | `earth_innercore_2d.msh` | elastogravity_layered, equilibrium_density, self_gravitating_relaxation; tests |
 | | `earth_fluidcore_3d.msh` | equilibrium_density |
