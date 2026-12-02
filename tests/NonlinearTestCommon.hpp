@@ -10,13 +10,13 @@
 #include <memory>
 #include <numbers>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 namespace nonlinear_test {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 // The equilibrium pressure of the test body: positive inside and zero on
 // the sides and the top, which are free or loaded, so that the stress

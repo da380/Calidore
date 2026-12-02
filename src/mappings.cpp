@@ -3,11 +3,11 @@
  * @brief Implementation of the mapping layer in mappings.hpp.
  */
 
-#include "AdGIA/mappings.hpp"
+#include "Calidore/mappings.hpp"
 
 #include <algorithm>
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -520,4 +520,4 @@ real_t MaxIdentityDeviation(Diffeomorphism& xi, ParMesh& mesh,
 
 #endif
 
-}  // namespace AdGIA
+}  // namespace Calidore

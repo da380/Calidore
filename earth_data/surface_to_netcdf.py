@@ -97,7 +97,7 @@ def write(out_path: Path, name: str, lats, lons, field) -> Path:
         v[:, :] = field
         vlat.units = "degrees_north"
         vlon.units = "degrees_east"
-        nc.source = "AdGIA SeaLevelOperator::WriteSurfaceField"
+        nc.source = "Calidore SeaLevelOperator::WriteSurfaceField"
     return out_path
 
 

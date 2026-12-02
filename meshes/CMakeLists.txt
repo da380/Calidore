@@ -6,7 +6,7 @@
 # aspherical meshes are written through PyMFEM) is needed, with planetmodel
 # at least PLANETMODEL_MINIMUM_VERSION (1.3.0 added the model file that
 # the coefficient route of the drivers reads). MESHES_PYTHON
-# names one; otherwise the root poetry environment (ADGIA_POETRY_PYTHON,
+# names one; otherwise the root poetry environment (CALIDORE_POETRY_PYTHON,
 # found by the top-level CMakeLists) is tried, then the Python found by
 # CMake, and failing those a virtual environment is created under the
 # build directory and planetmodel[meshing,mfem] is installed into it
@@ -38,10 +38,10 @@ endfunction()
 
 if(NOT MESHES_PYTHON)
     set(_python "")
-    if(ADGIA_POETRY_PYTHON)
-        meshes_python_works("${ADGIA_POETRY_PYTHON}" _works)
+    if(CALIDORE_POETRY_PYTHON)
+        meshes_python_works("${CALIDORE_POETRY_PYTHON}" _works)
         if(_works)
-            set(_python "${ADGIA_POETRY_PYTHON}")
+            set(_python "${CALIDORE_POETRY_PYTHON}")
         endif()
     endif()
     if(NOT _python)

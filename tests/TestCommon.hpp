@@ -10,10 +10,10 @@
 #include <tuple>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 // Test parameter (dim, order, elementType) of the integrator tests.
 using DimOrderTypeTuple = std::tuple<int, int, int>;

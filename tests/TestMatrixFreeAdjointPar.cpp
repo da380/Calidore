@@ -24,7 +24,7 @@
   another discretisation, so the assembled route's derivatives are met to
   the accuracy of the rules only, and the differences are the gate.
 
-  The device is ADGIA_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
+  The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
 */
 
 #include <mpi.h>
@@ -38,12 +38,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace self_grav_test;
 
 namespace {
@@ -64,7 +64,7 @@ void Check(double err, double tol, const std::string& what) {
   }
 }
 
-const bool verbose = std::getenv("ADGIA_TEST_VERBOSE") != nullptr;
+const bool verbose = std::getenv("CALIDORE_TEST_VERBOSE") != nullptr;
 
 // <g, u> over all ranks, g a rank's partial sums.
 double Pair(const Vector& g, const GridFunction& u) {
@@ -93,7 +93,7 @@ struct Case {
   std::string label;
   // (kappa, mu, tau, loaded, route) -> a problem; route 0 is assembled.
   std::function<std::unique_ptr<LinearQuasiStaticProblem>(
-      const AdGIA::Rheology&, bool, int)>
+      const Calidore::Rheology&, bool, int)>
       make;
   Coefficient *kappa, *mu, *eta, *chi;
   std::vector<real_t> steps;
@@ -347,7 +347,7 @@ void CurvedHexahedra() {
 
   Case c;
   c.label = "curved hexahedra";
-  c.make = [&](const AdGIA::Rheology& rheology, bool loaded, int route) {
+  c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     auto p = std::make_unique<LinearQuasiStaticTractionProblem>(
         &fes, rheology,
         loaded ? static_cast<VectorCoefficient&>(pull)
@@ -421,7 +421,7 @@ void GravitatingBall() {
   Case c;
   c.label = "gravitating ball";
   // 1: the displacement block with no matrix; 2: nothing assembled.
-  c.make = [&](const AdGIA::Rheology& rheology, bool loaded, int route) {
+  c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     MixedProblemConstruction construction;
     construction.matrix_free = (route == 2);
     construction.multigrid.coarse_order = 1;  // the space's order is 2
@@ -451,7 +451,7 @@ void GravitatingBall() {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   // An argument picks one case: "hexahedra" or "ball".
   const std::string only = argc > 1 ? argv[1] : "";

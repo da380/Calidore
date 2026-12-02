@@ -24,7 +24,7 @@
   - The same body in two regions, one elastic and one a Maxwell body (a
     CompositeRheology): the history of the default route.
 
-  The device is ADGIA_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
+  The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...).
 */
 
 #include <mpi.h>
@@ -36,12 +36,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace self_grav_test;
 
 namespace {
@@ -205,7 +205,7 @@ struct BodyRun {
 
 // Four trapezoid steps; after each, the displacement the step left against
 // the unrelaxed operator's for the new state.
-BodyRun RunBody(ParFiniteElementSpace& fes, const AdGIA::Rheology& rheology,
+BodyRun RunBody(ParFiniteElementSpace& fes, const Calidore::Rheology& rheology,
                 int excess, bool matrix_free, int internal_order,
                 VO::Coupling coupling, const std::string& label) {
   VectorFunctionCoefficient pull(3, Pull);
@@ -362,7 +362,7 @@ void CurvedHexahedra() {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   GravitatingBall();
   CurvedHexahedra();

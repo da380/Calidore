@@ -445,7 +445,7 @@ TEST_P(SphericalHarmonicsTest, LoadVectorMatchesLinearForm) {
 // quadrature points, not the nominal 1). On the ball of the adjoint and
 // measurement tests (order 2), Scalar on the scalar space and Radial on the
 // vector space, maximum degrees 1 to 3, for random dof values and for the
-// interpolant of a smooth field. Measured (ADGIA_TEST_VERBOSE=1): largest
+// interpolant of a smooth field. Measured (CALIDORE_TEST_VERBOSE=1): largest
 // mismatch 2.6e-15 of max_i |<LoadVector(e_i), f>|; R - 1 = -2.45e-4, so
 // omitting R^{d-1} = R^2 leaves 4.9e-4.
 TEST(SphericalHarmonicsDuality, AnalysisIsTheTransposeOfLoadVector) {
@@ -496,7 +496,7 @@ TEST(SphericalHarmonicsDuality, AnalysisIsTheTransposeOfLoadVector) {
         d_unscaled -= pair;
         const double err = d.Normlinf() / pair.Normlinf();
         worst = std::max(worst, err);
-        if (std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << (scalar ? "Scalar" : "Radial") << " L = " << L
                     << " field " << field << ": R - 1 = " << bhc.Radius() - 1.0
                     << ", |R^2 c - <b, f>| / |<b, f>| = " << err
@@ -508,7 +508,7 @@ TEST(SphericalHarmonicsDuality, AnalysisIsTheTransposeOfLoadVector) {
       }
     }
   }
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << "largest relative mismatch " << worst << "\n";
   }
 }

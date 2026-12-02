@@ -1,12 +1,12 @@
-#include "AdGIA/discrete_adjoint.hpp"
+#include "Calidore/discrete_adjoint.hpp"
 
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/referential_problem.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/referential_problem.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -1054,4 +1054,4 @@ real_t DiscreteAdjointSolver::Pair(int i, const GridFunction& delta) const {
                       *const_cast<FiniteElementSpace*>(delta.FESpace()));
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -6,7 +6,7 @@ fluid–solid — compared across the three codes as conventional Love
 numbers: the load numbers h' l' k' (Farrell's, referred to the load's
 direct potential, geodetic sign) and the geodetic tidal numbers h l k
 (NaN below degree 2). Degree 1 is in the centre-of-mass frame in every
-code (k'_1 = -1 identically). Degree 0 of AdGIA's Dahlen fluid is
+code (k'_1 = -1 identically). Degree 0 of Calidore's Dahlen fluid is
 benchmarked when the run closes the fluid by a border: the profile
 border (`love_benchmark -profile-border <d>`, the default of the
 love_numbers family's `run` script on the fluid models)
@@ -31,9 +31,9 @@ Columns `l hp lp kp hT lT kT`, dimensionless:
 - **sl3dpp** — its `love_numbers` driver
   (`-DSL3DPP_BUILD_BENCHMARKS=ON`): `love_numbers <deck> <lmax>
   <out.txt>`, on the decks `common/decks.py` writes.
-- **AdGIA** — the existing `love_benchmark` (the love_numbers family,
+- **Calidore** — the existing `love_benchmark` (the love_numbers family,
   any method), converted: `./from_results results.json --out
-  runs/e2_<model>_adgia.txt`. The JSON's numbers are already the
+  runs/e2_<model>_calidore.txt`. The JSON's numbers are already the
   conventional ones; the converter copies, never recomputes.
 
 ## Comparing
@@ -42,7 +42,7 @@ Columns `l hp lp kp hT lT kT`, dimensionless:
 
 - pyslfp ↔ sl3dpp (independent meshes, deck vs model object): at most
   5e-11 on homogeneous and two_solid — both converged.
-- AdGIA (dahlen, h 0.3, order 2, lmax 6) ↔ pyslfp: worst 2e-2 at the
+- Calidore (dahlen, h 0.3, order 2, lmax 6) ↔ pyslfp: worst 2e-2 at the
   degree-resolution edge, ~1e-3 in the resolved channels; degree 1
   agrees at 1.4e-3 with k'_1 = -1 to rounding in both, a
   cross-code check of the centre-of-mass frame conventions.
@@ -56,16 +56,16 @@ Columns `l hp lp kp hT lT kT`, dimensionless:
   unchanged: degree 0 is the channel sensitive to the core's
   compressibility profile, which is what the deck samples. Above degree
   0 every code makes the static-fluid reduction (the spectral codes'
-  potential-only fluid regions as much as AdGIA's Dahlen elimination),
+  potential-only fluid regions as much as Calidore's Dahlen elimination),
   with a stratification term built from rho and drho/dr only, so kappa,
   the one field the deck approximates, enters only at degree 0, where
   the full compressible equations apply; the core's quadratic density
-  the deck reproduces exactly. (AdGIA meshes the model directly and
+  the deck reproduces exactly. (Calidore meshes the model directly and
   never sees the deck.) Verdict: pyslfp (model object) and sl3dpp
   (deck) agree to the deck's own accuracy; write aw_core's deck with more
   knots when degree 0 is at stake, and quote `decks.py`'s round-trip
   error with the comparison.
-- AdGIA on aw_core (h 0.3, order 2, degrees 0–6, 8 ranks; the case by
+- Calidore on aw_core (h 0.3, order 2, degrees 0–6, 8 ranks; the case by
   the love_numbers family's `run` script, `make_case aw_core --h 0.3
   --buffer 0.2 --angular 0.3 --thin 4 --lmax 10`, solved by
   `love_benchmark -o 2 -rt 1e-10 -s 1 -method dahlen|maxwell -lmin 0

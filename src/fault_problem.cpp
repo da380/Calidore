@@ -1,11 +1,11 @@
-#include "AdGIA/fault_problem.hpp"
+#include "Calidore/fault_problem.hpp"
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/lininteg.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/lininteg.hpp"
 
 using namespace mfem;
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -44,7 +44,7 @@ class PhysicalDisplacementCoefficient : public VectorCoefficient {
 }  // namespace
 
 LinearQuasiStaticClampedFaultProblem::LinearQuasiStaticClampedFaultProblem(
-    FiniteElementSpace* fes, const AdGIA::Rheology& rheology,
+    FiniteElementSpace* fes, const Calidore::Rheology& rheology,
     const Array<int>& ess_bdr, VectorCoefficient& traction,
     const Array<int>& traction_marker, const Array<int>& hanging_wall_marker,
     const Array<int>& fault_marker, const Array<int>& fault_edge_marker)
@@ -210,4 +210,4 @@ void FaultToSurfaceMap::MultTranspose(const Vector& w, Vector& r) const {
   r.Neg();
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

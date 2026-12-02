@@ -1,7 +1,7 @@
 [project]
-name = "adgia-python"
+name = "calidore-python"
 version = "0.1.0"
-description = "The Python tooling of AdGIA, one environment for all of it: mesh generation (meshes/), the benchmark scripts (benchmarks/) and the earth-data tools (earth_data/)"
+description = "The Python tooling of Calidore, one environment for all of it: mesh generation (meshes/), the benchmark scripts (benchmarks/) and the earth-data tools (earth_data/)"
 requires-python = ">=3.12"
 dependencies = [
     "planetmodel[meshing,mfem,netcdf]>=2.2.0,<3.0.0",

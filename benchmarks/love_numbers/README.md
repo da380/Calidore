@@ -36,7 +36,7 @@ memory of the whole.
 
 mfem can pair the entities that a `ParSubMesh` shares between ranks
 wrongly when the mesh is read from parts, on some partitions
-(`SharedEntityMismatch()` in `AdGIA/submesh.hpp`). `check_submesh` says
+(`SharedEntityMismatch()` in `Calidore/submesh.hpp`). `check_submesh` says
 whether a mesh and its parts are affected:
 
 ```

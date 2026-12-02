@@ -91,14 +91,14 @@ off-centre disk inside a larger disk). Nondimensional, G = 1.
 #include <numbers>
 #include <sstream>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 #include "uniform_sphere.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

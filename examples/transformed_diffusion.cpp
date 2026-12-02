@@ -75,14 +75,14 @@
 
 // Main MFEM library header
 #include "mfem.hpp"
-// The AdGIA library
-#include "AdGIA.hpp"
+// The Calidore library
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 // Use standard C++ and MFEM namespaces
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 #ifdef MFEM_USE_MPI
 using SpaceType = ParFiniteElementSpace;

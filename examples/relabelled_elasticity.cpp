@@ -84,12 +84,12 @@
 #include <memory>
 #include <string>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 #ifdef MFEM_USE_MPI
 using MeshType = ParMesh;

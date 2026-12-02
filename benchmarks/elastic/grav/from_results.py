@@ -1,4 +1,4 @@
-"""AdGIA's love_benchmark results as an E2 exchange file.
+"""Calidore's love_benchmark results as an E2 exchange file.
 
 `love_benchmark` writes its Love numbers as JSON (`results.json`); this
 turns one such file into the cross-code exchange format of the E2 tier:
@@ -14,7 +14,7 @@ carries what is benchmarked.  A run closed by the profile border
 copied, not recomputed: love_benchmark's load numbers are the
 conventional primed ones and its tidal numbers the geodetic ones already.
 
-    ./from_results results.json --out runs/e2_two_solid_adgia.txt
+    ./from_results results.json --out runs/e2_two_solid_calidore.txt
 """
 from __future__ import annotations
 
@@ -82,8 +82,8 @@ def main(argv: list[str] | None = None) -> None:
             table[l, 4:7] = [tide["h"], tide["l"], tide["k"]]
 
     comments = [
-        "E2 conventional Love numbers from AdGIA (love_benchmark)",
-        exchange.provenance_line("adgia", HERE),
+        "E2 conventional Love numbers from Calidore (love_benchmark)",
+        exchange.provenance_line("calidore", HERE),
         f"results {args.results}; method {results.get('method', '?')}, "
         f"order {results.get('order', '?')}"
         + (f", level border {level_border} nodes"

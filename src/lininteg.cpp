@@ -1,6 +1,6 @@
-#include "AdGIA/lininteg.hpp"
+#include "Calidore/lininteg.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -106,4 +106,4 @@ void DomainLFFormActionIntegrator::AssembleRHSElementVect(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -12,12 +12,12 @@
 #include <cmath>
 #include <numbers>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "gtest/gtest.h"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

@@ -5,7 +5,7 @@ tabulate degree 0 and the worst l>=1 entry against the pyslfp reference.
     closure_table [model ...]
 
 Degree 0 is reported as the plain relative error of h'_0 (and k'_0 as
-AdGIA's value, the reference being ~0).  The worst l>=1 entry uses the
+Calidore's value, the reference being ~0).  The worst l>=1 entry uses the
 degree-scale measure of elastic/nongrav/compare.py: each channel's
 difference relative to the largest reference value of its degree, so a
 tiny channel (lT at l=6, say) is judged on the degree's scale, not its
@@ -14,9 +14,9 @@ import json, subprocess, sys
 from pathlib import Path
 import numpy as np
 
-P = "/home/david/.cache/pypoetry/virtualenvs/adgia-python--ifwnOFe-py3.12/bin/python"
-SRC = Path("/home/david/dev/AdGIA/benchmarks")
-B = Path("/home/david/dev/AdGIA/build_parallel/benchmarks")
+P = "/home/david/.cache/pypoetry/virtualenvs/calidore-python--ifwnOFe-py3.12/bin/python"
+SRC = Path("/home/david/dev/Calidore/benchmarks")
+B = Path("/home/david/dev/Calidore/build_parallel/benchmarks")
 RUNS = B / "elastic/grav/runs"
 sys.path.insert(0, str(SRC / "common"))
 import exchange  # noqa
@@ -28,7 +28,7 @@ def load(path):
 
 models = sys.argv[1:] or ["aw_core", "inner_core", "bullen_mantle"]
 cols = ["hp", "lp", "kp", "hT", "lT", "kT"]
-print(f"{'model':18s} {'h':>4s} {'o':>2s} {'lb':>3s} {'h0_ref':>10s} {'h0_adgia':>10s} {'dh0':>9s} {'k0_adgia':>10s} "
+print(f"{'model':18s} {'h':>4s} {'o':>2s} {'lb':>3s} {'h0_ref':>10s} {'h0_calidore':>10s} {'dh0':>9s} {'k0_calidore':>10s} "
       f"{'worst l>=1 (chan)':>18s} {'hp1':>8s} {'hp2':>8s} {'s':>7s}")
 for model in models:
     ref = load(RUNS / f"e2_{model}_pyslfp.txt")
@@ -44,7 +44,7 @@ for model in models:
                 continue
             pb = int(r.get("profile_border", 0))
             closure = f"_lb{lb}" if lb else f"_pb{pb}" if pb else ""
-            out = RUNS / f"e2_{model}_adgia_dahlen{closure}_o{r['order']}_h{h}.txt"
+            out = RUNS / f"e2_{model}_calidore_dahlen{closure}_o{r['order']}_h{h}.txt"
             subprocess.run([P, str(SRC / "elastic/grav/from_results.py"), str(res), "--out", str(out)],
                            check=True, capture_output=True)
             a = load(out)

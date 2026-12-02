@@ -27,12 +27,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -184,7 +184,7 @@ TEST(Tangent, Static2D) {
   for (const auto& r : rows) {
     const real_t dJ = tangent(r.dk, r.dm);
     const real_t ref = fd(r.is_kappa, *r.chi);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "static: tangent " << dJ << " fd " << ref << " adjoint "
                 << r.adjoint << "\n";
     }
@@ -370,7 +370,7 @@ TEST(Tangent, Viscoelastic2D) {
                                      sw_mid.eta.get()};
       const IsotropicKernel* Kc[] = {sw_cont.kappa.get(), sw_cont.mu.get(),
                                      sw_cont.eta.get()};
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << names[p] << (c ? " all" : " blob") << ": end "
                   << tan[p][c].J_end << " fd " << fd[p][c].J_end << " adj "
                   << Ke[p]->Directional(c) << " | mid " << tan[p][c].J_mid
@@ -484,7 +484,7 @@ TEST(Tangent, GravitatingStatic2D) {
     const real_t ref = (measure(*kp.value, *mp.value, true) -
                         measure(*km.value, *mm.value, true)) /
                        (2.0 * eps);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "gravitating static " << (which ? "mu" : "kappa")
                 << ": tangent " << dJ << " fd " << ref << "\n";
     }
@@ -619,7 +619,7 @@ TEST(Tangent, Prony2D) {
         fd += (sg > 0 ? J : -J);
       }
       fd /= 2.0 * eps;
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << names[p] << (c ? " all" : " blob") << ": tangent " << dJ
                   << " fd " << fd << " adjoint " << K[p]->Directional(c)
                   << "\n";
@@ -830,7 +830,7 @@ TEST(Tangent, GravitatingViscoelastic2D) {
                                      sweep_u.eta.get()};
       const IsotropicKernel* Kp[] = {sweep_phi.kappa.get(), sweep_phi.mu.get(),
                                      sweep_phi.eta.get()};
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << names[p] << (c ? " all" : " blob") << ": u " << dJ_u
                   << " fd " << fd_u << " adj " << Ku[p]->Directional(c)
                   << " | phi " << dJ_phi << " fd " << fd_phi << " adj "
@@ -1034,7 +1034,7 @@ TEST(Tangent, WaterLoadFrozen3D) {
       (sg > 0 ? plus : minus) = run_forward(kappa0, mu0, *ep.value, sigma_data);
     }
     const real_t fd = (plus.J_u - minus.J_u) / (2.0 * eps);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "eta blob, water " << use_water << " rotation "
                 << use_rotation << ": tangent " << dJ << " fd " << fd
                 << " ratio " << dJ / fd << "\n";
@@ -1084,7 +1084,7 @@ TEST(Tangent, WaterLoadFrozen3D) {
     }
     const real_t fd_u = (plus.J_u - minus.J_u) / (2.0 * eps);
     const real_t fd_sl = (plus.J_sl - minus.J_sl) / (2.0 * eps);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "water, eta blob: u " << dJ_u << " fd " << fd_u << " | sl "
                 << dJ_sl << " fd " << fd_sl << "\n";
     }
@@ -1105,7 +1105,7 @@ TEST(Tangent, WaterLoadFrozen3D) {
     }
     const real_t fd_u = (plus.J_u - minus.J_u) / (2.0 * eps);
     const real_t fd_sl = (plus.J_sl - minus.J_sl) / (2.0 * eps);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "water, ice load: u " << dJ_u << " fd " << fd_u << " | sl "
                 << dJ_sl << " fd " << fd_sl << "\n";
     }
@@ -1224,7 +1224,7 @@ TEST(Tangent, CurvedElements3D) {
           fd += sg > 0 ? J : -J;
         }
         fd /= 2.0 * eps;
-        if (std::getenv("ADGIA_TEST_VERBOSE")) {
+        if (std::getenv("CALIDORE_TEST_VERBOSE")) {
           std::cout << "curved 3-D n=" << n_steps << " " << names[p]
                     << (c ? " all" : " blob") << ": tangent " << dJ << " fd "
                     << fd << " ratio " << dJ / fd << "\n";

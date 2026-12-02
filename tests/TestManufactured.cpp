@@ -334,7 +334,7 @@ TEST(Manufactured, DiscreteHessianOfQuadraticPotential) {
         }
       }
     }
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << dim << "-D discrete Hessian: worst " << worst
                 << " (straight elements " << worst_straight << ")\n";
     }
@@ -350,7 +350,7 @@ TEST(Manufactured, ConvergesWithOrder2D) {
   std::vector<Errors> e;
   for (int order = 1; order <= 3; order++) {
     e.push_back(Solve(2, order));
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "2-D order " << order << ": u " << e.back().u << " phi "
                 << e.back().phi << " rigid " << e.back().rigid << "\n";
     }
@@ -380,7 +380,7 @@ TEST(Manufactured, HessianBeatsInterpolant2D) {
   const Errors interp = Solve(2, 3, Gravity::Interpolant, 4);
   const Errors exact = Solve(2, 3, Gravity::ExactHessian, 4);
   const Errors def = Solve(2, 3, Gravity::Default, 4);
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << "2-D order 3, potential order 4: u " << interp.u
               << " (interpolant) vs " << exact.u << " (exact Hessian) vs "
               << def.u << " (default, discrete Hessian)\n";
@@ -395,7 +395,7 @@ TEST(Manufactured, ConvergesWithOrder3D) {
   std::vector<Errors> e;
   for (int order = 1; order <= 2; order++) {
     e.push_back(Solve(3, order));
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << "3-D order " << order << ": u " << e.back().u << " phi "
                 << e.back().phi << " rigid " << e.back().rigid << "\n";
     }

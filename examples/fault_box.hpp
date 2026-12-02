@@ -44,7 +44,7 @@
 #include <utility>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace examples {
 
@@ -310,7 +310,7 @@ struct Fault {
     // Point-source mode: one MatrixDeltaCoefficient per patch. Smoothed
     // mode (smooth > 0): the single volume coefficient instead, with
     // sigma its Gaussian width.
-    std::vector<std::unique_ptr<AdGIA::MatrixDeltaCoefficient>> patches;
+    std::vector<std::unique_ptr<Calidore::MatrixDeltaCoefficient>> patches;
     std::unique_ptr<SmoothedMomentDensity> smoothed;
     mfem::real_t sigma = 0.0;
     mfem::DenseMatrix couple;   // the unit double couple u n^T + n u^T
@@ -332,7 +332,7 @@ struct Fault {
     using mfem::DenseMatrix;
     using mfem::real_t;
     using mfem::Vector;
-    using AdGIA::MatrixDeltaCoefficient;
+    using Calidore::MatrixDeltaCoefficient;
     MFEM_VERIFY(dip >= 0.0 && dip <= 90.0,
                 "Dip must lie in [0, 90] degrees.");
     MFEM_VERIFY(nd >= 1 && ns >= 1, "At least one patch in each direction.");

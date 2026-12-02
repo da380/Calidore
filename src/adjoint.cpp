@@ -1,12 +1,12 @@
-#include "AdGIA/adjoint.hpp"
+#include "Calidore/adjoint.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/index.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/index.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -771,4 +771,4 @@ bool AdjointSolver::RunEvolution() {
   return ok;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

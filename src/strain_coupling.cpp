@@ -1,8 +1,8 @@
-#include "AdGIA/strain_coupling.hpp"
+#include "Calidore/strain_coupling.hpp"
 
-#include "AdGIA/detail/pa_kernels.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -106,4 +106,4 @@ void StrainCouplingOperator::MultTranspose(const Vector& m, Vector& u) const {
   vector_restriction_->MultTranspose(vector_e_, u);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

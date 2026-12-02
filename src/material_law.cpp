@@ -3,9 +3,9 @@
  * @brief Implementation of material_law.hpp.
  */
 
-#include "AdGIA/material_law.hpp"
+#include "Calidore/material_law.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -283,4 +283,4 @@ void MaterialTangentCoefficient::Eval(DenseMatrix& C, ElementTransformation& T,
   EvaluateAt(*law_, *map_, T, ip, F_, e_, nullptr, &C);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

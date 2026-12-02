@@ -46,7 +46,7 @@ set(EXAMPLES
 
 foreach(ex IN LISTS EXAMPLES)
     add_executable(${ex} ${ex}.cpp)
-    target_link_libraries(${ex} AdGIA)
+    target_link_libraries(${ex} Calidore)
 endforeach()
 
 

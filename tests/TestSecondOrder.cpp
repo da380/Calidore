@@ -20,11 +20,11 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -207,7 +207,7 @@ TEST(SecondOrder, Static2D) {
     const real_t fd_kappa = (plus.kappa_a - minus.kappa_a) / (2.0 * eps);
     const real_t fd_mu = (plus.mu_all - minus.mu_all) / (2.0 * eps);
     const Grad base = gradient(kappa0, mu0);
-    if (std::getenv("ADGIA_TEST_VERBOSE")) {
+    if (std::getenv("CALIDORE_TEST_VERBOSE")) {
       std::cout << v.name << ": H kappa " << H_kappa.Directional(0) << " fd "
                 << fd_kappa << " | H mu " << H_mu.Directional(0) << " fd "
                 << fd_mu << " | first-order kappa " << G_kappa.Directional(0)
@@ -368,7 +368,7 @@ TEST(SecondOrder, Viscoelastic2D) {
       const real_t fd_kappa = (plus.kappa - minus.kappa) / (2.0 * eps);
       const real_t fd_mu = (plus.mu - minus.mu) / (2.0 * eps);
       const real_t fd_eta = (plus.eta - minus.eta) / (2.0 * eps);
-      if (std::getenv("ADGIA_TEST_VERBOSE")) {
+      if (std::getenv("CALIDORE_TEST_VERBOSE")) {
         std::cout << v.name << (continuous ? ", continuous" : ", final-time")
                   << ": H kappa " << H_kappa.Directional(0) << " fd " << fd_kappa
                   << " | H mu " << H_mu.Directional(0) << " fd " << fd_mu

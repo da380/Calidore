@@ -5,14 +5,14 @@
  * ProjectedSolver.
  */
 
-#include "AdGIA/null_space.hpp"
+#include "Calidore/null_space.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 RigidTranslation::RigidTranslation(int dimension, int component)
     : mfem::VectorCoefficient(dimension), component_{component} {
@@ -254,4 +254,4 @@ void ProjectedSolver::ApplyGauge(mfem::Vector &x) const {
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

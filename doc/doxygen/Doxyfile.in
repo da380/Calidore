@@ -1,7 +1,7 @@
 # Doxyfile.in - Doxygen configuration file template for CMake
 
 # Project-related settings
-PROJECT_NAME           = "AdGIA Project"
+PROJECT_NAME           = "Calidore Project"
 PROJECT_BRIEF          = "MFEM-based Elasticity Solvers and Integrators"
 OUTPUT_DIRECTORY       = "@CMAKE_CURRENT_BINARY_DIR@/doc" # Output to build directory
 CREATE_SUBDIRS         = YES
@@ -21,7 +21,7 @@ MATHJAX_RELPATH        =
 HAVE_MAINPAGE = YES
 
 # Input settings
-INPUT                  = "@CMAKE_SOURCE_DIR@/include/AdGIA" \
+INPUT                  = "@CMAKE_SOURCE_DIR@/include/Calidore" \
                          "@CMAKE_SOURCE_DIR@/doc/doxygen/mainpage.dox" \
                          "@CMAKE_SOURCE_DIR@/src" 
 

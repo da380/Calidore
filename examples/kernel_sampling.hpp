@@ -25,7 +25,7 @@
 // serial Mesh and GridFunction, with no MPI.
 //
 // The CSVs are for quick looks; the interchange form of a kernel is the
-// planetmodel model file of AdGIA/model_export.hpp, which both examples
+// planetmodel model file of Calidore/model_export.hpp, which both examples
 // write beside them (visc_kernel.nc).
 // ============================================================================
 

@@ -1,4 +1,4 @@
-"""Run the sea-level fingerprint benchmark: AdGIA's monolithic solve
+"""Run the sea-level fingerprint benchmark: Calidore's monolithic solve
 against pyslfp's pseudo-spectral solution of the same problem.
 
 One spherically layered model (homogeneous by default), one smooth
@@ -6,14 +6,14 @@ analytical initial state (continent at the north pole, ice cap on it)
 and one melt load, defined once here in the case's non-dimensional
 units and handed to both sides:
 
-  - AdGIA: a case made with make_case.py (reused if present), solved by
+  - Calidore: a case made with make_case.py (reused if present), solved by
     sea_level_benchmark under MPI (SetWaterLoad; frozen shorelines, no
     rotation); the fingerprint comes back as nodal CSV.
   - pyslfp: Love numbers computed directly from the same planetmodel
     model (EarthModel.from_planet_model), the same state as SHGrids,
     LinearSeaLevelEquation without rotational feedbacks.
 
-Both fingerprints are converted to metres; the AdGIA nodes are
+Both fingerprints are converted to metres; the Calidore nodes are
 interpolated onto pyslfp's grid (local thin-plate RBF on the unit
 directions) and compared: relative RMS and maximum over the ocean, the
 eustatic values, and the per-degree amplitudes of the difference.
@@ -25,7 +25,7 @@ is flagged in the printed table: the two codes do not share a
 reference-frame convention for the degree-1 component, so differences
 there are not discretisation error.
 
---nonlinear adds shoreline migration: AdGIA's Picard loop
+--nonlinear adds shoreline migration: Calidore's Picard loop
 (-mig) against pyslfp's nonlinear solver, both from the same initial
 state and ice change. The frozen/linear pair is solved too, so the
 report carries the migration effect delta = SL(migrating) - SL(frozen)
@@ -217,18 +217,18 @@ def rbf_to_grid(xyz, values, em):
     return rbf(target).reshape(lats.shape)
 
 
-def degree_rows(adgia, ref, em, lmax):
+def degree_rows(calidore, ref, em, lmax):
     """Per-degree amplitudes of the two gridded fields and their
     difference (orthonormalised power), through min(8, lmax)."""
     import pyshtools
-    ca = pyshtools.SHGrid.from_array(adgia, grid=em.grid).expand(
+    ca = pyshtools.SHGrid.from_array(calidore, grid=em.grid).expand(
         normalization="ortho")
     cr = pyshtools.SHGrid.from_array(ref, grid=em.grid).expand(
         normalization="ortho")
     power_a, power_r = ca.spectrum(), cr.spectrum()
     power_d = (ca - cr).spectrum()
     return [
-        {"l": l, "adgia": float(np.sqrt(power_a[l])),
+        {"l": l, "calidore": float(np.sqrt(power_a[l])),
          "pyslfp": float(np.sqrt(power_r[l])),
          "diff": float(np.sqrt(power_d[l]))}
         for l in range(min(8, lmax) + 1)
@@ -295,10 +295,10 @@ def timings(args, case, solve, rot_args):
 
 
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
-ADGIA_C, PYSLFP_C, DIFF_C = "#2a78d6", "#eb6834", "#52514e"
+CALIDORE_C, PYSLFP_C, DIFF_C = "#2a78d6", "#eb6834", "#52514e"
 
 
-def figure(path, em, adgia, ref, frac, report):
+def figure(path, em, calidore, ref, frac, report):
     """Maps of the two fingerprints (shared diverging scale), their
     difference, and the per-degree amplitudes."""
     import matplotlib
@@ -306,13 +306,13 @@ def figure(path, em, adgia, ref, frac, report):
     import matplotlib.pyplot as plt
 
     lats, lons = em.lats(), em.lons()
-    lim = max(np.max(np.abs(adgia)), np.max(np.abs(ref)))
-    dlim = np.max(np.abs(adgia - ref))
+    lim = max(np.max(np.abs(calidore)), np.max(np.abs(ref)))
+    dlim = np.max(np.abs(calidore - ref))
     fig, axes = plt.subplots(2, 2, figsize=(11, 7))
     for ax, field, title, vlim in (
-            (axes[0, 0], adgia, "AdGIA (monolithic)", lim),
+            (axes[0, 0], calidore, "Calidore (monolithic)", lim),
             (axes[0, 1], ref, "pyslfp (pseudo-spectral)", lim),
-            (axes[1, 0], adgia - ref, "difference", dlim)):
+            (axes[1, 0], calidore - ref, "difference", dlim)):
         m = ax.pcolormesh(lons, lats, field, cmap="RdBu_r",
                           vmin=-vlim, vmax=vlim, rasterized=True)
         ax.contour(lons, lats, frac, levels=[0.5], colors=INK,
@@ -324,7 +324,7 @@ def figure(path, em, adgia, ref, frac, report):
         fig.colorbar(m, ax=ax, shrink=0.85, label="sea-level change (m)")
     ax = axes[1, 1]
     ls = [row["l"] for row in report["degrees"]]
-    for key, colour, label in (("adgia", ADGIA_C, "AdGIA"),
+    for key, colour, label in (("calidore", CALIDORE_C, "Calidore"),
                                ("pyslfp", PYSLFP_C, "pyslfp"),
                                ("diff", DIFF_C, "difference")):
         ax.semilogy(ls, [row[key] for row in report["degrees"]],
@@ -377,7 +377,7 @@ def main() -> None:
                         "Earth rotation rate and principal moments as the "
                         "shared data")
     p.add_argument("--nonlinear", action="store_true",
-                   help="shoreline migration (AdGIA -mig) against "
+                   help="shoreline migration (Calidore -mig) against "
                         "pyslfp's nonlinear solver; the frozen/linear pair "
                         "is solved too, for the migration-effect delta")
     p.add_argument("--timings", action="store_true",
@@ -462,7 +462,7 @@ def main() -> None:
     C_case = ps.raw_polar_moment_of_inertia / (D * L**5)
     A_case = ps.raw_equatorial_moment_of_inertia / (D * L**5)
 
-    # The case and the AdGIA solve.
+    # The case and the Calidore solve.
     if args.remake or not (case / "case.json").exists():
         cmd = [sys.executable,
                str(HERE.parent / "common" / "make_case.py"), args.model,
@@ -582,17 +582,17 @@ def main() -> None:
         load_g, rotational_feedbacks=args.rot)
     ref = sl_ps.data * ps.length_scale  # metres
 
-    # The AdGIA fingerprint, gridded and in metres.
+    # The Calidore fingerprint, gridded and in metres.
     rows = np.genfromtxt(slcsv, delimiter=",", names=True)
     xyz = np.column_stack([rows["x"], rows["y"], rows["z"]])
-    adgia = rbf_to_grid(xyz, np.asarray(rows["value"]), em) * L
+    calidore = rbf_to_grid(xyz, np.asarray(rows["value"]), em) * L
 
     # The comparison, over the ocean (the state's own fraction).
     q = rho_w_case * sl0 - rho_i_case * ice
     frac = 0.5 * (1.0 + np.tanh(q / shore))
     wlat = np.cos(np.deg2rad(np.meshgrid(em.lats(), em.lons(),
                                          indexing="ij")[0]))
-    diff = adgia - ref
+    diff = calidore - ref
     def wrms(f, mask):
         return float(np.sqrt(np.sum(mask * wlat * f * f) /
                              np.sum(mask * wlat)))
@@ -604,7 +604,7 @@ def main() -> None:
         "diff_ocean_rms_m": wrms(diff, frac),
         "diff_ocean_rel": wrms(diff, frac) / scale,
         "diff_max_m": float(np.max(np.abs(diff))),
-        "adgia": json.loads(sljson.read_text()),
+        "calidore": json.loads(sljson.read_text()),
     }
     if args.earth:
         report["earth"] = {"melt_region": args.melt_region,
@@ -617,14 +617,14 @@ def main() -> None:
         # discretisation difference (C - A is small for the Earth
         # data), so they are reported, not gated.
         m_ps = (np.asarray(omega_ps) / ps.rotation_frequency).tolist()
-        om_case = report["adgia"].get("omega", [])
+        om_case = report["calidore"].get("omega", [])
         m_ad = [o / Omega_case for o in om_case]
-        report["omega_over_Omega"] = {"adgia": m_ad, "pyslfp": m_ps}
+        report["omega_over_Omega"] = {"calidore": m_ad, "pyslfp": m_ps}
     # Per-degree amplitudes of both fields and the difference.
-    report["degrees"] = degree_rows(adgia, ref, em, args.lmax)
+    report["degrees"] = degree_rows(calidore, ref, em, args.lmax)
     (case / f"report_{tag}.json").write_text(
         json.dumps(report, indent=2) + "\n")
-    figure(case / f"fingerprint_{tag}.png", em, adgia, ref, frac,
+    figure(case / f"fingerprint_{tag}.png", em, calidore, ref, frac,
            report)
 
     print(f"\n{args.model}, h = {args.h:g}, order {args.order}, "
@@ -633,15 +633,15 @@ def main() -> None:
     print(f"  ocean RMS   pyslfp {scale:.4g} m,  "
           f"diff {report['diff_ocean_rms_m']:.4g} m  "
           f"(rel {report['diff_ocean_rel']:.3f})")
-    print("  l    |SL|_adgia    |SL|_pyslfp   |diff|")
+    print("  l    |SL|_calidore    |SL|_pyslfp   |diff|")
     for row in report["degrees"]:
         note = "   (degree-1 frame conventions differ)" if row["l"] == 1 else ""
-        print(f"  {row['l']:<3} {row['adgia']:<13.4g} "
+        print(f"  {row['l']:<3} {row['calidore']:<13.4g} "
               f"{row['pyslfp']:<13.4g} {row['diff']:.4g}{note}")
     if args.rot:
         mm = report["omega_over_Omega"]
-        print("  omega/Omega  adgia  " +
-              " ".join(f"{v: .4g}" for v in mm["adgia"]))
+        print("  omega/Omega  calidore  " +
+              " ".join(f"{v: .4g}" for v in mm["calidore"]))
         print("               pyslfp " +
               " ".join(f"{v: .4g}" for v in mm["pyslfp"]) +
               "   (wander rows amplification-prone, reported not gated)")
@@ -666,11 +666,11 @@ def main() -> None:
 
     rows_nl = np.genfromtxt(slcsv_nl, delimiter=",", names=True)
     xyz_nl = np.column_stack([rows_nl["x"], rows_nl["y"], rows_nl["z"]])
-    adgia_nl = rbf_to_grid(xyz_nl, np.asarray(rows_nl["value"]), em) * L
+    calidore_nl = rbf_to_grid(xyz_nl, np.asarray(rows_nl["value"]), em) * L
 
-    diff_nl = adgia_nl - ref_nl
+    diff_nl = calidore_nl - ref_nl
     scale_nl = wrms(ref_nl, frac)
-    delta_a, delta_p = adgia_nl - adgia, ref_nl - ref
+    delta_a, delta_p = calidore_nl - calidore, ref_nl - ref
     delta_scale = wrms(delta_p, frac)
     report_nl = {
         "model": args.model, "h": args.h, "order": args.order,
@@ -679,21 +679,21 @@ def main() -> None:
         "diff_ocean_rms_m": wrms(diff_nl, frac),
         "diff_ocean_rel": wrms(diff_nl, frac) / scale_nl,
         "diff_max_m": float(np.max(np.abs(diff_nl))),
-        "delta_ocean_rms_m": {"adgia": wrms(delta_a, frac),
+        "delta_ocean_rms_m": {"calidore": wrms(delta_a, frac),
                               "pyslfp": delta_scale},
         "delta_diff_ocean_rel": wrms(delta_a - delta_p, frac) / delta_scale,
-        "adgia": json.loads(sljson_nl.read_text()),
-        "degrees": degree_rows(adgia_nl, ref_nl, em, args.lmax),
+        "calidore": json.loads(sljson_nl.read_text()),
+        "degrees": degree_rows(calidore_nl, ref_nl, em, args.lmax),
     }
     if args.rot:
         report_nl["omega_over_Omega"] = {
-            "adgia": [o / Omega_case
-                      for o in report_nl["adgia"].get("omega", [])],
+            "calidore": [o / Omega_case
+                      for o in report_nl["calidore"].get("omega", [])],
             "pyslfp": (np.asarray(omega_nl) /
                        ps.rotation_frequency).tolist()}
     (case / f"report_{tag}_nl.json").write_text(
         json.dumps(report_nl, indent=2) + "\n")
-    figure(case / f"fingerprint_{tag}_nl.png", em, adgia_nl, ref_nl, frac,
+    figure(case / f"fingerprint_{tag}_nl.png", em, calidore_nl, ref_nl, frac,
            report_nl)
     # The migration effect, drawn with the same four panels (per-degree
     # rows and the headline number are the delta's own).
@@ -706,20 +706,20 @@ def main() -> None:
     figure(case / f"migration_effect_{tag}.png", em, delta_a, delta_p,
            frac, report_delta)
 
-    mg = report_nl["adgia"]
-    print(f"\nnonlinear: AdGIA {mg.get('mig_passes', '?')} extra "
+    mg = report_nl["calidore"]
+    print(f"\nnonlinear: Calidore {mg.get('mig_passes', '?')} extra "
           f"passes (relative SL1 increment {mg.get('mig_last_change', 0):.2e}, "
           f"{mg.get('mig_outer_iterations', '?')} outer iterations)")
     print(f"  migrating fingerprints: ocean-RMS rel diff "
           f"{report_nl['diff_ocean_rel']:.3f}")
-    print(f"  migration effect:  adgia {report_nl['delta_ocean_rms_m']['adgia']:.4g} m, "
+    print(f"  migration effect:  calidore {report_nl['delta_ocean_rms_m']['calidore']:.4g} m, "
           f"pyslfp {delta_scale:.4g} m  "
           f"(rel diff {report_nl['delta_diff_ocean_rel']:.3f}; "
           f"shoreline-convention-dominated at toy resolution)")
     if args.rot:
         mm = report_nl["omega_over_Omega"]
-        print("  omega/Omega  adgia  " +
-              " ".join(f"{v: .4g}" for v in mm["adgia"]))
+        print("  omega/Omega  calidore  " +
+              " ".join(f"{v: .4g}" for v in mm["calidore"]))
         print("               pyslfp " +
               " ".join(f"{v: .4g}" for v in mm["pyslfp"]))
     print(f"  report: {case / f'report_{tag}_nl.json'}")

@@ -74,11 +74,11 @@
 #include <memory>
 
 #include "layered_model.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace layered;
 
 namespace {

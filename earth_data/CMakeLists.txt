@@ -4,13 +4,13 @@
 # the shared Python environment, so outputs land in the build.
 # EARTH_DATA_PYTHON names a Python with numpy, scipy, netCDF4 and
 # pyslfp (plus cartopy and pyshtools, the `maps` extra, for
-# plot_fingerprint_kernel); when empty, the root poetry environment (ADGIA_POETRY_PYTHON,
+# plot_fingerprint_kernel); when empty, the root poetry environment (CALIDORE_POETRY_PYTHON,
 # found by the top-level CMakeLists) is used.
 
 set(EARTH_DATA_PYTHON "" CACHE FILEPATH
     "Python interpreter with numpy, scipy, netCDF4 and pyslfp (and cartopy, pyshtools for plot_fingerprint_kernel); the root poetry environment if empty")
 if(NOT EARTH_DATA_PYTHON)
-    set(EARTH_DATA_PYTHON "${ADGIA_POETRY_PYTHON}")
+    set(EARTH_DATA_PYTHON "${CALIDORE_POETRY_PYTHON}")
 endif()
 set(EARTH_DATA_PYTHON_FALLBACK 0)
 if(EARTH_DATA_PYTHON)

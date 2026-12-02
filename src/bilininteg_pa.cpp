@@ -3,14 +3,14 @@
 // element matrix. Here the data are made, on the host; the kernels that
 // apply them are in src/kernels/, and their libCEED counterparts in
 // src/ceed/.
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/ceed_operators.hpp"
-#include "AdGIA/detail/displacement_block_pa.hpp"
-#include "AdGIA/detail/pa_kernels.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mappings.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/ceed_operators.hpp"
+#include "Calidore/detail/displacement_block_pa.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mappings.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -432,4 +432,4 @@ void DiffusionMassIntegrator::AssembleDiagonalPA(Vector& diag) {
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

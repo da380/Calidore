@@ -3,7 +3,7 @@
 //
 // Self-gravitating elastic deformation of a body under a surface mass load
 // or a tidal potential, as a driver of
-// LinearQuasiStaticMixedSelfGravitatingProblem (AdGIA/mixed_problem.hpp).
+// LinearQuasiStaticMixedSelfGravitatingProblem (Calidore/mixed_problem.hpp).
 // The models and loads are those of layered_model.hpp, chosen by the mesh:
 //
 //   uniform      a solid of constant density and moduli (-rho, -kappa, -mu),
@@ -107,12 +107,12 @@
 #include <numbers>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "layered_model.hpp"
 #include "visualisation.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace layered;
 
 namespace {

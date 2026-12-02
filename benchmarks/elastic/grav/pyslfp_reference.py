@@ -9,7 +9,7 @@ Love-number code.  Runs from the pyslfp checkout, which owns its
 environment:
 
     cd ~/dev/pyslfp && poetry run python \
-        ~/dev/AdGIA/benchmarks/elastic/grav/pyslfp_reference.py \
+        ~/dev/Calidore/benchmarks/elastic/grav/pyslfp_reference.py \
         --out <build>/benchmarks/elastic/grav/runs
 """
 from __future__ import annotations

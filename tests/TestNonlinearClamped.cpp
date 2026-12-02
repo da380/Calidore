@@ -32,8 +32,8 @@ using namespace nonlinear_test;
 using Param = std::tuple<int, int, int>;  // dim, order, element type
 
 // Diagnostic output of the passing tests is printed only when the
-// environment variable ADGIA_TEST_VERBOSE is set.
-bool Verbose() { return std::getenv("ADGIA_TEST_VERBOSE") != nullptr; }
+// environment variable CALIDORE_TEST_VERBOSE is set.
+bool Verbose() { return std::getenv("CALIDORE_TEST_VERBOSE") != nullptr; }
 
 real_t L2Norm(const GridFunction& u) {
   auto zero = Vector(u.FESpace()->GetVDim());

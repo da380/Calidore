@@ -4,17 +4,17 @@
  * solver adaptors.
  */
 
-#include "AdGIA/viscoelastic.hpp"
+#include "Calidore/viscoelastic.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/relaxation_law.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/relaxation_law.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -1585,4 +1585,4 @@ int AdaptiveExponentialTrapezoidSolver::Integrate(Vector& x, real_t& t,
   return steps;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -13,13 +13,13 @@
 #include <cmath>
 #include <random>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 namespace {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 class LocatePointsTest : public testing::TestWithParam<const char*> {};
 

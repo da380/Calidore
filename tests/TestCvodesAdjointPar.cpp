@@ -19,7 +19,7 @@
     norm of the difference over the norm; printed, with the numbers of
     solves, and checked to fall with the step.
 
-  The device is ADGIA_TEST_DEVICE (cpu if unset).
+  The device is CALIDORE_TEST_DEVICE (cpu if unset).
 */
 
 #include <mpi.h>
@@ -33,14 +33,14 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 #ifdef MFEM_USE_SUNDIALS
-#include "AdGIA/cvodes_adjoint.hpp"
+#include "Calidore/cvodes_adjoint.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -149,7 +149,7 @@ void Body() {
   g.Assemble();
   g.HostRead();
 
-  auto make = [&](const AdGIA::Rheology& rheology, bool loaded) {
+  auto make = [&](const Calidore::Rheology& rheology, bool loaded) {
     auto p = std::make_unique<LinearQuasiStaticTractionProblem>(
         &fes, rheology,
         loaded ? static_cast<VectorCoefficient&>(pull)
@@ -396,7 +396,7 @@ void Body() {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   Body();
   if (Mpi::Root()) {

@@ -163,13 +163,13 @@
 #include <utility>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "fault_box.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using planetmodel::Json;
 
 namespace {

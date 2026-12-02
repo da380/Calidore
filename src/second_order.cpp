@@ -1,10 +1,10 @@
-#include "AdGIA/second_order.hpp"
+#include "Calidore/second_order.hpp"
 
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -428,4 +428,4 @@ bool SecondOrderAdjointSolver::RunEvolution() {
   return ok;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

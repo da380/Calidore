@@ -1,9 +1,9 @@
-#include "AdGIA/bilininteg.hpp"
+#include "Calidore/bilininteg.hpp"
 
 #include <cmath>
 #include <numbers>
 
-namespace AdGIA {
+namespace Calidore {
 
 const mfem::IntegrationRule& DomainVectorScalarIntegrator::GetRule(
     const mfem::FiniteElement& trial_fe, const mfem::FiniteElement& test_fe,
@@ -1794,4 +1794,4 @@ void BoundaryVectorScalarIntegrator::AssembleElementMatrix2(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

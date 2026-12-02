@@ -21,12 +21,12 @@
 #include <string>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "planetmodel/error.hpp"
 #include "planetmodel/modelfile.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

@@ -32,13 +32,13 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "relabelling.hpp"
 
 namespace benchmark {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 inline constexpr real_t kPi = std::numbers::pi_v<real_t>;
 

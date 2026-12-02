@@ -3,8 +3,8 @@
  * @brief Implementation of LinearQuasiStaticMixedSelfGravitatingProblem.
  */
 
-#include "AdGIA/gradient_coupling.hpp"
-#include "AdGIA/mixed_problem.hpp"
+#include "Calidore/gradient_coupling.hpp"
+#include "Calidore/mixed_problem.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,12 +13,12 @@
 #include <numbers>
 #include <random>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/centrifugal.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mesh.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/centrifugal.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/mesh.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -93,7 +93,7 @@ class MatrixFreeCoupling : public Operator {
 LinearQuasiStaticMixedSelfGravitatingProblem::
     LinearQuasiStaticMixedSelfGravitatingProblem(
         FiniteElementSpace* fes_u, FiniteElementSpace* fes_phi,
-        const AdGIA::Rheology& rheology, Coefficient& density,
+        const Calidore::Rheology& rheology, Coefficient& density,
         real_t gravitational_constant, int dtn_degree,
         Coefficient* background_potential,
         const std::vector<FluidRegion>& fluids,
@@ -3207,7 +3207,7 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::BuildLevelBorders() {
     ctx.grad_pot0_coef = level_grad_phi0_;
   }
   ctx.n = level_n_;
-  level_ = AdGIA::BuildLevelBorders(ctx, fluids_, fluid_markers_,
+  level_ = Calidore::BuildLevelBorders(ctx, fluids_, fluid_markers_,
                                     fluid_rho_prime_, level_coefs_);
 }
 
@@ -3427,4 +3427,4 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::AddLevelBorderForce(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -32,7 +32,7 @@ TEST_P(LinearFormIntegratorTests, DomainLFDeformationGradientIntegrator) {
 
   auto b = LinearForm(&vector_fes);
   b.AddDomainIntegrator(
-      new AdGIA::DomainLFDeformationGradientIntegrator(m));
+      new Calidore::DomainLFDeformationGradientIntegrator(m));
   b.Assemble();
 
   auto f = VectorFunctionCoefficient(dim, [](const Vector& x, Vector& y) {
@@ -99,14 +99,14 @@ TEST_P(LinearFormIntegratorTests, DeformationGradientPointSource) {
   }
   const real_t scale = 1.7;
   auto M = RandomMatrix(dim);
-  auto md = dim == 2 ? AdGIA::MatrixDeltaCoefficient(M, xc(0), xc(1),
+  auto md = dim == 2 ? Calidore::MatrixDeltaCoefficient(M, xc(0), xc(1),
                                                               scale)
-                     : AdGIA::MatrixDeltaCoefficient(
+                     : Calidore::MatrixDeltaCoefficient(
                            M, xc(0), xc(1), xc(2), scale);
 
   auto b = LinearForm(&vector_fes);
   b.AddDomainIntegrator(
-      new AdGIA::DomainLFDeformationGradientIntegrator(md));
+      new Calidore::DomainLFDeformationGradientIntegrator(md));
   b.Assemble();
 
   auto f = VectorFunctionCoefficient(dim, [](const Vector& x, Vector& y) {

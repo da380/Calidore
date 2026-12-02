@@ -1,12 +1,12 @@
-#include "AdGIA/p_multigrid.hpp"
+#include "Calidore/p_multigrid.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/detail/pa_kernels.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -576,4 +576,4 @@ const Array<int>& MatrixFreePMultigrid::FineEssentialTrueDofs() const {
   return cycle_->EssentialTrueDofs(static_cast<int>(orders_.size()) - 1);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

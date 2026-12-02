@@ -25,12 +25,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace benchmark {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 class RadialReference {
  public:

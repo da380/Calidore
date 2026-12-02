@@ -46,7 +46,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        )
 
 # The sources with device kernels (mfem::forall bodies), in kernels/. They
-# include mfem and AdGIA/detail/pa_kernels.hpp alone, so the CUDA compiler's
+# include mfem and Calidore/detail/pa_kernels.hpp alone, so the CUDA compiler's
 # dialect (CMAKE_CUDA_STANDARD, top level) binds nothing else.
 if(MFEM_USE_CUDA)
     set_source_files_properties(kernels/block_kernels.cpp
@@ -61,10 +61,10 @@ endif()
 # its vector form where that gives AVX2 or AVX-512: two to three times
 # the speed on tetrahedra. The binaries then need the machine they were
 # built on, or one like it.
-option(ADGIA_NATIVE_KERNELS
+option(CALIDORE_NATIVE_KERNELS
        "Compile the kernels in src/kernels/ for this machine (-march=native)"
        OFF)
-if(ADGIA_NATIVE_KERNELS AND NOT MFEM_USE_CUDA)
+if(CALIDORE_NATIVE_KERNELS AND NOT MFEM_USE_CUDA)
     set_source_files_properties(kernels/block_kernels.cpp
         TARGET_DIRECTORY ${PROJECT_NAME} PROPERTIES
         COMPILE_OPTIONS "-march=native")
@@ -73,8 +73,8 @@ endif()
 # With libCEED in mfem (MFEM_USE_CEED) the forms are also libCEED operators
 # (ceed/). Their QFunction sources are read again at run time by libCEED's
 # code-generating backends, from this directory.
-set(ADGIA_CEED_QFUNCTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ceed" CACHE PATH
-    "Where libCEED finds AdGIA's QFunction sources at run time")
+set(CALIDORE_CEED_QFUNCTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ceed" CACHE PATH
+    "Where libCEED finds Calidore's QFunction sources at run time")
 set_source_files_properties(ceed/ceed_operators.cpp
     TARGET_DIRECTORY ${PROJECT_NAME} PROPERTIES
-    COMPILE_DEFINITIONS "ADGIA_CEED_QFUNCTION_DIR=\"${ADGIA_CEED_QFUNCTION_DIR}\"")
+    COMPILE_DEFINITIONS "CALIDORE_CEED_QFUNCTION_DIR=\"${CALIDORE_CEED_QFUNCTION_DIR}\"")

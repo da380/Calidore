@@ -1,13 +1,13 @@
-#include "AdGIA/level_border.hpp"
+#include "Calidore/level_border.hpp"
 
 #include <algorithm>
 #include <functional>
 #include <limits>
 
-#include "AdGIA/coefficient.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/coefficient.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -572,4 +572,4 @@ std::vector<LevelBorder> BuildLevelBorders(
   return level;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

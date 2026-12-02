@@ -1,13 +1,13 @@
-#include "AdGIA/cvodes_adjoint.hpp"
+#include "Calidore/cvodes_adjoint.hpp"
 
 #ifdef MFEM_USE_SUNDIALS
 
 #include <cmath>
 #include <cstring>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -156,9 +156,20 @@ class CvodesAdjoint::System : public TimeDependentAdjointOperator {
   // copy while (time, yB) stay.
   void EnsureLambda(const Vector& yB) const {
     const real_t t = Now();
-    if (lambda_ && lambda_t_ == t && Same(yB, lambda_yB_)) return;
     DiscreteAdjointOperator& twin = kernels_->Operator();
     FiniteElementSpace& ufes = twin.Problem().DisplacementSpace();
+    if (lambda_ && lambda_t_ == t) {
+      // The verdict is taken over all ranks: one rank's part of yB can be
+      // unchanged while another's is not, and the solve is collective.
+      int same = Same(yB, lambda_yB_) ? 1 : 0;
+#ifdef MFEM_USE_MPI
+      if (auto* pf = dynamic_cast<ParFiniteElementSpace*>(&ufes)) {
+        MPI_Allreduce(MPI_IN_PLACE, &same, 1, MPI_INT, MPI_LAND,
+                      pf->GetComm());
+      }
+#endif
+      if (same) return;
+    }
     const Vector* g = nullptr;
     if (force_ && force_->HasContinuous()) {
       gbuf_.SetSize(ufes.GetVSize());
@@ -314,6 +325,6 @@ bool CvodesAdjoint::Run(real_t t_end, const AdjointForce& force) {
   return true;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore
 
 #endif  // MFEM_USE_SUNDIALS

@@ -7,7 +7,7 @@ numbers (`--channel tide` writes the tidal triple instead, named hT<l>
 lT<l> kT<l>).  A time marked invalid is NaN.  The numbers are copied,
 not recomputed.
 
-    ./from_results results.json --out runs/v1_homogeneous_adgia.txt
+    ./from_results results.json --out runs/v1_homogeneous_calidore.txt
 """
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> None:
     columns = ["t"]
     for l in degrees:
         columns += [f"{p}{l}" for p in prefix]
-    code = "adgia"
+    code = "calidore"
     comments = [
         f"V1 Maxwell {args.channel} Love-number histories from {code} "
         f"({args.results.name})",

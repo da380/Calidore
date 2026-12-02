@@ -1,15 +1,15 @@
-#include "AdGIA/measurement.hpp"
+#include "Calidore/measurement.hpp"
 
 #include <cmath>
 
-#include "AdGIA/centrifugal.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/spherical_harmonics.hpp"
+#include "Calidore/centrifugal.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/spherical_harmonics.hpp"
 
 using namespace mfem;
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -475,4 +475,4 @@ AdjointForce MeasurementSet::Force(const Vector* c) const {
   return force;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -27,7 +27,7 @@
   - The self-gravitating mixed problem on the ball of tetrahedra with
     nothing assembled, the two-stage solver.
 
-  The device is ADGIA_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...). An
+  The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...). An
   argument picks one case: "hexahedra" or "ball".
 */
 
@@ -42,12 +42,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace self_grav_test;
 
 namespace {
@@ -68,7 +68,7 @@ void Check(double err, double tol, const std::string& what) {
   }
 }
 
-const bool verbose = std::getenv("ADGIA_TEST_VERBOSE") != nullptr;
+const bool verbose = std::getenv("CALIDORE_TEST_VERBOSE") != nullptr;
 
 // <g, u> over all ranks, g a rank's partial sums.
 double Pair(const Vector& g, const GridFunction& u) {
@@ -120,7 +120,7 @@ struct Case {
   std::string label;
   // (rheology, loaded or a zero-load twin, route) -> a problem.
   std::function<std::unique_ptr<LinearQuasiStaticProblem>(
-      const AdGIA::Rheology&, bool, int)>
+      const Calidore::Rheology&, bool, int)>
       make;
   Coefficient *kappa, *mu, *eta, *chi;
   std::vector<real_t> steps;
@@ -132,7 +132,7 @@ struct Case {
   // duals are checked on the boundary marked in surface; without, the twin
   // has a load of its own.
   std::function<std::unique_ptr<LinearQuasiStaticProblem>(
-      const AdGIA::Rheology&, int, Coefficient*)>
+      const Calidore::Rheology&, int, Coefficient*)>
       make_load;
   Coefficient* load_shape = nullptr;
   const Array<int>* surface = nullptr;
@@ -440,7 +440,7 @@ void CurvedHexahedra() {
   c.label = "curved hexahedra";
   // 0: assembled; 1: no matrix, the integrators' own rules; 2: no matrix,
   // the rules of order 2 p + 1 (collocated, the moduli at the points).
-  c.make = [&](const AdGIA::Rheology& rheology, bool loaded, int route) {
+  c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     auto p = std::make_unique<LinearQuasiStaticTractionProblem>(
         &fes, rheology,
         loaded ? static_cast<VectorCoefficient&>(pull)
@@ -453,7 +453,7 @@ void CurvedHexahedra() {
     return std::unique_ptr<LinearQuasiStaticProblem>(std::move(p));
   };
   VectorFunctionCoefficient push(3, Push);
-  c.make_load = [&](const AdGIA::Rheology& rheology, int route, Coefficient*) {
+  c.make_load = [&](const Calidore::Rheology& rheology, int route, Coefficient*) {
     auto p = std::make_unique<LinearQuasiStaticTractionProblem>(&fes, rheology,
                                                                 push, all);
     MatrixFreePMultigrid::Options options;
@@ -527,7 +527,7 @@ void GravitatingBall() {
   Case c;
   c.label = "gravitating ball";
   // 0: assembled; 2: nothing assembled.
-  c.make = [&](const AdGIA::Rheology& rheology, bool loaded, int route) {
+  c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     MixedProblemConstruction construction;
     construction.matrix_free = (route == 2);
     construction.multigrid.coarse_order = 1;  // the space's order is 2
@@ -553,7 +553,7 @@ void GravitatingBall() {
     d -= n;
     return std::exp(-(d * d) / 0.3);
   });
-  c.make_load = [&](const AdGIA::Rheology& rheology, int route,
+  c.make_load = [&](const Calidore::Rheology& rheology, int route,
                     Coefficient* load) {
     MixedProblemConstruction construction;
     construction.matrix_free = (route == 2);
@@ -586,7 +586,7 @@ void GravitatingBall() {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   const std::string only = argc > 1 ? argv[1] : "";
   if (only.empty() || only == "hexahedra") CurvedHexahedra();

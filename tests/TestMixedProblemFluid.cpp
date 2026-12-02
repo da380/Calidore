@@ -116,8 +116,8 @@ struct Case {
 };
 
 // Diagnostic output of the passing tests is printed only when the
-// environment variable ADGIA_TEST_VERBOSE is set.
-bool Verbose() { return std::getenv("ADGIA_TEST_VERBOSE") != nullptr; }
+// environment variable CALIDORE_TEST_VERBOSE is set.
+bool Verbose() { return std::getenv("CALIDORE_TEST_VERBOSE") != nullptr; }
 
 double RelDiff(const GridFunction& a, const GridFunction& b) {
   GridFunction d(a);

@@ -26,7 +26,7 @@
 //
 // Sample run:
 //    mpiexec -np 8 ./traction_benchmark -c cases/two_solid/case.json \
-//        -lmax 8 -out e1_two_solid_adgia.txt
+//        -lmax 8 -out e1_two_solid_calidore.txt
 // ============================================================================
 
 #include <chrono>
@@ -35,20 +35,20 @@
 #include <fstream>
 #include <limits>
 
-#include "AdGIA/manifest.hpp"
-#include "AdGIA/quasi_static_problem.hpp"
-#include "AdGIA/rheology.hpp"
-#include "AdGIA/spherical_harmonics.hpp"
+#include "Calidore/manifest.hpp"
+#include "Calidore/quasi_static_problem.hpp"
+#include "Calidore/rheology.hpp"
+#include "Calidore/spherical_harmonics.hpp"
 #include "mfem.hpp"
 #include "planetmodel/manifest.hpp"
 #include "planetmodel/units.hpp"
 
-#ifndef ADGIA_GIT_COMMIT
-#define ADGIA_GIT_COMMIT "unknown"
+#ifndef CALIDORE_GIT_COMMIT
+#define CALIDORE_GIT_COMMIT "unknown"
 #endif
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -112,7 +112,7 @@ int main(int argc, char* argv[]) try {
   using Clock = std::chrono::steady_clock;
 
   const char* case_file = "case.json";
-  const char* out_file = "e1_adgia.txt";
+  const char* out_file = "e1_calidore.txt";
   int lmax = 8;
   int order = 2;
   real_t rel_tol = 1e-12;
@@ -251,9 +251,9 @@ int main(int argc, char* argv[]) try {
         std::chrono::system_clock::now());
     std::ofstream os(out_file);
     MFEM_VERIFY(os.good(), "Cannot write " << out_file << ".");
-    os << "# E1 traction numbers from AdGIA (non-gravitating traction "
+    os << "# E1 traction numbers from Calidore (non-gravitating traction "
           "problem)\n";
-    os << std::format("# code adgia commit {} date {:%F}\n", ADGIA_GIT_COMMIT,
+    os << std::format("# code calidore commit {} date {:%F}\n", CALIDORE_GIT_COMMIT,
                       today);
     os << std::format(
         "# case {} order {} lmax {} rtol {}; SI (m per Pa)\n", case_file,

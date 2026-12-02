@@ -9,7 +9,7 @@
 #include <cmath>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace elastic_test {
 

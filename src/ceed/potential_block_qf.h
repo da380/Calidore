@@ -3,18 +3,18 @@
  *
  * This file is C, and libCEED's code-generating backends read it again at
  * run time: it includes <ceed/types.h> alone and is found through the path
- * the library was configured with (ADGIA_CEED_QFUNCTION_DIR).
+ * the library was configured with (CALIDORE_CEED_QFUNCTION_DIR).
  *
- * The data at a point are those of AdGIA/detail/pa_kernels.hpp: the
+ * The data at a point are those of Calidore/detail/pa_kernels.hpp: the
  * symmetric matrix k w J^{-1} J^{-T} in the reference directions (entries
  * 00, 01, 02, 11, 12, 22), then s w. Gradients are [a][point], the
  * derivative along the reference direction a. */
-#ifndef ADGIA_POTENTIAL_BLOCK_QF_H
-#define ADGIA_POTENTIAL_BLOCK_QF_H
+#ifndef CALIDORE_POTENTIAL_BLOCK_QF_H
+#define CALIDORE_POTENTIAL_BLOCK_QF_H
 
 #include <ceed/types.h>
 
-CEED_QFUNCTION(AdGIAPotential)(void *ctx, const CeedInt Q, const CeedScalar *const *in, CeedScalar *const *out) {
+CEED_QFUNCTION(CalidorePotential)(void *ctx, const CeedInt Q, const CeedScalar *const *in, CeedScalar *const *out) {
   const CeedScalar *u                 = in[0];
   const CeedScalar(*ug)[CEED_Q_VLA]   = (const CeedScalar(*)[CEED_Q_VLA])in[1];
   const CeedScalar(*qd)[CEED_Q_VLA]   = (const CeedScalar(*)[CEED_Q_VLA])in[2];

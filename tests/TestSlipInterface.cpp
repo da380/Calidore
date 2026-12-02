@@ -6,7 +6,7 @@
 
 #include "gtest/gtest.h"
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 /*
   Finite-difference verification of the slip-interface second variation:
@@ -508,7 +508,7 @@ TEST(SlipInterface, SecondVariationMapped) {
 // form to round-off. Both the identity and the curved radial mapping.
 TEST(SlipInterface, DiscreteMatrixMatchesQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
 
   const RcGuard rc_guard(3483.0 / 6371.0);  // the two-layer mesh's radius
 
@@ -1246,7 +1246,7 @@ TEST(SlipInterface, BrokenZetaGravityIdentity) {
 //       extension rule t(r) u_s(rc x-hat), t = (r/rc)^2.
 TEST(SlipInterface, DiscreteGravityPiecesMatchQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
   using gravity_fd::Gg;
   using gravity_fd::rho;
 
@@ -1450,7 +1450,7 @@ TEST(SlipInterface, DiscreteGravityPiecesMatchQuadrature) {
 // vector AND the scalar parts of the quadratic form) to round-off.
 TEST(SlipInterface, DiscreteGravityInterfaceMatchesQuadrature) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
   using gravity_fd::Gg;
 
   const RcGuard rc_guard(3483.0 / 6371.0);  // the two-layer mesh's radius
@@ -1680,7 +1680,7 @@ TEST(SlipInterface, DiscreteGravityInterfaceMatchesQuadrature) {
 // so any residual is the kernels' own.
 TEST(SlipInterface, InterfaceKernelsFaceShearCovariance) {
   using namespace mfem;
-  using namespace AdGIA;
+  using namespace Calidore;
 
   const double r_c = 3483.0 / 6371.0;  // the two-layer mesh's interface
   const double cshear = 0.2;

@@ -17,12 +17,12 @@
 #include <string>
 
 #include "mfem.hpp"
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace self_grav_test {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 inline std::string MeshFile(int dim) {
   return dim == 2 ? "../data/disc_buffer_2d.msh"

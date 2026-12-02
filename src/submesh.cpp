@@ -4,13 +4,13 @@
  * bilinear forms.
  */
 
-#include "AdGIA/submesh.hpp"
+#include "Calidore/submesh.hpp"
 
-#include "AdGIA/detail/pa_kernels.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 
 #include <algorithm>
 
-namespace AdGIA {
+namespace Calidore {
 
 namespace {
 
@@ -425,4 +425,4 @@ void ParSubMeshMixedBilinearForm::Assemble(int skip_zeros) {
 }
 #endif
 
-}  // namespace AdGIA
+}  // namespace Calidore

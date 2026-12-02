@@ -3,9 +3,9 @@
  * @brief Implementation of the coefficients in coefficient.hpp.
  */
 
-#include "AdGIA/coefficient.hpp"
+#include "Calidore/coefficient.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -112,4 +112,4 @@ void MatrixDeltaCoefficient::Eval(DenseMatrix& /*M*/,
   mfem_error("MatrixDeltaCoefficient::Eval");
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

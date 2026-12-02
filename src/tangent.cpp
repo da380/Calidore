@@ -1,16 +1,16 @@
-#include "AdGIA/tangent.hpp"
+#include "Calidore/tangent.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/displacement_block_pa.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/stage_trajectory.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/displacement_block_pa.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/stage_trajectory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -844,4 +844,4 @@ real_t TangentLinearSolver::Pair(const AdjointForce& force) const {
   return dJ;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

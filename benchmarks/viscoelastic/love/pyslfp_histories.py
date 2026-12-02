@@ -13,7 +13,7 @@ dimensionless load numbers.
 Runs from the pyslfp checkout, which owns its environment:
 
     cd ~/dev/pyslfp && poetry run python \
-        ~/dev/AdGIA/benchmarks/viscoelastic/love/pyslfp_histories.py \
+        ~/dev/Calidore/benchmarks/viscoelastic/love/pyslfp_histories.py \
         homogeneous --tau 1e11 --out <runs dir>
 """
 from __future__ import annotations

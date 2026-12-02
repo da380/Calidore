@@ -6,17 +6,17 @@
  * LinearQuasiStaticReferentialSelfGravitatingSlipProblem.
  */
 
-#include "AdGIA/referential_problem.hpp"
+#include "Calidore/referential_problem.hpp"
 
 #include <cmath>
 #include <functional>
 #include <numbers>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mesh.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mesh.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -2797,7 +2797,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetLevelBorder(
   ctx.grad_pot0 = grad_zeta0_.get();
   ctx.grad_pot0_shadow = grad_zeta0_shadow_.get();
   ctx.n = level_n_;
-  level_ = AdGIA::BuildLevelBorders(ctx, fluids_, fluid_markers_,
+  level_ = Calidore::BuildLevelBorders(ctx, fluids_, fluid_markers_,
                                     glue_rho_prime_, level_coefs_);
   // The glue conjugation: in (u, zeta) a mixed column (b_u, b_phi)
   // becomes (b_u - S^T b_phi, b_phi); only the nu columns carry a
@@ -5956,4 +5956,4 @@ void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::RegisterFields(
   }
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

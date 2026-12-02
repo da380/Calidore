@@ -4,7 +4,7 @@
  * IceHistory.
  */
 
-#include "AdGIA/sea_level.hpp"
+#include "Calidore/sea_level.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,10 +17,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/referential_problem.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/referential_problem.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -1242,4 +1242,4 @@ Coefficient& IceHistory::FieldCoefficient(int k) {
   return *fixed_[k];
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -1,7 +1,7 @@
-#include "AdGIA/bordered.hpp"
+#include "Calidore/bordered.hpp"
 
 
-namespace AdGIA {
+namespace Calidore {
 
 using mfem::DenseMatrix;
 using mfem::DenseMatrixInverse;
@@ -105,4 +105,4 @@ bool BorderedElimination::Eliminate(const std::vector<State>& columns,
   return cache_[0].ok;
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

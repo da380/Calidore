@@ -9,7 +9,7 @@
   solution CG reaches with BoomerAMG on the assembled matrix, in a
   bounded number of iterations.
 
-  Set ADGIA_TEST_DEVICE (e.g. to cuda) to run on a device.
+  Set CALIDORE_TEST_DEVICE (e.g. to cuda) to run on a device.
 */
 
 #include <mpi.h>
@@ -20,11 +20,11 @@
 #include <numbers>
 #include <string>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "mfem.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 
@@ -197,7 +197,7 @@ void Transfer(int lo_order, int hi_order) {
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
-  const char* name = std::getenv("ADGIA_TEST_DEVICE");
+  const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   for (const int order : {3, 4}) {
     for (const bool clamped : {true, false}) {

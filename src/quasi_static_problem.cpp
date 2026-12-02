@@ -4,7 +4,7 @@
  * LinearQuasiStaticTractionProblem and LinearQuasiStaticClampedProblem.
  */
 
-#include "AdGIA/quasi_static_problem.hpp"
+#include "Calidore/quasi_static_problem.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,12 +12,12 @@
 #include <string_view>
 #include <vector>
 
-#include "AdGIA/bilininteg.hpp"
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/elastic_tensor.hpp"
-#include "AdGIA/mappings.hpp"
+#include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
+#include "Calidore/mappings.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -146,7 +146,7 @@ void FluidRegionOperator::ApplyQ(const Vector& x, Vector& r) const {
 // ---------------------------------------------------------------------------
 
 LinearQuasiStaticProblemBase::LinearQuasiStaticProblemBase(
-    FiniteElementSpace* fes, const AdGIA::Rheology& rheology)
+    FiniteElementSpace* fes, const Calidore::Rheology& rheology)
     : fes_(fes),
       rheology_(&rheology),
       stiffness_(rheology.MakeStiffness()),
@@ -2346,7 +2346,7 @@ void LinearQuasiStaticProblemBase::RegisterFields(DataCollection& dc) {
 // ---------------------------------------------------------------------------
 
 LinearQuasiStaticTractionProblem::LinearQuasiStaticTractionProblem(
-    FiniteElementSpace* fes, const AdGIA::Rheology& rheology,
+    FiniteElementSpace* fes, const Calidore::Rheology& rheology,
     VectorCoefficient& traction, const Array<int>& bdr_marker)
     : LinearQuasiStaticProblemBase(fes, rheology), marker_(bdr_marker) {
   RegisterTimeDependent(traction);
@@ -2442,7 +2442,7 @@ bool LinearQuasiStaticTractionProblem::SolveLinearSystem(const Vector& B,
 // ---------------------------------------------------------------------------
 
 LinearQuasiStaticClampedProblem::LinearQuasiStaticClampedProblem(
-    FiniteElementSpace* fes, const AdGIA::Rheology& rheology,
+    FiniteElementSpace* fes, const Calidore::Rheology& rheology,
     const Array<int>& ess_bdr, VectorCoefficient& traction,
     const Array<int>& traction_marker, VectorCoefficient* dirichlet)
     : LinearQuasiStaticProblemBase(fes, rheology),
@@ -2466,4 +2466,4 @@ void LinearQuasiStaticClampedProblem::UpdateBoundaryValues(real_t /*t*/) {
   u_->ProjectBdrCoefficient(*dirichlet_, ess_bdr_);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -1,8 +1,8 @@
-#include "AdGIA/gradient_coupling.hpp"
+#include "Calidore/gradient_coupling.hpp"
 
-#include "AdGIA/detail/pa_kernels.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -97,4 +97,4 @@ void GradientCouplingOperator::MultTranspose(const Vector& u,
   scalar_restriction_->MultTranspose(scalar_e_, phi);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

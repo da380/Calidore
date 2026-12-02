@@ -1,14 +1,14 @@
-#include "AdGIA/equilibrium_figures.hpp"
+#include "Calidore/equilibrium_figures.hpp"
 
 #include <cstddef>
 #include <memory>
 #include <numbers>
 #include <vector>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/poisson.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/poisson.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -613,4 +613,4 @@ void DensityFeasibility::DerivativeOnParent(FiniteElementSpace& fes,
   AssembleTrueRHS(fes, *lf, dual);
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

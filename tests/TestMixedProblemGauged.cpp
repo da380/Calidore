@@ -226,7 +226,7 @@ void ExpectDegree0Agreement(int dim, int order, int levels, double tol) {
   g.problem->AssembleForce(0.0);
   EXPECT_TRUE(g.problem->Solve());
   const auto [dphi, du] = Degree0Differences(g, d);
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     Vector c, U, s, nu, lambda;
     d.problem->LevelBorderSolution(0, c, U, s, nu, lambda);
     std::cout << "degree-0 border vs gauged, dim " << dim << ": potential "
@@ -325,7 +325,7 @@ void ExpectDegree0AgreementExactLevels(int dim, int order, int levels,
   const auto [phi_s, u_s] = Degree0Differences(g, solved);
   const auto [phi_p, u_p] = Degree0Differences(g, projected);
   const auto [phi_e, u_e] = Degree0Differences(g, exact);
-  if (std::getenv("ADGIA_TEST_VERBOSE")) {
+  if (std::getenv("CALIDORE_TEST_VERBOSE")) {
     std::cout << "degree-0 border vs gauged, dim " << dim << " order "
               << order << " (potential, displacement): solved Phi0 " << phi_s
               << ", " << u_s << "; analytic Phi0, projected levels " << phi_p

@@ -57,9 +57,9 @@
 #include <memory>
 #include <vector>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/rheology.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/rheology.hpp"
 #include "fields_fluid.hpp"
 #include "mfem.hpp"
 
@@ -493,8 +493,8 @@ inline double VolumeWeightedError(const Vector& c, const Vector& vh,
 inline Results Solve(FiniteElementSpace& fes_u, FiniteElementSpace& fes_phi,
                      const Options& opt) {
   using Clock = std::chrono::steady_clock;
-  using AdGIA::detail::MakeGridFunction;
-  using AdGIA::detail::MakeLinearForm;
+  using Calidore::detail::MakeGridFunction;
+  using Calidore::detail::MakeLinearForm;
   Mesh& solid = *fes_u.GetMesh();
   Mesh& parent = *fes_phi.GetMesh();
   MFEM_VERIFY(solid.Dimension() == 3, "three dimensions");
@@ -531,8 +531,8 @@ inline Results Solve(FiniteElementSpace& fes_u, FiniteElementSpace& fes_phi,
       }
     }
   });
-  AdGIA::IsotropicElasticRheology rheology(3, kappa, mu);
-  AdGIA::FluidRegion core;
+  Calidore::IsotropicElasticRheology rheology(3, kappa, mu);
+  Calidore::FluidRegion core;
   core.attributes = Array<int>({kCoreAttr});
   core.density = &rho_f;
   core.density_gradient = &rho_fp;
@@ -540,7 +540,7 @@ inline Results Solve(FiniteElementSpace& fes_u, FiniteElementSpace& fes_phi,
   core.interface_marker = 0;
   core.interface_marker[kCmbBdr - 1] = 1;
   core.bulk_modulus = &kappa_f;
-  AdGIA::LinearQuasiStaticMixedSelfGravitatingProblem problem(
+  Calidore::LinearQuasiStaticMixedSelfGravitatingProblem problem(
       &fes_u, &fes_phi, rheology, rho_s, kG, opt.dtn_degree, &phi0,
       {core});
   problem.SetRelTol(opt.rel_tol);
@@ -637,7 +637,7 @@ inline Results Solve(FiniteElementSpace& fes_u, FiniteElementSpace& fes_phi,
   {
     // The border rows at the exact solution: y* the nodal U*, s*, nu*
     // and lambda*, x* the interpolants of u* and phi*.
-    const AdGIA::LevelBorder& L = problem.LevelBorderData(0);
+    const Calidore::LevelBorder& L = problem.LevelBorderData(0);
     Vector y(L.size);
     for (int k = 0; k <= L.n; k++) {
       if (!(L.centre && k == 0)) {

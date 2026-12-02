@@ -26,7 +26,7 @@ unit tangential traction (T_U(a) = 0, T_V(a) = -1) for (h_v, l_v), each
 per unit coefficient of the fully normalised Y_lm, so the numbers are
 metres per pascal and compare directly with pyslfp's `traction_numbers`
 and sl3dpp's `ComputeTractionNumbers` at `gravitating=False`, and with
-AdGIA's traction problem.  Self-adjointness gives h_v = l(l+1) l_u
+Calidore's traction problem.  Self-adjointness gives h_v = l(l+1) l_u
 exactly.
 
 `traction_numbers(model, lmax)` takes a ladder model (`models.py`) whose

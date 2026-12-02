@@ -4,8 +4,8 @@ pyslfp owns its own environment, so this script runs from the pyslfp
 checkout rather than through this repository's launchers:
 
     cd ~/dev/pyslfp && poetry run python \
-        ~/dev/AdGIA/benchmarks/elastic/nongrav/pyslfp_reference.py \
-        --out ~/dev/AdGIA/<build>/benchmarks/elastic/nongrav/runs
+        ~/dev/Calidore/benchmarks/elastic/nongrav/pyslfp_reference.py \
+        --out ~/dev/Calidore/<build>/benchmarks/elastic/nongrav/runs
 
 It writes `<out>/e1_<model>_pyslfp.txt` (or `..._pyslfp_grav.txt` with
 --gravitating) for each named ladder model: l, h_u, l_u, h_v, l_v in SI

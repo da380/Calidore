@@ -1,5 +1,5 @@
 /**
- * @mainpage AdGIA
+ * @mainpage Calidore
  *
  * @section intro Introduction
  * An open-source finite-element library, built on
@@ -207,7 +207,7 @@
  * `BUILD_BENCHMARKS`, `BUILD_DOCS`, mesh generation) with its default.
  *
  * @section proj_structure Project structure
- * - `include/`, `src/`: the library (`include/AdGIA.hpp` includes
+ * - `include/`, `src/`: the library (`include/Calidore.hpp` includes
  *   every public header).
  * - `examples/`: example programs (`BUILD_EXAMPLES`).
  * - `tests/`: googletest suite and MPI test programs (`BUILD_TESTS`).

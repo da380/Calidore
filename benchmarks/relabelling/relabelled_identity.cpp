@@ -74,7 +74,7 @@
 #include "relabelling.hpp"
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 using namespace benchmark;
 
 namespace {

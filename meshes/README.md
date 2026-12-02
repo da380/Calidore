@@ -208,7 +208,7 @@ starts, is declared a knot of the displacement. These meshes are
 - **The C++ side** reads the mesh files. `planetmodel::MeshManifest`
   (planetmodel's C++ library, fetched by the build) reads the manifest and
   answers questions such as "which attributes are solid" or "which
-  boundary is the surface"; the glue in `include/AdGIA/manifest.hpp` opens
+  boundary is the surface"; the glue in `include/Calidore/manifest.hpp` opens
   the mesh and the fields and turns the attribute lists into the markers
   the problem classes take. The benchmarks and `tests/TestManifest.cpp`
   use them. The examples identify layers by position instead (for

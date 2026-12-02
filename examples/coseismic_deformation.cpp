@@ -5,7 +5,7 @@
 // elasticity on a Cartesian box with a free top surface, no gravity, and
 // the earthquake entered as a stress glut — the linear form
 //   b(v) = sum_p  m0_p  (u n^T + n u^T) : grad v (x_p)
-// assembled by AdGIA::DomainLFDeformationGradientIntegrator from one
+// assembled by Calidore::DomainLFDeformationGradientIntegrator from one
 // MatrixDeltaCoefficient per fault patch (MFEM's delta machinery locates
 // each centre; on a ParMesh exactly one rank assembles each point). The
 // planar fault is split into patches, each a point source at its centre
@@ -125,13 +125,13 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 #include "fault_box.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 namespace {
 

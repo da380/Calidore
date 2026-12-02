@@ -36,7 +36,7 @@
 // The exactness mode is the mapping object's: the analytic
 // CallableDiffeomorphism here gives convergence-to-reference runs (the
 // exact-F mapped benchmark, love_benchmark -map); its nodal interpolant
-// (AdGIA::Interpolate) gives the discrete change-of-variables
+// (Calidore::Interpolate) gives the discrete change-of-variables
 // identity against the mapped mesh (the
 // relabelled-identity benchmark, relabelled_identity).
 // ============================================================================
@@ -53,12 +53,12 @@
 #include <string>
 #include <vector>
 
-#include "AdGIA.hpp"
+#include "Calidore.hpp"
 
 namespace benchmark {
 
 using namespace mfem;
-using namespace AdGIA;
+using namespace Calidore;
 
 // The exact radial profiles of the model's fields, by layer.
 class RadialProfiles {

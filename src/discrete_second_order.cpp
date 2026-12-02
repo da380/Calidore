@@ -1,10 +1,10 @@
-#include "AdGIA/discrete_second_order.hpp"
+#include "Calidore/discrete_second_order.hpp"
 
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -637,4 +637,4 @@ real_t DiscreteSecondOrderSolver::Pair(int i, const GridFunction& delta) const {
                       *const_cast<FiniteElementSpace*>(delta.FESpace()));
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

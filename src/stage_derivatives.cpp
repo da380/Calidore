@@ -1,12 +1,12 @@
 #include <algorithm>
 #include <cmath>
 
-#include "AdGIA/detail/fem_factory.hpp"
-#include "AdGIA/discrete_adjoint.hpp"
-#include "AdGIA/mixed_problem.hpp"
-#include "AdGIA/stage_trajectory.hpp"
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/discrete_adjoint.hpp"
+#include "Calidore/mixed_problem.hpp"
+#include "Calidore/stage_trajectory.hpp"
 
-namespace AdGIA {
+namespace Calidore {
 
 using namespace mfem;
 
@@ -411,4 +411,4 @@ real_t DiscreteAdjointSolver::DirectionalStages(const TangentDirection& dir) {
   return dJ + SumOverRanks(internal, op_->InternalScalarSpace());
 }
 
-}  // namespace AdGIA
+}  // namespace Calidore

@@ -8,13 +8,13 @@
 //
 // This file is compiled by the device's compiler in a device build of mfem
 // (src/CMakeLists.txt), whose dialect may be older than the library's: it
-// includes mfem and AdGIA/detail/pa_kernels.hpp alone, which says what the
+// includes mfem and Calidore/detail/pa_kernels.hpp alone, which says what the
 // data at a point are. Strains and stresses at the point are in Voigt
 // order (11, 22, 33, 23, 13, 12) with engineering shear strains.
-#include "AdGIA/detail/pa_kernels.hpp"
+#include "Calidore/detail/pa_kernels.hpp"
 #include "mfem.hpp"
 
-namespace AdGIA::detail::pa {
+namespace Calidore::detail::pa {
 
 using mfem::real_t;
 
@@ -226,7 +226,7 @@ constexpr int kMaxDensePoints = 400;
 // vector of the widest register, with the compilers' vector types; it is
 // the faster by a factor of two and more where there are instructions for
 // it (AVX2, AVX-512), which the library is compiled with only when asked
-// (ADGIA_NATIVE_KERNELS), and slower where there are not.
+// (CALIDORE_NATIVE_KERNELS), and slower where there are not.
 
 /// The elements the plain form takes at a time.
 constexpr int kDenseRowsBlock = 4;
@@ -355,7 +355,7 @@ void ApplyDenseRows(const int NE, const int ND, const int NQ,
 
 #if (defined(__AVX2__) || defined(__AVX512F__)) && !defined(__CUDACC__) && \
     (defined(__GNUC__) || defined(__clang__))
-#define ADGIA_DENSE_VECTOR_KERNEL 1
+#define CALIDORE_DENSE_VECTOR_KERNEL 1
 
 /// The elements the vector form takes at a time: a register's worth.
 #if defined(__AVX512F__)
@@ -739,7 +739,7 @@ void Apply(int ne, const mfem::DofToQuad& maps, const mfem::Vector& data,
            const mfem::Vector& x, mfem::Vector& y) {
   const int D = maps.ndof, Q = maps.nqpt;
   if (maps.mode != mfem::DofToQuad::TENSOR) {
-#ifdef ADGIA_DENSE_VECTOR_KERNEL
+#ifdef CALIDORE_DENSE_VECTOR_KERNEL
     return ApplyDenseVector<Form>(ne, D, Q, maps, data, x, y);
 #else
     return ApplyDenseRows<Form>(ne, D, Q, maps, data, x, y);
@@ -1534,7 +1534,7 @@ void ApplyDisplacementBlock(bool isotropic, int extras, int ne,
   MFEM_VERIFY(extras == kNoExtras || extras == kMassExtras ||
                   extras == kGravityExtras,
               "displacement block kernel: extras.");
-#define ADGIA_LAUNCH(NX)                                   \
+#define CALIDORE_LAUNCH(NX)                                   \
   if (extras == NX) {                                      \
     if (isotropic) {                                       \
       Apply<DisplacementForm<IsotropicTensor, NX>>(ne, maps, data, x, y);    \
@@ -1542,10 +1542,10 @@ void ApplyDisplacementBlock(bool isotropic, int extras, int ne,
       Apply<DisplacementForm<GeneralTensor, NX>>(ne, maps, data, x, y);      \
     }                                                      \
   }
-  ADGIA_LAUNCH(kNoExtras)
-  ADGIA_LAUNCH(kMassExtras)
-  ADGIA_LAUNCH(kGravityExtras)
-#undef ADGIA_LAUNCH
+  CALIDORE_LAUNCH(kNoExtras)
+  CALIDORE_LAUNCH(kMassExtras)
+  CALIDORE_LAUNCH(kGravityExtras)
+#undef CALIDORE_LAUNCH
 }
 
 void DiagonalDisplacementBlock(bool isotropic, int extras, int ne,
@@ -1554,7 +1554,7 @@ void DiagonalDisplacementBlock(bool isotropic, int extras, int ne,
   MFEM_VERIFY(extras == kNoExtras || extras == kMassExtras ||
                   extras == kGravityExtras,
               "displacement block kernel: extras.");
-#define ADGIA_LAUNCH(NX)                                   \
+#define CALIDORE_LAUNCH(NX)                                   \
   if (extras == NX) {                                      \
     if (isotropic) {                                       \
       Diagonal<DisplacementForm<IsotropicTensor, NX>>(ne, maps, data, diag); \
@@ -1562,10 +1562,10 @@ void DiagonalDisplacementBlock(bool isotropic, int extras, int ne,
       Diagonal<DisplacementForm<GeneralTensor, NX>>(ne, maps, data, diag);   \
     }                                                      \
   }
-  ADGIA_LAUNCH(kNoExtras)
-  ADGIA_LAUNCH(kMassExtras)
-  ADGIA_LAUNCH(kGravityExtras)
-#undef ADGIA_LAUNCH
+  CALIDORE_LAUNCH(kNoExtras)
+  CALIDORE_LAUNCH(kMassExtras)
+  CALIDORE_LAUNCH(kGravityExtras)
+#undef CALIDORE_LAUNCH
 }
 
 void ApplyPotentialBlock(int ne, const mfem::DofToQuad& maps,
@@ -1579,4 +1579,4 @@ void DiagonalPotentialBlock(int ne, const mfem::DofToQuad& maps,
   Diagonal<PotentialForm>(ne, maps, data, diag);
 }
 
-}  // namespace AdGIA::detail::pa
+}  // namespace Calidore::detail::pa
