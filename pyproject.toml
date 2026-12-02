@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "The Python tooling of Calidore, one environment for all of it: mesh generation (meshes/), the benchmark scripts (benchmarks/) and the earth-data tools (earth_data/)"
 requires-python = ">=3.12"
 dependencies = [
-    "planetmodel[meshing,mfem,netcdf]>=2.2.0,<3.0.0",
-    "pyslfp (>=4.3.0,<5.0.0)",
+    "planetmodel[meshing,mfem,netcdf]>=3.0.0,<4.0.0",
+    "pyslfp (>=4.3.1,<5.0.0)",
     "numpy (>=1.26)",
     "scipy (>=1.13)",
     "matplotlib (>=3.9.0)",
