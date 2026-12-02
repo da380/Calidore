@@ -5,6 +5,8 @@ FetchContent_Declare(
   GIT_TAG v1.15.2
 )
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+# GoogleTest is for the tests alone: keep it out of the install prefix.
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 
