@@ -863,21 +863,36 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
     return matrix_free_options_;
   }
 
+  /** @brief The excess of the stiffness's default rule (see
+   * SetStiffnessQuadrature()). */
+  static constexpr int kDefaultStiffnessExcess = 0;
+
   /**
-   * @brief Put the assembled stiffness on a named quadrature rule: for
-   * @p excess not negative, the rule of order 2 p + @p excess of the
-   * mesh's element geometry (p the displacement order; the rules of
+   * @brief The quadrature rule of the assembled stiffness: for @p excess
+   * not negative, the rule of order 2 p + @p excess of the mesh's element
+   * geometry (p the displacement order; the rules of
    * MatrixFreePMultigrid::Options::quadrature_excess), on every element;
-   * negative (the default), the integrators' own rules, which follow
-   * each element's geometry. The rheology's stiffness alone: the forms a
-   * derived class adds keep their rules.
+   * negative, the integrators' own rules, which follow each element's
+   * transformation. The rheology's stiffness alone: the forms a derived
+   * class adds keep their rules.
    *
-   * With a rule so named a ViscoelasticOperator left to choose its
-   * internal order holds the internal variables at the rule's points, on
+   * The default, on a mesh of one element geometry, is the named rule of
+   * excess kDefaultStiffnessExcess: order 2 p, exact for the stiffness
+   * of a straight-sided element with moduli that vary linearly over it.
+   * The integrators' own rule is of twice the order of the gradient
+   * under the element's transformation, which on such an element is
+   * 2 (p - 1) for a simplex, and on a curved one much more (order 10
+   * for a hexahedron of order 2, 216 points to the named rule's 27). On
+   * a mesh of several element geometries the default is the integrators'
+   * own, and a named rule is refused.
+   *
+   * With a named rule a ViscoelasticOperator left to choose its internal
+   * order holds the internal variables at the rule's points, on
    * simplices as on quadrilaterals and hexahedra, and its elimination of
-   * them in a step is then exact (see its Collocation). A stiffness held
-   * with no matrix takes its rule from SetMatrixFree()'s options and
-   * ignores this.
+   * them in a step is then exact (see its Collocation); an elastic
+   * problem and a viscoelastic one made alike then have the same
+   * stiffness. A stiffness held with no matrix takes its rule from
+   * SetMatrixFree()'s options and ignores this.
    */
   void SetStiffnessQuadrature(int excess);
   int StiffnessQuadrature() const { return stiffness_excess_; }
@@ -1217,6 +1232,9 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   bool matrix_free_ = false;         // SetMatrixFree
   MatrixFreePMultigrid::Options matrix_free_options_;
   int stiffness_excess_ = -1;  // SetStiffnessQuadrature
+  /** Whether the mesh has one element geometry, on all ranks together,
+   * and which. */
+  bool OneElementGeometry(mfem::Geometry::Type* geometry) const;
   const mfem::IntegrationRule* stiffness_rule_ = nullptr;
   std::unique_ptr<mfem::ConstantCoefficient> matrix_free_shift_;
   std::unique_ptr<mfem::MatrixCoefficient> matrix_free_tensor_;

@@ -255,12 +255,10 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   const bool tensor_only = has_tensor && !has_simplex && !has_other;
   const bool simplex_only = has_simplex && !has_tensor && !has_other;
   // The rule of the forms. Named here, that one. Else the problem's: of
-  // its stiffness with no matrix, or of its assembled stiffness when
-  // that has been put on a named rule. Else, on a mesh of one element
-  // geometry with the internal order left to the operator, an assembled
-  // stiffness is put on the rule of excess kDefaultExcess here, so that
-  // the internal variables can be held at its points; otherwise the
-  // integrators' own.
+  // its stiffness with no matrix, or of its assembled stiffness, which
+  // is on a named rule by default where the mesh has one element
+  // geometry (LinearQuasiStaticProblemBase::SetStiffnessQuadrature());
+  // otherwise the integrators' own.
   auto* base = dynamic_cast<LinearQuasiStaticProblemBase*>(&problem_);
   MFEM_VERIFY(quadrature_excess >= kProblemRule,
               "ViscoelasticOperator: quadrature_excess is kProblemRule, "
@@ -273,9 +271,6 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     excess = base->MatrixFreeOptions().quadrature_excess;
   } else if (base && base->StiffnessQuadrature() >= 0) {
     excess = base->StiffnessQuadrature();
-  } else if (base && internal_order < 0 && one_geometry) {
-    excess = kDefaultExcess;
-    base->SetStiffnessQuadrature(excess);
   }
   // Collocation: on a mesh of one element geometry, with a named rule
   // and the order left to the operator, the internal nodes are the

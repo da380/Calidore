@@ -147,8 +147,8 @@ void Run(const Case& c) {
         IsotropicMaxwellRheology::Maxwell(dim, *kp.value, *mp.value, tau);
     auto prob = c.make(rheology, true, route);
     // The assembled route as the reference of the routes with no matrix:
-    // on the integrators' own rules (left to itself the operator would
-    // put its stiffness on a named rule).
+    // on the integrators' own rules, its stiffness (the case's make)
+    // and the operator's forms.
     VO op(*prob, -1, VO::StrainMap::Galerkin, VO::Coupling::Auto,
           route == 0 ? VO::kOwnRules : VO::kProblemRule);
     Forward(op, c.steps, nullptr);
@@ -166,8 +166,8 @@ void Run(const Case& c) {
     const std::string label = c.label + ", route " + std::to_string(route);
     auto prob = c.make(rheology0, true, route);
     // The assembled route as the reference of the routes with no matrix:
-    // on the integrators' own rules (left to itself the operator would
-    // put its stiffness on a named rule).
+    // on the integrators' own rules, its stiffness (the case's make)
+    // and the operator's forms.
     VO op(*prob, -1, VO::StrainMap::Galerkin, VO::Coupling::Auto,
           route == 0 ? VO::kOwnRules : VO::kProblemRule);
     const bool collocated = route == c.collocated_route;
@@ -365,6 +365,9 @@ void CurvedHexahedra() {
     MatrixFreePMultigrid::Options options;
     options.quadrature_excess = route == 2 ? 1 : -1;
     if (route != 0) p->SetMatrixFree(true, options);
+    // The assembled reference on the integrators' own rules, as the
+    // routes with no matrix it is compared with.
+    if (route == 0) p->SetStiffnessQuadrature(-1);
     p->SetRelTol(1e-12);
     return std::unique_ptr<LinearQuasiStaticProblem>(std::move(p));
   };
@@ -441,6 +444,7 @@ void GravitatingBall() {
                       surface);
     p->SetRelTol(1e-11);
     if (route == 1) p->SetMatrixFree(true, construction.multigrid);
+    if (route == 0) p->SetStiffnessQuadrature(-1);  // as above
     return std::unique_ptr<LinearQuasiStaticProblem>(std::move(p));
   };
   c.kappa = &kappa;

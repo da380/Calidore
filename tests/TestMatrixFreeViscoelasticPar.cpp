@@ -111,10 +111,13 @@ void GravitatingBall() {
     if (route == 2) {
       p.SetMatrixFree(true);
     }
-    // The integrators' own rules on every route (left to itself the
-    // operator puts an assembled stiffness on a named rule and holds the
-    // internal variables at its points, which is another discretisation
-    // from that of the routes with no matrix on their own rules).
+    // The integrators' own rules on every route (by default an assembled
+    // stiffness is on a named rule and the operator holds the internal
+    // variables at its points, which is another discretisation from that
+    // of the routes with no matrix on their own rules).
+    if (route < 2) {
+      p.SetStiffnessQuadrature(-1);
+    }
     VO op(p, -1, VO::StrainMap::Galerkin,
           route == 1 ? VO::Coupling::MatrixFree : VO::Coupling::Auto,
           VO::kOwnRules);
@@ -222,6 +225,9 @@ BodyRun RunBody(ParFiniteElementSpace& fes, const Calidore::Rheology& rheology,
     MatrixFreePMultigrid::Options options;
     options.quadrature_excess = excess;
     p.SetMatrixFree(true, options);
+  }
+  if (!matrix_free && op_rule == VO::kOwnRules) {
+    p.SetStiffnessQuadrature(-1);  // the stiffness as the operator's forms
   }
   p.SetRelTol(1e-12);
   VO op(p, internal_order, VO::StrainMap::Galerkin, coupling, op_rule);

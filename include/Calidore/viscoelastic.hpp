@@ -117,17 +117,17 @@ inline void BackwardEulerWeights(mfem::real_t h, mfem::real_t& e,
  * rule and the SDIRK solvers first order; collocated, each at its own).
  *
  * The rule is named: at the constructor; by a problem that holds its
- * stiffness with no matrix (SetMatrixFree()'s quadrature_excess); by a
- * problem whose assembled stiffness has been put on one
- * (LinearQuasiStaticProblemBase::SetStiffnessQuadrature()); and, by
- * default, by the operator itself, which on a mesh of one element
- * geometry with the internal order left to it puts the problem's
- * assembled stiffness on the rule of excess kDefaultExcess. That is a
- * change to the problem (its elastic solves are on that rule from then
- * on); kOwnRules at the constructor leaves the problem alone and the
- * internal variables in the L2 space of the default order, not
- * collocated. An operator made as a twin's (the second constructor) puts
- * the twin's assembled stiffness on the rule of the first's problem.
+ * stiffness with no matrix (SetMatrixFree()'s quadrature_excess); or by
+ * a problem whose assembled stiffness is on one, as it is by default on
+ * a mesh of one element geometry
+ * (LinearQuasiStaticProblemBase::SetStiffnessQuadrature()). The operator
+ * does not change the problem: an elastic problem and the viscoelastic
+ * one made like it have the same stiffness. kOwnRules at the constructor
+ * leaves the internal variables in the L2 space of the default order,
+ * not collocated, the operator's forms on the integrators' own rules;
+ * so does a problem told to keep its stiffness on those rules. An
+ * operator made as a twin's (the second constructor) puts the twin's
+ * assembled stiffness on the rule of the first's problem.
  *
  * Under a problem that holds its stiffness with no matrix on the rule, a
  * change of the effective modulus (a new step size, a return to the
@@ -199,8 +199,8 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
    * integrators' own rules. */
   static constexpr int kProblemRule = -2;
   static constexpr int kOwnRules = -1;
-  /** @brief The excess of the rule an assembled stiffness is put on by
-   * default (see the constructor). */
+  /** @brief The excess of an assembled stiffness's default rule
+   * (LinearQuasiStaticProblemBase::kDefaultStiffnessExcess). */
   static constexpr int kDefaultExcess = 0;
 
   /**
@@ -213,10 +213,9 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
    * @param map The strain map u -> d at the internal-variable nodes.
    * @param coupling How B is held (see the class description).
    * @param quadrature_excess The rule of the operator's forms:
-   * kProblemRule (default: the problem's, and where an assembled
-   * problem names none and the internal variables can be collocated,
-   * the rule of excess kDefaultExcess, which the problem's stiffness is
-   * then put on), kOwnRules (the integrators' own; never collocated),
+   * kProblemRule (default: the problem's, which is a named rule unless
+   * the problem was told otherwise or its mesh has several element
+   * geometries), kOwnRules (the integrators' own; never collocated),
    * or a number e not negative for the rules of order 2 p + e of
    * MatrixFreePMultigrid::Options::quadrature_excess, whatever the
    * problem does.

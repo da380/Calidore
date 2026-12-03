@@ -175,6 +175,11 @@ LinearQuasiStaticProblemBase::LinearQuasiStaticProblemBase(
   // terms) comes after these; the preconditioner may leave it out.
   n_rheology_domain_ = integrators_->GetDBFI()->Size();
   n_rheology_boundary_ = integrators_->GetBBFI()->Size();
+  // The default rule of the stiffness: named (order 2 p) where the mesh
+  // has one element geometry, the integrators' own where it is mixed.
+  if (OneElementGeometry(nullptr)) {
+    SetStiffnessQuadrature(kDefaultStiffnessExcess);
+  }
 
   b_ = detail::MakeLinearForm(fes_);
   u_ = detail::MakeGridFunction(fes_);
@@ -369,15 +374,48 @@ bool LinearQuasiStaticProblemBase::RestoreRelaxationWeights() {
   return true;
 }
 
+bool LinearQuasiStaticProblemBase::OneElementGeometry(
+    Geometry::Type* geometry) const {
+  // By the elements of every rank: a rank may hold none of the mesh, or
+  // one kind where the mesh has two, and the answer must be the same on
+  // all of them.
+  const Mesh& mesh = *fes_->GetMesh();
+  unsigned long present = 0;
+  for (int e = 0; e < mesh.GetNE(); e++) {
+    present |= 1ul << static_cast<int>(mesh.GetElementBaseGeometry(e));
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    unsigned long all = 0;
+    MPI_Allreduce(&present, &all, 1, MPI_UNSIGNED_LONG, MPI_BOR,
+                  pfes_->GetComm());
+    present = all;
+  }
+#endif
+  int count = 0, which = -1;
+  for (int g = 0; g < Geometry::NumGeom; g++) {
+    if (present & (1ul << g)) {
+      count++;
+      which = g;
+    }
+  }
+  if (count != 1) {
+    return false;
+  }
+  if (geometry) {
+    *geometry = static_cast<Geometry::Type>(which);
+  }
+  return true;
+}
+
 void LinearQuasiStaticProblemBase::SetStiffnessQuadrature(int excess) {
   stiffness_excess_ = excess < 0 ? -1 : excess;
   const IntegrationRule* ir = nullptr;
-  if (excess >= 0 && fes_->GetNE() > 0) {
-    Array<Geometry::Type> geoms;
-    fes_->GetMesh()->GetGeometries(fes_->GetMesh()->Dimension(), geoms);
-    MFEM_VERIFY(geoms.Size() == 1,
+  if (excess >= 0) {
+    Geometry::Type geometry = Geometry::INVALID;
+    MFEM_VERIFY(OneElementGeometry(&geometry),
                 "SetStiffnessQuadrature: a mesh of one element geometry.");
-    ir = &IntRules.Get(geoms[0], 2 * fes_->GetMaxElementOrder() + excess);
+    ir = &IntRules.Get(geometry, 2 * fes_->GetMaxElementOrder() + excess);
   }
   auto& dom = *integrators_->GetDBFI();
   for (int i = 0; i < n_rheology_domain_; i++) {

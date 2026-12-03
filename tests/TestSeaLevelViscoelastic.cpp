@@ -162,8 +162,6 @@ TEST_P(SeaLevelViscoTest, InstantaneousMatchesElastic) {
 
   auto pe = c.Problem(false);
   pe->SetWaterLoad(load.w, load.sigma_d, c.surface);
-  // The rule the viscoelastic operator puts its problem's stiffness on.
-  pe->SetStiffnessQuadrature(ViscoelasticOperator::kDefaultExcess);
   pe->AssembleForce(0.0);
   ASSERT_TRUE(pe->Solve());
 

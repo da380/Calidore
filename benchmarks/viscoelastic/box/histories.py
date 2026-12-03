@@ -109,7 +109,12 @@ class History:
         parameter, so two differently parameterised histories can never
         share a case name (and so a cached result can never be reused
         across them)."""
-        return "_".join([self.name] + [f"{k}{v:g}"
+        def token(v):
+            # a parameter may be a list (the times of a staircase)
+            if isinstance(v, (list, tuple)):
+                return "x".join(f"{x:g}" for x in v)
+            return f"{v:g}"
+        return "_".join([self.name] + [f"{k}{token(v)}"
                                        for k, v in sorted(self.params.items())])
 
     @staticmethod
