@@ -44,6 +44,9 @@ One source serves the serial and the parallel build.
       normal stress in the mantle) and the size of the stress's deviator.
   fluid_reference_state_datum.csv  the stress norm and the flux through
       the wall against the pressure datum.
+  fluid_reference_state_map.csv    (two dimensions) the fields over the
+      ball, with the pressure and the deviator of the mantle's stress,
+      for plot_field_map.py.
 
 ---
 ### Command-Line Options
@@ -75,6 +78,7 @@ Options (defaults in brackets):
 
 #include "mfem.hpp"
 #include "Calidore.hpp"
+#include "field_map.hpp"
 #include "radial_means.hpp"
 #include "visualisation.hpp"
 
@@ -350,6 +354,60 @@ int main(int argc, char* argv[]) {
                  means.weight[b * 6 + 4] > 0.0 ? means.Mean(b, 4) : nan,
                  means.weight[b * 6 + 5] > 0.0 ? means.Mean(b, 5) : nan});
     }
+  }
+
+  // A picture of the state (two dimensions): the fields over the ball,
+  // the pressure and the deviator from the fluid in the core and from
+  // the stress in the mantle.
+  if (dim == 2) {
+    Vector x_map(dim);
+    examples::FieldMap map("fluid_reference_state_map.csv",
+                           {"density", "potential", "pressure",
+                            "deviatoric_stress", "density_empty",
+                            "potential_empty"});
+    map.Add(mesh, ball,
+            [&](ElementTransformation& T, const IntegrationPoint& ip,
+                Vector& v) {
+              // (The mantle's density by its formula: the coefficient
+              // tests the radius, which on the surface's own points is
+              // either side of one.)
+              if (T.Attribute == 2) {
+                T.Transform(ip, x_map);
+                v(0) = rho_mantle * (1.0 + lateral * x_map(0) * x_map(1) /
+                                               (x_map * x_map));
+              } else {
+                v(0) = T.Attribute == 1 ? density_c->Eval(T, ip) : 0.0;
+              }
+              v(1) = zeta_c.Eval(T, ip);
+              v(5) = zeta_empty_c.Eval(T, ip);
+              // The empty solution's density: the mantle's alone.
+              v(4) = T.Attribute == 1 ? 0.0 : v(0);
+              if (T.Attribute == 1) {
+                v(2) = profile.Pressure0(v(1)) + datum;
+                v(3) = 0.0;
+              } else if (T.Attribute == 3) {
+                v(2) = 0.0;
+                v(3) = 0.0;
+              }
+            });
+    // Over the mantle the pressure and the deviator are the stress's,
+    // which lives on the body's mesh: its triangles carry those two
+    // fields alone.
+    map.Add(body, body_all,
+            [&](ElementTransformation& T, const IntegrationPoint& ip,
+                Vector& v) {
+                     stress.Eval(T0, T, ip);
+                     const real_t mean = T0.Trace() / dim;
+                     real_t dev2 = 0.0;
+                     for (int i = 0; i < dim; i++) {
+                       for (int k = 0; k < dim; k++) {
+                         const real_t d = T0(i, k) - (i == k ? mean : 0.0);
+                         dev2 += d * d;
+                       }
+                     }
+                     v(2) = -mean;
+                     v(3) = sqrt(dev2);
+            });
   }
 
   // The norm and the flux against the datum: a parabola with its minimum

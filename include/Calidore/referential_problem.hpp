@@ -17,11 +17,13 @@
 #include "Calidore/bordered.hpp"
 #include "Calidore/centrifugal.hpp"
 #include "Calidore/coefficient.hpp"
+#include "Calidore/fluid_forms.hpp"
 #include "Calidore/level_border.hpp"
 #include "Calidore/mappings.hpp"
 #include "Calidore/null_space.hpp"
 #include "Calidore/poisson.hpp"
 #include "Calidore/quasi_static_problem.hpp"
+#include "Calidore/reference_potential.hpp"
 #include "Calidore/rheology.hpp"
 #include "Calidore/submesh.hpp"
 
@@ -737,6 +739,78 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   mfem::real_t LevelBorderFluidBlockMinEigenvalue(
       int region, mfem::Vector* eigenvalues = nullptr) const;
 
+  /**
+   * @brief Fluid regions given by their pressure profiles (PressureProfile),
+   * in the dual form of the closure: each region enters the problem's
+   * functional as @f$-\int_\Omega\Pi(\zeta - \gamma)\,J\,dX +
+   * \gamma\,m_0@f$, with the solid's displacement continued into it and
+   * one number @f$\gamma@f$ for a neutral region, conjugate to its mass
+   * (fluid_forms.hpp). The follower load on the wall, the wall's
+   * buoyancy, the fluid's source of gravity and the conservation of its
+   * mass are the second derivatives of that term at the reference; none
+   * is coded as such, and the wall is not classified. This is the other
+   * treatment of an eliminated fluid from SetFluidPotentialGlue() with
+   * SetLevelBorder(), with which it must agree on a neutral region with
+   * a level wall, and the one that the problem at finite strain takes.
+   *
+   * The call sets the continuation as SetPrescribedVacuumExtension()
+   * does, over the fluid regions and the buffer together
+   * (NewRadialContinuation()), and adds the fluid's terms: the
+   * pressure's geometric stiffness and the density's coupling over the
+   * fluid's elements of the complement, folded by @f$E@f$; the term
+   * @f$\int\hat\rho'\eta\eta'@f$ of the potential's block; and one
+   * border row and column for each region, eliminated by the shared
+   * engine.
+   *
+   * The background potential of the problem must be the discrete
+   * equilibrium potential of the same fluids (ReferencePotential, given
+   * to the constructor as its background on the same space): the fluid's
+   * density is read from the profile at its level. Each profile's datum
+   * must be the pressure's (ReferenceEquilibriumStress): the geometric
+   * stiffness is weighted by the pressure itself.
+   *
+   * Requirements: the SubMesh mode; the equilibrium mapping the
+   * identity; no FluidRegion, water or rotation. Once, before the first
+   * Solve().
+   *
+   * @param fes_complement A displacement space on the (Par)SubMesh of
+   * everything that is not the body. Kept; must outlive the problem.
+   * @param E The continuation, body to complement: vdofs in serial.
+   * @param fluids The regions, by the ball's attributes; the profiles
+   * are not owned.
+   */
+  void SetProfileFluid(mfem::FiniteElementSpace& fes_complement,
+                       const mfem::SparseMatrix& E,
+                       std::vector<ProfileRegion> fluids);
+#ifdef MFEM_USE_MPI
+  /** @brief Parallel overload: @p E on true dofs. */
+  void SetProfileFluid(mfem::ParFiniteElementSpace& fes_complement,
+                       const mfem::HypreParMatrix& E,
+                       std::vector<ProfileRegion> fluids);
+#endif
+
+  bool HasProfileFluid() const { return profile_enabled_; }
+
+  /** @brief @f$\gamma@f$ of each profile fluid from the last solve: the
+   * shift of the region's Bernoulli constant, by which its levels move
+   * so that its mass is kept. */
+  const mfem::Vector& ProfileFluidShifts() const { return profile_gamma_; }
+
+  /** @brief The border of a profile fluid: its column's parts on the
+   * true dofs of the displacement and of the potential, and its diagonal
+   * entry @f$\int\hat\rho'\,dX@f$. The linearised change of the
+   * region's mass under @f$(u, \zeta, \gamma)@f$ is minus the column's
+   * pairing with @f$(u, \zeta)@f$ less the entry times @f$\gamma@f$. */
+  const mfem::Vector& ProfileFluidColumnU(int region) const {
+    return profile_col_u_[region];
+  }
+  const mfem::Vector& ProfileFluidColumnZeta(int region) const {
+    return profile_col_z_[region];
+  }
+  mfem::real_t ProfileFluidDiagonal(int region) const {
+    return profile_D_[region];
+  }
+
   /** @brief True when the displacement lives on the ball itself. */
   bool BallWide() const { return ball_wide_; }
 
@@ -1025,6 +1099,23 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   // G_V, the buffer's gravity-gravity block: assembled once, when the
   // solver is set up or the fold is asked for as a matrix.
   void AssembleExtensionGravity();
+
+  // The profile fluids (SetProfileFluid): the regions, their markers by
+  // attribute, their states on the complement and on the ball, the
+  // potential block's term, and each region's border.
+  void MakeProfileMarkers();
+  void MakeProfileStates();
+  void SetupProfileFluid();
+  bool profile_enabled_ = false;
+  std::vector<ProfileRegion> profile_fluids_;
+  std::vector<mfem::Array<int>> profile_markers_;
+  std::vector<ProfileFluidState> profile_states_c_, profile_states_ball_;
+  std::vector<std::unique_ptr<ProfileFluidCoefficient>> profile_dmass_;
+  std::unique_ptr<mfem::BilinearForm> profile_mass_form_;
+  mfem::OperatorHandle profile_M_;
+  std::unique_ptr<mfem::SumOperator> A_zeta_profile_;
+  std::vector<mfem::Vector> profile_col_u_, profile_col_z_;
+  mfem::Vector profile_D_, profile_gamma_;
   mfem::FiniteElementSpace* ext_buffer_fes_ = nullptr;
   mfem::OperatorHandle A_aug_;
   mfem::OperatorHandle A_aug_clean_;  // clean-A augmentation of the

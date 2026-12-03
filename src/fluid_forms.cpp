@@ -39,6 +39,9 @@ const IntegrationRule& DefaultRule(const FiniteElement& a,
 
 real_t ProfileFluidCoefficient::Eval(ElementTransformation& T,
                                      const IntegrationPoint& ip) {
+  if (!state_.Holds(T)) {
+    return 0.0;
+  }
   const real_t c = state_.Level(T, ip);
   const real_t J = state_.map ? state_.map->Jacobian(T, ip) : 1.0;
   switch (kind_) {
@@ -54,6 +57,11 @@ real_t ProfileFluidCoefficient::Eval(ElementTransformation& T,
 void ProfileFluidStressCoefficient::Eval(DenseMatrix& M,
                                          ElementTransformation& T,
                                          const IntegrationPoint& ip) {
+  if (!state_.Holds(T)) {
+    M.SetSize(height);
+    M = 0.0;
+    return;
+  }
   const real_t c = state_.Level(T, ip);
   const real_t J = InverseGradient(state_.map, T, ip, F_, M);
   M.Transpose();
@@ -68,6 +76,9 @@ void ProfileFluidGeometricIntegrator::AssembleElementMatrix(
   g_.SetSize(dof, dim);
   elmat.SetSize(dof * dim);
   elmat = 0.0;
+  if (!state_.Holds(Trans)) {
+    return;
+  }
   const IntegrationRule& rule =
       IntRule ? *IntRule : DefaultRule(el, el, Trans);
   for (int q = 0; q < rule.GetNPoints(); q++) {
@@ -100,13 +111,24 @@ void ProfileFluidGeometricIntegrator::AssembleElementMatrix(
 void ProfileFluidCouplingIntegrator::AssembleElementMatrix2(
     const FiniteElement& trial_fe, const FiniteElement& test_fe,
     ElementTransformation& Trans, DenseMatrix& elmat) {
-  const int trial_dof = trial_fe.GetDof(), test_dof = test_fe.GetDof();
-  const int dim = trial_fe.GetDim();
-  dshape_.SetSize(trial_dof, dim);
-  g_.SetSize(trial_dof, dim);
-  shape_.SetSize(test_dof);
-  elmat.SetSize(test_dof, trial_dof * dim);
+  // The displacement's element and the potential's, whichever is the
+  // trial space.
+  const FiniteElement& u_fe = potential_is_trial_ ? test_fe : trial_fe;
+  const FiniteElement& z_fe = potential_is_trial_ ? trial_fe : test_fe;
+  const int u_dof = u_fe.GetDof(), z_dof = z_fe.GetDof();
+  const int dim = u_fe.GetDim();
+  dshape_.SetSize(u_dof, dim);
+  g_.SetSize(u_dof, dim);
+  shape_.SetSize(z_dof);
+  if (potential_is_trial_) {
+    elmat.SetSize(u_dof * dim, z_dof);
+  } else {
+    elmat.SetSize(z_dof, u_dof * dim);
+  }
   elmat = 0.0;
+  if (!state_.Holds(Trans)) {
+    return;
+  }
   const IntegrationRule& rule =
       IntRule ? *IntRule : DefaultRule(trial_fe, test_fe, Trans);
   for (int q = 0; q < rule.GetNPoints(); q++) {
@@ -117,14 +139,18 @@ void ProfileFluidCouplingIntegrator::AssembleElementMatrix2(
     Trans.SetIntPoint(&ip);
     const real_t w =
         state_.profile->Density(c) * J * ip.weight * Trans.Weight();
-    trial_fe.CalcPhysDShape(Trans, dshape_);
+    u_fe.CalcPhysDShape(Trans, dshape_);
     mfem::Mult(dshape_, Finv_, g_);
-    test_fe.CalcPhysShape(Trans, shape_);
+    z_fe.CalcPhysShape(Trans, shape_);
     for (int i = 0; i < dim; i++) {
-      for (int a = 0; a < trial_dof; a++) {
+      for (int a = 0; a < u_dof; a++) {
         const real_t wg = w * g_(a, i);
-        for (int b = 0; b < test_dof; b++) {
-          elmat(b, a + i * trial_dof) += wg * shape_(b);
+        for (int b = 0; b < z_dof; b++) {
+          if (potential_is_trial_) {
+            elmat(a + i * u_dof, b) += wg * shape_(b);
+          } else {
+            elmat(b, a + i * u_dof) += wg * shape_(b);
+          }
         }
       }
     }

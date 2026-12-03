@@ -62,6 +62,17 @@ struct ProfileFluidState {
   const mfem::real_t* gamma = nullptr;
   /// The configuration @f$X \mapsto X + U@f$; null is the identity.
   Diffeomorphism* map = nullptr;
+  /// The fluid's elements, as a marker by attribute of the form's mesh;
+  /// null is every element. Elsewhere the coefficients are zero and the
+  /// integrators add nothing, so that a form over a larger mesh needs no
+  /// marker of its own.
+  const mfem::Array<int>* attributes = nullptr;
+
+  /// Whether an element is the fluid's.
+  bool Holds(const mfem::ElementTransformation& T) const {
+    return !attributes || (T.Attribute <= attributes->Size() &&
+                           (*attributes)[T.Attribute - 1]);
+  }
 
   /// The level at a point.
   mfem::real_t Level(mfem::ElementTransformation& T,
@@ -142,13 +153,18 @@ class ProfileFluidGeometricIntegrator : public mfem::BilinearFormIntegrator {
  *   \operatorname{tr}\mathbf H_V\,dX ,
  * @f]
  * with the displacement the trial space and the potential the test
- * space, both on one mesh.
+ * space, or the other way about, both on one mesh.
  */
 class ProfileFluidCouplingIntegrator : public mfem::BilinearFormIntegrator {
  public:
+  /** @param potential_is_trial The transposed form: the potential the
+   * trial space and the displacement the test space. */
   explicit ProfileFluidCouplingIntegrator(
-      const ProfileFluidState& state, const mfem::IntegrationRule* ir = nullptr)
-      : mfem::BilinearFormIntegrator(ir), state_(state) {}
+      const ProfileFluidState& state, const mfem::IntegrationRule* ir = nullptr,
+      bool potential_is_trial = false)
+      : mfem::BilinearFormIntegrator(ir),
+        state_(state),
+        potential_is_trial_(potential_is_trial) {}
 
   void AssembleElementMatrix2(const mfem::FiniteElement& trial_fe,
                               const mfem::FiniteElement& test_fe,
@@ -157,6 +173,7 @@ class ProfileFluidCouplingIntegrator : public mfem::BilinearFormIntegrator {
 
  private:
   ProfileFluidState state_;
+  bool potential_is_trial_;
   mfem::DenseMatrix dshape_, g_, F_, Finv_;
   mfem::Vector shape_;
 };

@@ -15,6 +15,7 @@
 #include "Calidore/detail/fem_factory.hpp"
 #include "Calidore/background.hpp"
 #include "Calidore/elastic_tensor.hpp"
+#include "Calidore/lininteg.hpp"
 #include "Calidore/mesh.hpp"
 
 namespace Calidore {
@@ -2468,6 +2469,13 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetPrescribedVacuumExte
   SubMeshMixedBilinearForm c_form(fes_zeta_, &fes_buffer);
   c_form.AddDomainIntegrator(WithGravityRule(new ReferentialGravityCouplingIntegrator(
       map, *grad_zeta0_buffer_, 1.0 / four_pi_G_)));
+  // The profile fluids' coupling, int rho^ eta tr H_V, over their
+  // elements.
+  MakeProfileStates();
+  for (const auto& state : profile_states_c_) {
+    c_form.AddDomainIntegrator(WithGravityRule(
+        new ProfileFluidCouplingIntegrator(state, nullptr, true)));
+  }
   c_form.Assemble();
   ext_Cv_ = std::make_unique<SparseMatrix>(c_form.SpMat());
   ext_C_ops_.clear();
@@ -2526,6 +2534,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetPrescribedVacuumExte
   ParSubMeshMixedBilinearForm c_form(pfes_zeta_, &fes_buffer);
   c_form.AddDomainIntegrator(WithGravityRule(new ReferentialGravityCouplingIntegrator(
       map, *grad_zeta0_buffer_, 1.0 / four_pi_G_)));
+  MakeProfileStates();
+  for (const auto& state : profile_states_c_) {
+    c_form.AddDomainIntegrator(WithGravityRule(
+        new ProfileFluidCouplingIntegrator(state, nullptr, true)));
+  }
   c_form.Assemble();
   c_form.Finalize();
   // The coupling with the buffer's folded onto the body's rows,
@@ -3268,6 +3281,148 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::OnFlavorRelease(
   }
 }
 
+void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileMarkers() {
+  const int attributes = fes_zeta_->GetMesh()->attributes.Max();
+  profile_markers_.assign(profile_fluids_.size(), Array<int>());
+  for (size_t k = 0; k < profile_fluids_.size(); k++) {
+    MFEM_VERIFY(profile_fluids_[k].profile,
+                "SetProfileFluid: a region with no profile.");
+    profile_markers_[k].SetSize(attributes);
+    profile_markers_[k] = 0;
+    for (const int a : profile_fluids_[k].attributes) {
+      MFEM_VERIFY(a >= 1 && a <= attributes,
+                  "SetProfileFluid: no attribute " << a << ".");
+      profile_markers_[k][a - 1] = 1;
+    }
+  }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileStates() {
+  profile_states_c_.clear();
+  for (size_t k = 0; k < profile_fluids_.size(); k++) {
+    ProfileFluidState state;
+    state.profile = profile_fluids_[k].profile;
+    state.potential = zeta0_buffer_.get();
+    state.attributes = &profile_markers_[k];
+    profile_states_c_.push_back(state);
+  }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetProfileFluid(
+    FiniteElementSpace& fes_complement, const SparseMatrix& E,
+    std::vector<ProfileRegion> fluids) {
+  MFEM_VERIFY(!profile_enabled_ && !ext_set_,
+              "SetProfileFluid: once, and in place of "
+              "SetPrescribedVacuumExtension().");
+  profile_fluids_ = std::move(fluids);
+  MakeProfileMarkers();
+  SetPrescribedVacuumExtension(fes_complement, E);
+  SetupProfileFluid();
+}
+
+#ifdef MFEM_USE_MPI
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetProfileFluid(
+    ParFiniteElementSpace& fes_complement, const HypreParMatrix& E,
+    std::vector<ProfileRegion> fluids) {
+  MFEM_VERIFY(!profile_enabled_ && !ext_set_,
+              "SetProfileFluid: once, and in place of "
+              "SetPrescribedVacuumExtension().");
+  profile_fluids_ = std::move(fluids);
+  MakeProfileMarkers();
+  SetPrescribedVacuumExtension(fes_complement, E);
+  SetupProfileFluid();
+}
+#endif
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
+  MFEM_VERIFY(fluids_.empty() && !glue_set_ && !sea_enabled_ && !rot_enabled_,
+              "SetProfileFluid: not with a FluidRegion, the water load or "
+              "rotation.");
+  MFEM_VERIFY(ref_rheology_->EquilibriumMapping()->IsIdentity(),
+              "SetProfileFluid: the equilibrium mapping must be the "
+              "identity.");
+  const int regions = static_cast<int>(profile_fluids_.size());
+  MFEM_VERIFY(regions > 0, "SetProfileFluid: no regions.");
+
+  // The potential block's term, int rho^' eta eta' over the fluids'
+  // elements of the ball.
+  profile_states_ball_.clear();
+  profile_dmass_.clear();
+  profile_mass_form_ = detail::MakeBilinearForm(fes_zeta_);
+  for (int k = 0; k < regions; k++) {
+    ProfileFluidState state;
+    state.profile = profile_fluids_[k].profile;
+    state.potential = zeta0_.get();
+    state.attributes = &profile_markers_[k];
+    profile_states_ball_.push_back(state);
+    profile_dmass_.push_back(std::make_unique<ProfileFluidCoefficient>(
+        state, ProfileFluidCoefficient::Kind::MassDerivative));
+    profile_mass_form_->AddDomainIntegrator(
+        WithGravityRule(new MassIntegrator(*profile_dmass_.back())),
+        profile_markers_[k]);
+  }
+  profile_mass_form_->Assemble();
+  Array<int> empty;
+  profile_mass_form_->FormSystemMatrix(empty, profile_M_);
+  A_zeta_profile_ = std::make_unique<SumOperator>(
+      A_zeta_, 1.0, profile_M_.Ptr(), 1.0, false, false);
+
+  // Each region's border: K_u gamma = -int rho^ tr H_V folded by E^T,
+  // K_zeta gamma = -int rho^' eta, K_gamma gamma = int rho^'.
+  FiniteElementSpace* complement = ext_buffer_fes_;
+#ifdef MFEM_USE_MPI
+  if (pext_buffer_fes_) {
+    complement = pext_buffer_fes_;
+  }
+#endif
+  profile_col_u_.assign(regions, Vector());
+  profile_col_z_.assign(regions, Vector());
+  profile_D_.SetSize(regions);
+  for (int k = 0; k < regions; k++) {
+    ProfileFluidStressCoefficient density(
+        dim_, profile_states_c_[k],
+        ProfileFluidStressCoefficient::Kind::Density);
+    auto on_complement = detail::MakeLinearForm(complement);
+    on_complement->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(density, gravity_rule_));
+    on_complement->Assemble();
+    Vector on_true;
+    ToTrueDofs(*complement, *on_complement, on_true);
+    profile_col_u_[k].SetSize(fes_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+    if (pext_E_) {
+      pext_E_->MultTranspose(on_true, profile_col_u_[k]);
+    } else
+#endif
+    {
+      ext_E_->MultTranspose(on_true, profile_col_u_[k]);
+    }
+    profile_col_u_[k].Neg();
+
+    auto on_ball = detail::MakeLinearForm(fes_zeta_);
+    auto* integrator = new DomainLFIntegrator(*profile_dmass_[k]);
+    if (gravity_rule_) {
+      integrator->SetIntRule(gravity_rule_);
+    }
+    on_ball->AddDomainIntegrator(integrator);
+    on_ball->Assemble();
+    real_t integral = on_ball->Sum();
+#ifdef MFEM_USE_MPI
+    if (pfes_zeta_) {
+      MPI_Allreduce(MPI_IN_PLACE, &integral, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_SUM, pfes_zeta_->GetComm());
+    }
+#endif
+    profile_D_[k] = integral;
+    ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[k]);
+    profile_col_z_[k].Neg();
+  }
+  profile_gamma_.SetSize(regions);
+  profile_gamma_ = 0.0;
+  profile_enabled_ = true;
+  MarkOperatorDirty();
+}
+
 void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleExtensionGravity() {
   if (!ext_set_) {
     return;
@@ -3284,6 +3439,10 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleExtensionGravit
     g_form.AddDomainIntegrator(
         WithGravityRule(new ReferentialGravityIntegrator(
             map, *grad_zeta0_buffer_, 1.0 / (2.0 * four_pi_G_))));
+    for (const auto& state : profile_states_c_) {
+      g_form.AddDomainIntegrator(
+          WithGravityRule(new ProfileFluidGeometricIntegrator(state)));
+    }
     g_form.Assemble();
     g_form.Finalize();
     pext_Gv_local_.reset(g_form.LoseMat());
@@ -3299,6 +3458,12 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleExtensionGravit
   BilinearForm g_form(ext_buffer_fes_);
   g_form.AddDomainIntegrator(WithGravityRule(new ReferentialGravityIntegrator(
       map, *grad_zeta0_buffer_, 1.0 / (2.0 * four_pi_G_))));
+  // The profile fluids' geometric stiffness, the pressure's second
+  // variation of the volume, over their elements.
+  for (const auto& state : profile_states_c_) {
+    g_form.AddDomainIntegrator(
+        WithGravityRule(new ProfileFluidGeometricIntegrator(state)));
+  }
   g_form.Assemble();
   g_form.Finalize();
   ext_Gv_ = std::make_unique<SparseMatrix>(g_form.SpMat());
@@ -3544,7 +3709,9 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
   block_op_->SetBlock(1, 1,
                       sea_enabled_ ? static_cast<Operator*>(A_zeta_sea_.get())
                       : glue_set_  ? static_cast<Operator*>(A_zeta_glue_.get())
-                                   : const_cast<Operator*>(A_zeta_));
+                      : profile_enabled_
+                          ? static_cast<Operator*>(A_zeta_profile_.get())
+                          : const_cast<Operator*>(A_zeta_));
 
   block_prec_ = std::make_unique<BlockDiagonalPreconditioner>(offsets_);
   block_prec_->SetDiagonalBlock(0, prec_.get());
@@ -3618,7 +3785,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
 
 bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const Vector& B,
                                                             Vector& X) {
-  if (!sea_enabled_ && !rot_enabled_ && !level_enabled_) {
+  if (!sea_enabled_ && !rot_enabled_ && !level_enabled_ && !profile_enabled_) {
     return SolveUnbordered(B, X);
   }
   // The bordered solve, referential form (quasi_static_models.tex, the
@@ -3634,7 +3801,8 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   for (const auto& L : level_) {
     nl += L.size;
   }
-  const int nb = nb0 + nl;
+  const int np = profile_enabled_ ? static_cast<int>(profile_fluids_.size()) : 0;
+  const int nb = nb0 + nl + np;
   bool ok = SolveUnbordered(B, X);
   if (!border_elim_) {
     border_elim_ = std::make_unique<BorderedElimination>(
@@ -3721,11 +3889,22 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     }
   }
 
+  // The profile fluids: for each region the column (K_u gamma,
+  // K_zeta gamma) and the entry K_gamma gamma; the row carries no data.
+  for (int k = 0; k < np; k++) {
+    columns[nb0 + nl + k] = {profile_col_u_[k], profile_col_z_[k]};
+    Db(nb0 + nl + k, nb0 + nl + k) = profile_D_[k];
+  }
+
   BorderedElimination::State xs = {X, Zeta_true_};
   Vector y;
   ok = border_elim_->Eliminate(columns, Db, r, OperatorVersion(), RelTol(),
                                xs, y) &&
        ok;
+  profile_gamma_.SetSize(np);
+  for (int k = 0; k < np; k++) {
+    profile_gamma_[k] = y[nb0 + nl + k];
+  }
   phi_g_ = sea_enabled_ ? y[0] : 0.0;
   for (int k = 0; k < nw; k++) {
     omega_[k] = y[ns + k];
@@ -3839,9 +4018,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::ApplyBlockOperator(
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::ApplyPotentialColumn(
     const Vector& z_true, Vector& r_u, Vector& r_z) const {
-  MFEM_VERIFY(!sea_enabled_ && !rot_enabled_ && !level_enabled_ && !glue_set_,
+  MFEM_VERIFY(!sea_enabled_ && !rot_enabled_ && !level_enabled_ &&
+                  !glue_set_ && !profile_enabled_,
               "ApplyPotentialColumn: not built with the water load, "
-              "rotation, a level border or an eliminated fluid's glue.");
+              "rotation, a level border, an eliminated fluid's glue or a "
+              "profile fluid.");
   r_u.SetSize(C_op_->Height());
   r_z.SetSize(A_zeta_->Height());
   C_op_->Mult(z_true, r_u);

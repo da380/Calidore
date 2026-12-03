@@ -42,6 +42,8 @@ One source serves the serial and the parallel build.
   prestress_family_stress.csv  the self-equilibrated stress against the
       radius: its radial and lateral parts, and those of the field it was
       made from.
+  prestress_family_map.csv     (two dimensions) the self-equilibrated
+      stress over the body, for plot_field_map.py.
 
 ---
 ### Command-Line Options
@@ -67,6 +69,7 @@ Options (defaults in brackets):
 
 #include "mfem.hpp"
 #include "Calidore.hpp"
+#include "field_map.hpp"
 #include "radial_means.hpp"
 #include "visualisation.hpp"
 
@@ -272,6 +275,34 @@ int main(int argc, char* argv[]) {
                    means.Mean(b, 3) / largest});
       }
     }
+  }
+
+  // A picture of it (two dimensions).
+  if (dim == 2) {
+    examples::FieldMap map("prestress_family_map.csv",
+                           {"lateral_stress", "radial_stress",
+                            "deviatoric_stress"});
+    DenseMatrix T;
+    Vector x(dim);
+    map.Add(body, body_attr,
+            [&](ElementTransformation& Tr, const IntegrationPoint& ip,
+                Vector& v) {
+              T0_raw.Eval(T, Tr, ip);
+              Tr.SetIntPoint(&ip);
+              Tr.Transform(ip, x);
+              RadialAndLateral(T, x, v(1), v(0));
+              const real_t mean = T.Trace() / dim;
+              real_t dev2 = 0.0;
+              for (int i = 0; i < dim; i++) {
+                for (int k = 0; k < dim; k++) {
+                  const real_t d = T(i, k) - (i == k ? mean : 0.0);
+                  dev2 += d * d;
+                }
+              }
+              v(0) /= largest;
+              v(1) /= largest;
+              v(2) = sqrt(dev2) / largest;
+            });
   }
 
   // ---- 3. The response against the amplitude.

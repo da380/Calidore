@@ -172,6 +172,8 @@ if(USE_MPI)
     target_link_libraries(TestReferencePotentialPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestRadialContinuationPar TestRadialContinuationPar.cpp)
     target_link_libraries(TestRadialContinuationPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestReferentialProfileFluidPar TestReferentialProfileFluidPar.cpp)
+    target_link_libraries(TestReferentialProfileFluidPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferenceEquilibriumStressPar TestReferenceEquilibriumStressPar.cpp)
     target_link_libraries(TestReferenceEquilibriumStressPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestSphericalHarmonicsPar TestSphericalHarmonicsPar.cpp)
@@ -333,6 +335,9 @@ if(USE_MPI)
         add_test(NAME TestRadialContinuationPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestRadialContinuationPar>)
+        add_test(NAME TestReferentialProfileFluidPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestReferentialProfileFluidPar>)
         add_test(NAME TestReferenceEquilibriumStressPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestReferenceEquilibriumStressPar>)
@@ -579,6 +584,10 @@ gtest_discover_tests(TestRadialContinuation)
 add_executable(TestFluidForms TestFluidForms.cpp)
 target_link_libraries(TestFluidForms PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestFluidForms)
+
+add_executable(TestReferentialProfileFluid TestReferentialProfileFluid.cpp)
+target_link_libraries(TestReferentialProfileFluid PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestReferentialProfileFluid)
 
 add_executable(TestReferenceEquilibriumStress TestReferenceEquilibriumStress.cpp)
 target_link_libraries(TestReferenceEquilibriumStress PRIVATE Calidore gtest_main)

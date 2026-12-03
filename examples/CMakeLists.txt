@@ -23,6 +23,7 @@ set(EXAMPLES
     equilibrium_density         # density restoration: the feasibility functional driven to its floor
     fluid_reference_state       # a fluid core by its pressure profile: potential, loads, equilibrium stress, pressure datum
     prestress_family            # the family of equilibrium stresses: a self-equilibrated lid stress and the response to a load
+    fluid_core_response         # a fluid core by its pressure profile: the linear response about its equilibrium, and against the mantle's pre-stress
     prestress_loading           # does the deviatoric pre-stress matter for loading? (ellipse sweep)
     referential_elastogravity   # general referential problem vs the Eulerian one (self-benchmark)
     viscoelasticity             # ViscoelasticOperator driver
@@ -56,3 +57,4 @@ endforeach()
 # the directory they run in; the plotting scripts sit beside them.
 configure_file(plot_csv.py ${CMAKE_CURRENT_BINARY_DIR}/plot_csv.py COPYONLY)
 configure_file(plot_fault_map.py ${CMAKE_CURRENT_BINARY_DIR}/plot_fault_map.py COPYONLY)
+configure_file(plot_field_map.py ${CMAKE_CURRENT_BINARY_DIR}/plot_field_map.py COPYONLY)
