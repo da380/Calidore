@@ -170,6 +170,10 @@ if(USE_MPI)
     target_link_libraries(TestProfileBorderPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferencePotentialPar TestReferencePotentialPar.cpp)
     target_link_libraries(TestReferencePotentialPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestRadialContinuationPar TestRadialContinuationPar.cpp)
+    target_link_libraries(TestRadialContinuationPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestReferenceEquilibriumStressPar TestReferenceEquilibriumStressPar.cpp)
+    target_link_libraries(TestReferenceEquilibriumStressPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestSphericalHarmonicsPar TestSphericalHarmonicsPar.cpp)
     target_link_libraries(TestSphericalHarmonicsPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestEquilibriumFiguresPar TestEquilibriumFiguresPar.cpp)
@@ -326,6 +330,12 @@ if(USE_MPI)
         add_test(NAME TestReferencePotentialPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestReferencePotentialPar>)
+        add_test(NAME TestRadialContinuationPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestRadialContinuationPar>)
+        add_test(NAME TestReferenceEquilibriumStressPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestReferenceEquilibriumStressPar>)
         add_test(NAME TestSphericalHarmonicsPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestSphericalHarmonicsPar>)
@@ -561,6 +571,18 @@ gtest_discover_tests(TestProfileBorder)
 add_executable(TestReferencePotential TestReferencePotential.cpp)
 target_link_libraries(TestReferencePotential PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestReferencePotential)
+
+add_executable(TestRadialContinuation TestRadialContinuation.cpp)
+target_link_libraries(TestRadialContinuation PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestRadialContinuation)
+
+add_executable(TestFluidForms TestFluidForms.cpp)
+target_link_libraries(TestFluidForms PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestFluidForms)
+
+add_executable(TestReferenceEquilibriumStress TestReferenceEquilibriumStress.cpp)
+target_link_libraries(TestReferenceEquilibriumStress PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestReferenceEquilibriumStress)
 
 add_executable(TestSlipInterface TestSlipInterface.cpp)
 target_link_libraries(TestSlipInterface PRIVATE Calidore gtest_main)

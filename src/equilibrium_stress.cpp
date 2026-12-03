@@ -1,0 +1,293 @@
+#include "Calidore/equilibrium_stress.hpp"
+
+#include <cmath>
+
+#include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/fluid_forms.hpp"
+#include "Calidore/lininteg.hpp"
+
+namespace Calidore {
+
+using namespace mfem;
+
+namespace {
+
+// A linear form on true dofs.
+void ToTrue(FiniteElementSpace& fes, const Vector& on_dofs, Vector& on_true) {
+  on_true.SetSize(fes.GetTrueVSize());
+  if (const Operator* P = fes.GetProlongationMatrix()) {
+    P->MultTranspose(on_dofs, on_true);
+  } else {
+    on_true = on_dofs;
+  }
+}
+
+// A field of the ball on a SubMesh of it.
+void ToSubMesh(const GridFunction& on_ball, GridFunction& on_sub) {
+#ifdef MFEM_USE_MPI
+  if (auto* src = dynamic_cast<const ParGridFunction*>(&on_ball)) {
+    ParSubMesh::Transfer(*src, static_cast<ParGridFunction&>(on_sub));
+    return;
+  }
+#endif
+  SubMesh::Transfer(on_ball, on_sub);
+}
+
+// The pressure of a profile as a field, or one.
+class PressureCoefficient : public Coefficient {
+ public:
+  PressureCoefficient(const PressureProfile* profile, const GridFunction& zeta)
+      : profile_(profile), zeta_(&zeta) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    return profile_ ? -profile_->Pressure(zeta_->GetValue(T, ip)) : -1.0;
+  }
+
+ private:
+  const PressureProfile* profile_;
+  const GridFunction* zeta_;
+};
+
+}  // namespace
+
+void MaxwellStressCoefficient::Eval(DenseMatrix& M, ElementTransformation& T,
+                                    const IntegrationPoint& ip) {
+  T.SetIntPoint(&ip);
+  zeta_->GetGradient(T, g_);
+  const int dim = g_.Size();
+  const real_t scale = 1.0 / (8.0 * M_PI * G_), g2 = g_ * g_;
+  M.SetSize(dim);
+  for (int i = 0; i < dim; i++) {
+    for (int k = 0; k < dim; k++) {
+      M(i, k) = scale * ((i == k ? g2 : 0.0) - 2.0 * g_(i) * g_(k));
+    }
+  }
+}
+
+ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
+                                    FiniteElementSpace& fes_complement,
+                                    const Operator& continuation,
+                                    const GridFunction& potential, real_t G,
+                                    const std::vector<ProfileRegion>& fluids,
+                                    const IntegrationRule* rule) {
+  MFEM_VERIFY(continuation.Height() == fes_complement.GetTrueVSize() &&
+                  continuation.Width() == fes_u.GetTrueVSize(),
+              "AssembleReferenceLoad: the continuation must map the "
+              "solid's true dofs to the complement's.");
+  Mesh* body = fes_u.GetMesh();
+  Mesh* complement = fes_complement.GetMesh();
+  auto* zeta_fec =
+      const_cast<FiniteElementCollection*>(potential.FESpace()->FEColl());
+  if (!rule) {
+    MFEM_VERIFY(body->GetNE() == 0 || complement->GetNE() == 0 ||
+                    body->GetElementBaseGeometry(0) ==
+                        complement->GetElementBaseGeometry(0),
+                "AssembleReferenceLoad: one element geometry.");
+    Mesh* any = body->GetNE() > 0 ? body : complement;
+    if (any->GetNE() > 0) {
+      rule = &IntRules.Get(any->GetElementBaseGeometry(0),
+                           2 * fes_u.GetMaxElementOrder() + 2);
+    }
+  }
+
+  // The potential on the two meshes.
+  auto fes_zb = detail::MakeFESpace(fes_u, zeta_fec);
+  auto fes_zc = detail::MakeFESpace(fes_complement, zeta_fec);
+  auto zeta_b = detail::MakeGridFunction(fes_zb.get());
+  auto zeta_c = detail::MakeGridFunction(fes_zc.get());
+  ToSubMesh(potential, *zeta_b);
+  ToSubMesh(potential, *zeta_c);
+
+  ReferenceLoad result;
+  Vector on_true, folded(fes_u.GetTrueVSize());
+
+  // The gravitational stress over the solid and, through the
+  // continuation, over the rest; the fluids' pressure over their
+  // elements.
+  MaxwellStressCoefficient maxwell_b(*zeta_b, G), maxwell_c(*zeta_c, G);
+  auto on_body = detail::MakeLinearForm(&fes_u);
+  on_body->AddDomainIntegrator(
+      new DomainLFDeformationGradientIntegrator(maxwell_b, rule));
+  on_body->Assemble();
+  ToTrue(fes_u, *on_body, result.load);
+
+  const int dim = complement->SpaceDimension();
+  const int num_attributes =
+      complement->attributes.Size() ? complement->attributes.Max() : 0;
+  std::vector<Array<int>> markers(fluids.size());
+  std::vector<std::unique_ptr<PressureCoefficient>> pressures, units;
+  std::vector<std::unique_ptr<ScalarMatrixProductCoefficient>> stresses,
+      unit_stresses;
+  IdentityMatrixCoefficient identity(dim);
+  auto on_complement = detail::MakeLinearForm(&fes_complement);
+  on_complement->AddDomainIntegrator(
+      new DomainLFDeformationGradientIntegrator(maxwell_c, rule));
+  for (size_t k = 0; k < fluids.size(); k++) {
+    MFEM_VERIFY(fluids[k].profile, "AssembleReferenceLoad: a region with "
+                                   "no profile.");
+    markers[k].SetSize(num_attributes);
+    markers[k] = 0;
+    for (const int a : fluids[k].attributes) {
+      if (a <= num_attributes) {
+        markers[k][a - 1] = 1;
+      }
+    }
+    pressures.push_back(
+        std::make_unique<PressureCoefficient>(fluids[k].profile, *zeta_c));
+    stresses.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
+        *pressures.back(), identity));
+    on_complement->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(*stresses.back(), rule),
+        markers[k]);
+  }
+  on_complement->Assemble();
+  ToTrue(fes_complement, *on_complement, on_true);
+  continuation.MultTranspose(on_true, folded);
+  result.load += folded;
+
+  for (size_t k = 0; k < fluids.size(); k++) {
+    units.push_back(std::make_unique<PressureCoefficient>(nullptr, *zeta_c));
+    unit_stresses.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
+        *units.back(), identity));
+    auto unit = detail::MakeLinearForm(&fes_complement);
+    unit->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(*unit_stresses.back(), rule),
+        markers[k]);
+    unit->Assemble();
+    ToTrue(fes_complement, *unit, on_true);
+    result.unit_pressure.emplace_back(fes_u.GetTrueVSize());
+    continuation.MultTranspose(on_true, result.unit_pressure.back());
+  }
+  return result;
+}
+
+ReferenceEquilibriumStress::ReferenceEquilibriumStress(
+    FiniteElementSpace& fes_u, FiniteElementSpace& fes_p,
+    const ReferenceLoad& load, const Vector* data, Coefficient* weight)
+    : MatrixCoefficient(fes_u.GetMesh()->SpaceDimension()),
+      fes_u_(&fes_u),
+      weight_(weight) {
+  const int regions = static_cast<int>(load.unit_pressure.size());
+  MFEM_VERIFY(!data || data->Size() == regions,
+              "ReferenceEquilibriumStress: one datum for each region.");
+  const int dim = fes_u.GetMesh()->SpaceDimension();
+  solver_ = std::make_unique<StokesSaddleSolver>(fes_u, fes_p, weight);
+
+  // The net force and torque of the discrete reference.
+  const int modes = dim == 2 ? 3 : 6;
+  rigid_load_.SetSize(modes);
+  for (int m = 0; m < modes; m++) {
+    VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
+    auto field = detail::MakeGridFunction(&fes_u);
+    field->ProjectCoefficient(mode);
+    Vector on_true;
+    field->GetTrueDofs(on_true);
+    rigid_load_(m) = Dot(load.load, on_true);
+  }
+
+  // The flows of the load and of unit pressure on each wall.
+  auto solve = [&](const Vector& F, std::unique_ptr<GridFunction>& v,
+                   std::unique_ptr<GridFunction>& q, Vector& v_true) {
+    v = detail::MakeGridFunction(&fes_u);
+    q = detail::MakeGridFunction(&fes_p);
+    solver_->Solve(F, *v, *q);
+    v->GetTrueDofs(v_true);
+  };
+  std::unique_ptr<GridFunction> v0, q0;
+  std::vector<std::unique_ptr<GridFunction>> vk(regions), qk(regions);
+  Vector v0_true;
+  std::vector<Vector> vk_true(regions);
+  solve(load.load, v0, q0, v0_true);
+  for (int k = 0; k < regions; k++) {
+    solve(load.unit_pressure[k], vk[k], qk[k], vk_true[k]);
+  }
+
+  // J = J_0 + g . c + c . H c / 2, with the flux out of region k
+  // dJ/dc_k = -L_k[v]: H_kj = -L_k[v_j], g_k = -L_k[v_0].
+  hessian_.SetSize(regions);
+  Vector gradient(regions);
+  for (int k = 0; k < regions; k++) {
+    gradient(k) = -Dot(load.unit_pressure[k], v0_true);
+    for (int j = 0; j < regions; j++) {
+      hessian_(k, j) = -Dot(load.unit_pressure[k], vk_true[j]);
+    }
+  }
+  optimal_.SetSize(regions);
+  if (regions > 0) {
+    DenseMatrix H(hessian_);
+    H.Symmetrize();
+    DenseMatrixInverse inverse(H);
+    Vector minus(gradient);
+    minus.Neg();
+    inverse.Mult(minus, optimal_);
+  }
+  data_ = data ? *data : optimal_;
+
+  v_ = std::move(v0);
+  q_ = std::move(q0);
+  for (int k = 0; k < regions; k++) {
+    v_->Add(data_(k), *vk[k]);
+    q_->Add(data_(k), *qk[k]);
+  }
+  fluxes_.SetSize(regions);
+  hessian_.Mult(data_, fluxes_);
+  fluxes_ += gradient;
+
+  // J = int mu |e(v)|^2 at the data in use, by quadrature of the flow
+  // itself: the quadratic in the data loses it to cancellation near the
+  // minimum, where it is the discretisation's alone. The minimum is then
+  // that less the quadratic of the departure from the optimal data.
+  {
+    ConstantCoefficient no_lambda(0.0), half(0.5);
+    auto form = detail::MakeBilinearForm(&fes_u);
+    form->AddDomainIntegrator(
+        new ElasticityIntegrator(no_lambda, weight ? *weight : half));
+    form->Assemble();
+    Vector Av(v_->Size());
+    form->Mult(*v_, Av);
+    real_t vAv = *v_ * Av;
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(&fes_u)) {
+      MPI_Allreduce(MPI_IN_PLACE, &vAv, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_SUM, pfes->GetComm());
+    }
+#endif
+    norm_ = 0.5 * vAv;
+  }
+  optimal_norm_ = norm_;
+  if (regions > 0) {
+    Vector departure(data_), Hd(regions);
+    departure -= optimal_;
+    hessian_.Mult(departure, Hd);
+    optimal_norm_ -= 0.5 * (departure * Hd);
+  }
+}
+
+ReferenceEquilibriumStress::~ReferenceEquilibriumStress() = default;
+
+real_t ReferenceEquilibriumStress::Dot(const Vector& a, const Vector& b) const {
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    return InnerProduct(pfes->GetComm(), a, b);
+  }
+#endif
+  return a * b;
+}
+
+void ReferenceEquilibriumStress::Eval(DenseMatrix& T0,
+                                      ElementTransformation& T,
+                                      const IntegrationPoint& ip) {
+  T.SetIntPoint(&ip);
+  v_->GetVectorGradient(T, grad_);
+  const real_t two_mu = 2.0 * (weight_ ? weight_->Eval(T, ip) : 0.5);
+  const real_t q = q_->GetValue(T, ip);
+  const int dim = grad_.Height();
+  T0.SetSize(dim);
+  for (int i = 0; i < dim; i++) {
+    for (int k = 0; k < dim; k++) {
+      T0(i, k) = two_mu * 0.5 * (grad_(i, k) + grad_(k, i)) -
+                 (i == k ? q : 0.0);
+    }
+  }
+}
+
+}  // namespace Calidore

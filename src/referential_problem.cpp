@@ -13,6 +13,7 @@
 #include <numbers>
 
 #include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/background.hpp"
 #include "Calidore/elastic_tensor.hpp"
 #include "Calidore/mesh.hpp"
 
@@ -1124,6 +1125,310 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
   return std::unique_ptr<HypreParMatrix>(ParAdd(J.get(), &E_int));
 }
 #endif
+
+namespace {
+
+// The number of rigid motions of a body (RigidMode() of
+// background.hpp gives them as fields).
+int NumRigidModes(int dim) { return dim == 2 ? 3 : 6; }
+
+// The attributes of a mesh that are not among those given.
+Array<int> OtherAttributes(const Mesh& mesh, const Array<int>& given) {
+  Array<int> other;
+  for (const int a : mesh.attributes) {
+    if (given.Find(a) < 0) {
+      other.Append(a);
+    }
+  }
+  return other;
+}
+
+}  // namespace
+
+std::unique_ptr<mfem::SparseMatrix> NewRadialContinuation(
+    FiniteElementSpace& body_fes, FiniteElementSpace& complement_fes,
+    const Array<int>& cavity_attributes, real_t r_wall, real_t r_body,
+    real_t r_outer, const RadialContinuationOptions& options) {
+  MFEM_VERIFY(body_fes.FEColl() == complement_fes.FEColl() &&
+                  body_fes.GetVDim() == complement_fes.GetVDim(),
+              "NewRadialContinuation: the spaces must share a collection "
+              "and vdim.");
+  auto* body_sub = dynamic_cast<SubMesh*>(body_fes.GetMesh());
+  auto* comp_sub = dynamic_cast<SubMesh*>(complement_fes.GetMesh());
+  MFEM_VERIFY(body_sub && comp_sub &&
+                  body_sub->GetParent() == comp_sub->GetParent(),
+              "NewRadialContinuation: both spaces must live on SubMeshes "
+              "of one parent.");
+  const Mesh& parent = *comp_sub->GetParent();
+  const int dim = parent.Dimension(), vdim = body_fes.GetVDim();
+  auto* fec = const_cast<FiniteElementCollection*>(body_fes.FEColl());
+  for (const int a : cavity_attributes) {
+    MFEM_VERIFY(comp_sub->attributes.Find(a) >= 0,
+                "NewRadialContinuation: cavity attribute "
+                    << a << " is not in the complement.");
+  }
+  const Array<int> buffer_attributes =
+      OtherAttributes(*comp_sub, cavity_attributes);
+  MFEM_VERIFY(cavity_attributes.Size() > 0 && buffer_attributes.Size() > 0,
+              "NewRadialContinuation: the complement must hold a cavity "
+              "and a buffer; for one of them alone use "
+              "NewRadialFluidExtension or NewRadialVacuumExtension.");
+
+  SubMesh cavity = SubMesh::CreateFromDomain(parent, cavity_attributes);
+  SubMesh buffer = SubMesh::CreateFromDomain(parent, buffer_attributes);
+  FiniteElementSpace cavity_fes(&cavity, fec, vdim, body_fes.GetOrdering());
+  FiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
+  auto E_cavity =
+      NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
+                              options.taper_power, options.pushout);
+  auto E_buffer =
+      NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
+                               options.taper_power, options.pullback);
+
+  FiniteElementSpace parent_fes(const_cast<Mesh*>(&parent), fec, vdim,
+                                body_fes.GetOrdering());
+  SubMeshDofInjection inj_comp(complement_fes, parent_fes);
+  SubMeshDofInjection inj_cavity(cavity_fes, parent_fes);
+  SubMeshDofInjection inj_buffer(buffer_fes, parent_fes);
+
+  if (options.rigid_cavity) {
+    // E u = R[u] + E_0 (u - R[u]) in the cavity: E_0 + (R_c - E_0 R_b) C,
+    // R_b and R_c the rigid modes on the body and in the cavity, C the
+    // least-squares fit of the modes to the wall's nodal values.
+    SubMeshDofInjection inj_body(body_fes, parent_fes);
+    auto J = NewSubMeshPairingMatrix(inj_cavity, inj_body);
+    Vector ones(cavity_fes.GetVSize()), on_wall(body_fes.GetVSize());
+    ones = 1.0;
+    J->MultTranspose(ones, on_wall);
+    std::vector<int> wall;
+    for (int j = 0; j < on_wall.Size(); j++) {
+      if (on_wall(j) > 0.5) {
+        wall.push_back(j);
+      }
+    }
+    const int m = NumRigidModes(dim), nw = static_cast<int>(wall.size());
+    std::vector<Vector> W(m);
+    DenseMatrix A(nw, m), AtA(m), C(m, nw);
+    for (int a = 0; a < m; a++) {
+      VectorFunctionCoefficient mode(
+          dim, RigidMode(dim, a));
+      GridFunction on_body(&body_fes), in_cavity(&cavity_fes);
+      on_body.ProjectCoefficient(mode);
+      in_cavity.ProjectCoefficient(mode);
+      W[a].SetSize(cavity_fes.GetVSize());
+      E_cavity->Mult(on_body, W[a]);
+      W[a] *= -1.0;
+      W[a] += in_cavity;
+      for (int j = 0; j < nw; j++) {
+        A(j, a) = on_body(wall[j]);
+      }
+    }
+    MultAtB(A, A, AtA);
+    DenseMatrixInverse inverse(AtA);
+    DenseMatrix AtA_inverse, At(A, 't');
+    inverse.GetInverseMatrix(AtA_inverse);
+    mfem::Mult(AtA_inverse, At, C);
+    SparseMatrix D(cavity_fes.GetVSize(), body_fes.GetVSize());
+    for (int i = 0; i < cavity_fes.GetVSize(); i++) {
+      real_t size = 0.0;
+      for (int a = 0; a < m; a++) {
+        size = std::max(size, std::abs(W[a](i)));
+      }
+      if (size < 1e-12) {
+        continue;  // the trace, which E_0 copies
+      }
+      for (int j = 0; j < nw; j++) {
+        real_t v = 0.0;
+        for (int a = 0; a < m; a++) {
+          v += W[a](i) * C(a, j);
+        }
+        D.Set(i, wall[j], v);
+      }
+    }
+    D.Finalize();
+    E_cavity.reset(mfem::Add(*E_cavity, D));
+  }
+
+  auto J_cavity = NewSubMeshPairingMatrix(inj_comp, inj_cavity);
+  auto J_buffer = NewSubMeshPairingMatrix(inj_comp, inj_buffer);
+  std::unique_ptr<SparseMatrix> from_cavity(mfem::Mult(*J_cavity, *E_cavity));
+  std::unique_ptr<SparseMatrix> from_buffer(mfem::Mult(*J_buffer, *E_buffer));
+  return std::unique_ptr<SparseMatrix>(mfem::Add(*from_cavity, *from_buffer));
+}
+
+#ifdef MFEM_USE_MPI
+std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
+    ParFiniteElementSpace& body_fes, ParFiniteElementSpace& complement_fes,
+    const Array<int>& cavity_attributes, real_t r_wall, real_t r_body,
+    real_t r_outer, const RadialContinuationOptions& options) {
+  MFEM_VERIFY(body_fes.FEColl() == complement_fes.FEColl() &&
+                  body_fes.GetVDim() == complement_fes.GetVDim(),
+              "NewRadialContinuation: the spaces must share a collection "
+              "and vdim.");
+  auto* body_sub = dynamic_cast<ParSubMesh*>(body_fes.GetParMesh());
+  auto* comp_sub = dynamic_cast<ParSubMesh*>(complement_fes.GetParMesh());
+  MFEM_VERIFY(body_sub && comp_sub &&
+                  body_sub->GetParent() == comp_sub->GetParent(),
+              "NewRadialContinuation: both spaces must live on "
+              "ParSubMeshes of one parent.");
+  const ParMesh& parent = *comp_sub->GetParent();
+  MPI_Comm comm = body_fes.GetComm();
+  const int dim = parent.Dimension(), vdim = body_fes.GetVDim();
+  auto* fec = const_cast<FiniteElementCollection*>(body_fes.FEColl());
+  // The complement's attributes over all the ranks are the parent's less
+  // the body's; a rank may hold none of some of them.
+  const Array<int> buffer_attributes = [&] {
+    Array<int> other;
+    for (const int a : parent.attributes) {
+      if (cavity_attributes.Find(a) < 0 && body_sub->attributes.Find(a) < 0) {
+        other.Append(a);
+      }
+    }
+    return other;
+  }();
+  MFEM_VERIFY(cavity_attributes.Size() > 0 && buffer_attributes.Size() > 0,
+              "NewRadialContinuation: the complement must hold a cavity "
+              "and a buffer; for one of them alone use "
+              "NewRadialFluidExtension or NewRadialVacuumExtension.");
+
+  ParSubMesh cavity = ParSubMesh::CreateFromDomain(parent, cavity_attributes);
+  ParSubMesh buffer = ParSubMesh::CreateFromDomain(parent, buffer_attributes);
+  ParFiniteElementSpace cavity_fes(&cavity, fec, vdim, body_fes.GetOrdering());
+  ParFiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
+  auto E_cavity =
+      NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
+                              options.taper_power, options.pushout);
+  auto E_buffer =
+      NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
+                               options.taper_power, options.pullback);
+
+  ParFiniteElementSpace parent_fes(const_cast<ParMesh*>(&parent), fec, vdim,
+                                   body_fes.GetOrdering());
+  SubMeshDofInjection inj_comp(complement_fes, parent_fes);
+  SubMeshDofInjection inj_cavity(cavity_fes, parent_fes);
+  SubMeshDofInjection inj_buffer(buffer_fes, parent_fes);
+
+  if (options.rigid_cavity) {
+    // As in serial, on true dofs; the wall's columns are gathered to
+    // every rank, each of whose cavity rows holds them all.
+    SubMeshDofInjection inj_body(body_fes, parent_fes);
+    auto J = NewSubMeshPairingTrueDofMatrix(inj_cavity, inj_body);
+    Vector ones(cavity_fes.GetTrueVSize()), on_wall(body_fes.GetTrueVSize());
+    ones = 1.0;
+    J->MultTranspose(ones, on_wall);
+    std::vector<int> wall;
+    for (int j = 0; j < on_wall.Size(); j++) {
+      if (on_wall(j) > 0.5) {
+        wall.push_back(j);
+      }
+    }
+    const int m = NumRigidModes(dim), nw = static_cast<int>(wall.size());
+    std::vector<Vector> W(m);
+    DenseMatrix A(nw, m), AtA(m);
+    for (int a = 0; a < m; a++) {
+      VectorFunctionCoefficient mode(
+          dim, RigidMode(dim, a));
+      ParGridFunction on_body(&body_fes), in_cavity(&cavity_fes);
+      on_body.ProjectCoefficient(mode);
+      in_cavity.ProjectCoefficient(mode);
+      Vector body_true, cavity_true;
+      on_body.GetTrueDofs(body_true);
+      in_cavity.GetTrueDofs(cavity_true);
+      W[a].SetSize(cavity_fes.GetTrueVSize());
+      E_cavity->Mult(body_true, W[a]);
+      W[a] *= -1.0;
+      W[a] += cavity_true;
+      for (int j = 0; j < nw; j++) {
+        A(j, a) = body_true(wall[j]);
+      }
+    }
+    MultAtB(A, A, AtA);
+    MPI_Allreduce(MPI_IN_PLACE, AtA.Data(), m * m,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
+    DenseMatrixInverse inverse(AtA);
+    DenseMatrix AtA_inverse;
+    inverse.GetInverseMatrix(AtA_inverse);
+    // This rank's wall columns: global numbers, and C's columns.
+    std::vector<HYPRE_BigInt> my_cols(nw);
+    std::vector<real_t> my_C(static_cast<std::size_t>(nw) * m);
+    const HYPRE_BigInt first = body_fes.GetTrueDofOffsets()[0];
+    for (int j = 0; j < nw; j++) {
+      my_cols[j] = first + wall[j];
+      for (int a = 0; a < m; a++) {
+        real_t v = 0.0;
+        for (int b = 0; b < m; b++) {
+          v += AtA_inverse(a, b) * A(j, b);
+        }
+        my_C[static_cast<std::size_t>(j) * m + a] = v;
+      }
+    }
+    int ranks = 0;
+    MPI_Comm_size(comm, &ranks);
+    std::vector<int> counts(ranks), displs(ranks + 1, 0);
+    MPI_Allgather(&nw, 1, MPI_INT, counts.data(), 1, MPI_INT, comm);
+    for (int p = 0; p < ranks; p++) {
+      displs[p + 1] = displs[p] + counts[p];
+    }
+    const int all_nw = displs[ranks];
+    std::vector<HYPRE_BigInt> all_cols(std::max(all_nw, 1));
+    std::vector<real_t> all_C(static_cast<std::size_t>(std::max(all_nw, 1)) *
+                              m);
+    MPI_Allgatherv(my_cols.data(), nw, HYPRE_MPI_BIG_INT, all_cols.data(),
+                   counts.data(), displs.data(), HYPRE_MPI_BIG_INT, comm);
+    {
+      std::vector<int> c(ranks), d(ranks);
+      for (int p = 0; p < ranks; p++) {
+        c[p] = counts[p] * m;
+        d[p] = displs[p] * m;
+      }
+      MPI_Allgatherv(my_C.data(), nw * m, MPITypeMap<real_t>::mpi_type,
+                     all_C.data(), c.data(), d.data(),
+                     MPITypeMap<real_t>::mpi_type, comm);
+    }
+    const int nrows = cavity_fes.GetTrueVSize();
+    Array<int> I(nrows + 1);
+    I = 0;
+    for (int i = 0; i < nrows; i++) {
+      real_t size = 0.0;
+      for (int a = 0; a < m; a++) {
+        size = std::max(size, std::abs(W[a](i)));
+      }
+      I[i + 1] = I[i] + (size < 1e-12 ? 0 : all_nw);
+    }
+    const int nnz = I[nrows];
+    Array<HYPRE_BigInt> Jc(std::max(nnz, 1));
+    Vector data(std::max(nnz, 1));
+    for (int i = 0; i < nrows; i++) {
+      if (I[i + 1] == I[i]) {
+        continue;
+      }
+      for (int j = 0; j < all_nw; j++) {
+        real_t v = 0.0;
+        for (int a = 0; a < m; a++) {
+          v += W[a](i) * all_C[static_cast<std::size_t>(j) * m + a];
+        }
+        Jc[I[i] + j] = all_cols[j];
+        data[I[i] + j] = v;
+      }
+    }
+    HypreParMatrix D(comm, nrows, cavity_fes.GlobalTrueVSize(),
+                     body_fes.GlobalTrueVSize(), I.GetData(), Jc.GetData(),
+                     data.GetData(), cavity_fes.GetTrueDofOffsets(),
+                     body_fes.GetTrueDofOffsets());
+    E_cavity.reset(ParAdd(E_cavity.get(), &D));
+  }
+
+  auto J_cavity = NewSubMeshPairingTrueDofMatrix(inj_comp, inj_cavity);
+  auto J_buffer = NewSubMeshPairingTrueDofMatrix(inj_comp, inj_buffer);
+  std::unique_ptr<HypreParMatrix> from_cavity(
+      ParMult(J_cavity.get(), E_cavity.get()));
+  std::unique_ptr<HypreParMatrix> from_buffer(
+      ParMult(J_buffer.get(), E_buffer.get()));
+  return std::unique_ptr<HypreParMatrix>(
+      ParAdd(from_cavity.get(), from_buffer.get()));
+}
+#endif
+
 
 // ---------------------------------------------------------------------------
 // ReferentialElasticRheology

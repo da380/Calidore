@@ -20,6 +20,8 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        model_coefficient.cpp
                                        model_export.cpp
                                        poisson.cpp
+                                       fluid_forms.cpp
+                                       equilibrium_stress.cpp
                                        pressure_profile.cpp
                                        reference_potential.cpp
                                        spherical_harmonics.cpp

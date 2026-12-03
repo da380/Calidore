@@ -1,0 +1,164 @@
+/**
+ * @file fluid_forms.hpp
+ * @brief The forms of a hydrostatic fluid region given by its pressure
+ * profile, at a deformed state: the fluid's term of the one functional
+ * of the body, its first derivatives and its second.
+ *
+ * A fluid region @f$\Omega_0@f$ has no displacement of its own. With
+ * the solid's displacement continued into it, @f$\mathbf F = \mathbf 1 +
+ * \nabla\mathbf U@f$ and @f$J = \det\mathbf F@f$, the referential
+ * potential @f$\zeta@f$, and one number @f$\gamma@f$ for a neutral
+ * region, the fluid enters the functional as
+ * @f[
+ *   -\int_{\Omega_0}\Pi(\zeta - \gamma)\,J\,dX + \gamma\,m_0 ,
+ * @f]
+ * @f$\Pi@f$ the pressure as a function of the level (PressureProfile),
+ * @f$\hat\rho = -\Pi'@f$ the density and @f$m_0@f$ the region's mass.
+ * The follower load on the wall, the wall's buoyancy, the fluid's source
+ * of gravity and the conservation of its mass are the derivatives of
+ * this term. With @f$\mathbf H_V = \mathbf F^{-1}\nabla\mathbf V@f$,
+ * @f$\operatorname{tr}\mathbf H_V = \mathbf F^{-T} : \nabla\mathbf V@f$,
+ * and everything at the level @f$c = \zeta - \gamma@f$:
+ *
+ * | | form | made of |
+ * |---|---|---|
+ * | energy | @f$-\int\Pi J@f$ | ProfileFluidCoefficient (Energy) |
+ * | @f$r_u@f$ | @f$-\int\Pi J\operatorname{tr}\mathbf H_V@f$ | ProfileFluidStressCoefficient (Pressure) in DomainLFDeformationGradientIntegrator |
+ * | @f$r_\zeta@f$ | @f$\int\hat\rho J\eta@f$ | ProfileFluidCoefficient (Mass) in mfem::DomainLFIntegrator |
+ * | @f$r_\gamma@f$ | @f$m_0 - \int\hat\rho J@f$ | ProfileFluidCoefficient (Mass), integrated |
+ * | @f$K_{uu}@f$ | @f$-\int\Pi J[\operatorname{tr}\mathbf H_V\operatorname{tr}\mathbf H_{V'} - \operatorname{tr}(\mathbf H_V\mathbf H_{V'})]@f$ | ProfileFluidGeometricIntegrator |
+ * | @f$K_{u\zeta}@f$ | @f$\int\hat\rho\,\eta J\operatorname{tr}\mathbf H_V@f$ | ProfileFluidCouplingIntegrator |
+ * | @f$K_{\zeta\zeta}@f$ | @f$\int\hat\rho' J\eta\eta'@f$ | ProfileFluidCoefficient (MassDerivative) in mfem::MassIntegrator |
+ * | @f$K_{u\gamma}@f$ | @f$-\int\hat\rho J\operatorname{tr}\mathbf H_V@f$ | ProfileFluidStressCoefficient (Density) in DomainLFDeformationGradientIntegrator, negated |
+ * | @f$K_{\zeta\gamma}@f$ | @f$-\int\hat\rho' J\eta@f$ | ProfileFluidCoefficient (MassDerivative) in mfem::DomainLFIntegrator, negated |
+ * | @f$K_{\gamma\gamma}@f$ | @f$\int\hat\rho' J@f$ | ProfileFluidCoefficient (MassDerivative), integrated |
+ *
+ * The forms are derivatives of one another when all are on one
+ * quadrature rule. Nothing here refers to the geometry of the level
+ * surfaces or to the wall.
+ */
+
+#pragma once
+
+#include "mfem.hpp"
+#include "Calidore/mappings.hpp"
+#include "Calidore/pressure_profile.hpp"
+
+namespace Calidore {
+
+/**
+ * @brief The state of a profile fluid that its forms read: the profile,
+ * the potential as a field on the mesh the form is assembled on, the
+ * shift @f$\gamma@f$ of the level, and the configuration.
+ *
+ * Nothing is owned, and the potential, the shift and the mapping are
+ * read as they are when a form is assembled.
+ */
+struct ProfileFluidState {
+  const PressureProfile* profile = nullptr;
+  /// The referential potential, on the mesh of the form.
+  const mfem::GridFunction* potential = nullptr;
+  /// The shift of the level; null is zero.
+  const mfem::real_t* gamma = nullptr;
+  /// The configuration @f$X \mapsto X + U@f$; null is the identity.
+  Diffeomorphism* map = nullptr;
+
+  /// The level at a point.
+  mfem::real_t Level(mfem::ElementTransformation& T,
+                     const mfem::IntegrationPoint& ip) const {
+    return potential->GetValue(T, ip) - (gamma ? *gamma : 0.0);
+  }
+};
+
+/** @brief A scalar density of the fluid's forms at a point. */
+class ProfileFluidCoefficient : public mfem::Coefficient {
+ public:
+  enum class Kind {
+    Energy,          ///< @f$-\Pi J@f$
+    Mass,            ///< @f$\hat\rho J@f$
+    MassDerivative,  ///< @f$\hat\rho' J@f$
+  };
+  ProfileFluidCoefficient(const ProfileFluidState& state, Kind kind)
+      : state_(state), kind_(kind) {}
+  mfem::real_t Eval(mfem::ElementTransformation& T,
+                    const mfem::IntegrationPoint& ip) override;
+
+ private:
+  ProfileFluidState state_;
+  Kind kind_;
+};
+
+/** @brief @f$-\Pi J\mathbf F^{-T}@f$ (the fluid's first Piola stress,
+ * whose pairing with @f$\nabla\mathbf V@f$ is the fluid's term of
+ * @f$r_u@f$) or @f$\hat\rho J\mathbf F^{-T}@f$. */
+class ProfileFluidStressCoefficient : public mfem::MatrixCoefficient {
+ public:
+  enum class Kind {
+    Pressure,  ///< @f$-\Pi J\mathbf F^{-T}@f$
+    Density,   ///< @f$\hat\rho J\mathbf F^{-T}@f$
+  };
+  ProfileFluidStressCoefficient(int dim, const ProfileFluidState& state,
+                                Kind kind)
+      : mfem::MatrixCoefficient(dim), state_(state), kind_(kind) {}
+  void Eval(mfem::DenseMatrix& M, mfem::ElementTransformation& T,
+            const mfem::IntegrationPoint& ip) override;
+
+ private:
+  ProfileFluidState state_;
+  Kind kind_;
+  mfem::DenseMatrix F_;
+};
+
+/**
+ * @brief The fluid's term of @f$K_{uu}@f$,
+ * @f[
+ *   (\mathbf V, \mathbf V') \mapsto -\int\Pi\,J\,\bigl[
+ *   \operatorname{tr}\mathbf H_V\operatorname{tr}\mathbf H_{V'}
+ *   - \operatorname{tr}(\mathbf H_V\mathbf H_{V'})\bigr]\,dX ,
+ * @f]
+ * the second variation of the volume element weighted by the pressure:
+ * the stiffness of the follower load. Symmetric; on a vector space of
+ * the mesh's dimension, byNODES or byVDIM.
+ */
+class ProfileFluidGeometricIntegrator : public mfem::BilinearFormIntegrator {
+ public:
+  explicit ProfileFluidGeometricIntegrator(
+      const ProfileFluidState& state, const mfem::IntegrationRule* ir = nullptr)
+      : mfem::BilinearFormIntegrator(ir), state_(state) {}
+
+  void AssembleElementMatrix(const mfem::FiniteElement& el,
+                             mfem::ElementTransformation& Trans,
+                             mfem::DenseMatrix& elmat) override;
+
+ private:
+  ProfileFluidState state_;
+  mfem::DenseMatrix dshape_, g_, F_, Finv_;
+};
+
+/**
+ * @brief The fluid's term of @f$K_{u\zeta}@f$,
+ * @f[
+ *   (\mathbf V, \eta) \mapsto \int\hat\rho\,\eta\,J\,
+ *   \operatorname{tr}\mathbf H_V\,dX ,
+ * @f]
+ * with the displacement the trial space and the potential the test
+ * space, both on one mesh.
+ */
+class ProfileFluidCouplingIntegrator : public mfem::BilinearFormIntegrator {
+ public:
+  explicit ProfileFluidCouplingIntegrator(
+      const ProfileFluidState& state, const mfem::IntegrationRule* ir = nullptr)
+      : mfem::BilinearFormIntegrator(ir), state_(state) {}
+
+  void AssembleElementMatrix2(const mfem::FiniteElement& trial_fe,
+                              const mfem::FiniteElement& test_fe,
+                              mfem::ElementTransformation& Trans,
+                              mfem::DenseMatrix& elmat) override;
+
+ private:
+  ProfileFluidState state_;
+  mfem::DenseMatrix dshape_, g_, F_, Finv_;
+  mfem::Vector shape_;
+};
+
+}  // namespace Calidore

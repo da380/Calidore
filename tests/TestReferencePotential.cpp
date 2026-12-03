@@ -24,7 +24,10 @@
     the mantle alone with no fluid, which is a solution, and refuses it.
   - A mapping of the ball onto itself returns the model at the image
     point; and with the mapping interpolated on the mesh's nodes the
-    problem is the one on the moved mesh.
+    problem is the one on the moved mesh, but for the centre of the DtN
+    operator.
+  - Hexahedra: a fluid ball on the cubed sphere.
+  - A solve with no start is refused.
 */
 
 namespace {
@@ -306,8 +309,6 @@ TEST_P(ReferencePotentialDim, Relabelled) {
   EXPECT_NEAR(problem.Report().regions[0].volume / volume, 1.0, 2e-3);
 }
 
-INSTANTIATE_TEST_SUITE_P(Dims, ReferencePotentialDim, ::testing::Values(2, 3));
-
 TEST(ReferencePotential, EmptyRegionIsRefused) {
   // With a continuation that ends below the level the mantle alone
   // gives the cavity, the mantle's potential with no fluid is a second
@@ -351,27 +352,33 @@ TEST(ReferencePotential, EmptyRegionIsRefused) {
               2e-3);
 }
 
-TEST(ReferencePotential, MovedMeshIsInterpolatedMapping) {
+TEST_P(ReferencePotentialDim, MovedMeshIsInterpolatedMapping) {
   // The mapping interpolated on the mesh's nodes, against the mesh with
-  // its nodes moved: one discrete problem, every form being on one rule.
-  CoreBall s(2);
-  auto relabel = RelabelMap(2, 0.05);
+  // its nodes moved. Every form assembled over the elements is the same
+  // in the two, being on one rule, and the core's mass agrees to
+  // rounding. The DtN operator is not quite the same: its centre is the
+  // centroid of the whole mesh, which moves with the interior's nodes
+  // (by 1e-7 of the radius on the canned 3-D mesh), and the potentials
+  // differ by that operator's change, 6e-9 in 3-D.
+  const int dim = GetParam();
+  CoreBall s(dim);
+  auto relabel = RelabelMap(dim, 0.05);
 
   Mesh moved(s.mesh);
   moved.Transform(relabel);
   FiniteElementSpace fes_moved(&moved, &s.fec);
   ReferencePotential built(fes_moved, s.rho, s.Regions(s.profile), kG,
-                           DtNDegree(2));
+                           DtNDegree(dim));
   built.SetStartFromDensities(OneDensity(2.0));
   ASSERT_TRUE(built.Solve());
 
   const int geometry_order = s.mesh.GetNodalFESpace()->GetMaxElementOrder();
-  H1_FECollection fec_nodes(geometry_order, 2);
-  FiniteElementSpace fes_h(&s.mesh, &fec_nodes, 2);
+  H1_FECollection fec_nodes(geometry_order, dim);
+  FiniteElementSpace fes_h(&s.mesh, &fec_nodes, dim);
   GridFunction h(&fes_h);
-  VectorFunctionCoefficient hf(2, [](const Vector& x, Vector& out) {
-    Vector g(2);
-    out.SetSize(2);
+  VectorFunctionCoefficient hf(dim, [dim](const Vector& x, Vector& out) {
+    Vector g(dim);
+    out.SetSize(dim);
     out.Set(Relabel(x, g, 0.05) - 1.0, x);
   });
   h.ProjectCoefficient(hf);
@@ -379,13 +386,79 @@ TEST(ReferencePotential, MovedMeshIsInterpolatedMapping) {
   JacobianCoefficient J(nodal);
   ProductCoefficient rho_ref(J, s.rho);
   ReferencePotential mapped(s.fes, rho_ref, s.Regions(s.profile), kG,
-                            DtNDegree(2), &nodal);
+                            DtNDegree(dim), &nodal);
   mapped.SetStartFromDensities(OneDensity(2.0));
   ASSERT_TRUE(mapped.Solve());
 
   Vector d(built.Potential());
   d -= mapped.Potential();
-  EXPECT_LT(d.Norml2() / built.Potential().Norml2(), 1e-11);
+  EXPECT_LT(d.Norml2() / built.Potential().Norml2(), dim == 2 ? 1e-11 : 1e-7);
   EXPECT_NEAR(built.Report().regions[0].mass / mapped.Report().regions[0].mass,
               1.0, 1e-11);
 }
+
+TEST(ReferencePotential, Hexahedra) {
+  // The cubed-sphere ball (80 hexahedra, the body to radius 1 in a
+  // buffer to 2) with the whole ball the fluid region: a test of the
+  // forms and the rule on hexahedra, at order 3. The ball's density is
+  // rho_c (1 - a r^2), whose potential is in closed form; the profile is
+  // that density tabulated against that potential.
+  Mesh mesh("../data/ball_buffer_hex_3d.mesh", 1, 1);
+  H1_FECollection fec(3, 3);
+  FiniteElementSpace fes(&mesh, &fec);
+  const real_t mass = 4.0 * M_PI * kRhoC * (1.0 / 3.0 - kA / 5.0);
+  const auto potential = [mass](real_t r) {
+    if (r >= 1.0) {
+      return -kG * mass / r;
+    }
+    const auto inner = [](real_t x) {
+      return 4.0 * M_PI * kG * kRhoC * (x * x / 6.0 - kA * x * x * x * x / 20.0);
+    };
+    return -kG * mass - inner(1.0) + inner(r);
+  };
+  std::vector<real_t> levels, densities;
+  const int table = 2000;
+  for (int i = 0; i <= table; i++) {
+    const real_t r = std::sqrt(static_cast<real_t>(i) / table);
+    levels.push_back(potential(r));
+    densities.push_back(CoreDensity(r));
+  }
+  TabulatedProfile profile(levels, densities);
+  ConstantCoefficient no_solid(0.0);
+  Array<int> ball({1});
+  ReferencePotential problem(fes, no_solid, {{ball, &profile}}, kG, 8);
+
+  FunctionCoefficient away([&](const Vector& x) {
+    return potential(x.Norml2()) +
+           0.05 * std::cos(3.0 * x(0) + 0.4) * std::exp(-x.Norml2()) +
+           0.02 * x(1);
+  });
+  problem.SetStart(away);
+  CheckDerivatives(problem, fes, 1e-7);
+
+  problem.SetStartFromDensities(OneDensity(2.0));
+  ASSERT_TRUE(problem.Solve());
+  EXPECT_TRUE(problem.Report().filled);
+  FunctionCoefficient exact(
+      [&](const Vector& x) { return potential(x.Norml2()); });
+  ConstantCoefficient zero(0.0);
+  GridFunction ref(&fes);
+  ref.ProjectCoefficient(exact);
+  // Discretisation error of this coarse mesh at order 3.
+  EXPECT_LT(problem.Potential().ComputeL2Error(exact) /
+                ref.ComputeL2Error(zero),
+            2e-3);
+  EXPECT_NEAR(problem.Report().regions[0].mass / mass, 1.0, 5e-3);
+  EXPECT_NEAR(problem.TotalMass() / problem.Report().regions[0].mass, 1.0,
+              1e-12);
+}
+
+TEST(ReferencePotentialDeathTest, NoStartIsRefused) {
+  // The solve has no default start.
+  CoreBall s(2);
+  ReferencePotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
+                             DtNDegree(2));
+  EXPECT_DEATH((void)problem.Solve(), "no start");
+}
+
+INSTANTIATE_TEST_SUITE_P(Dims, ReferencePotentialDim, ::testing::Values(2, 3));

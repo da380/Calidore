@@ -114,6 +114,65 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialFluidExtension(
     mfem::real_t taper_power = 2.0, mfem::real_t pushout = 1.001);
 #endif
 
+/** @brief Options of NewRadialContinuation(). */
+struct RadialContinuationOptions {
+  /// The power of both tapers.
+  mfem::real_t taper_power = 2.0;
+  /// As NewRadialVacuumExtension()'s, for the buffer.
+  mfem::real_t pullback = 0.999;
+  /// As NewRadialFluidExtension()'s, for the cavity.
+  mfem::real_t pushout = 1.001;
+  /// Continue the wall's rigid motion rigidly through the cavity and
+  /// taper only the rest: with @f$R[u]@f$ the rigid motion nearest the
+  /// wall's nodal values (least squares over the wall's nodes),
+  /// @f$E u = R[u] + E_0(u - R[u])@f$ in the cavity, @f$E_0@f$ the
+  /// tapered rule. A translation of the wall then moves the cavity with
+  /// it and does not squeeze its centre. The rows of the cavity's nodes
+  /// are dense in the wall's dofs: every one of them holds every wall
+  /// dof.
+  bool rigid_cavity = false;
+};
+
+/**
+ * @brief One prescribed continuation @f$E@f$ of the displacement over
+ * everything that is not the body: an enclosed cavity inside a wall of
+ * radius @p r_wall and the buffer outside the surface of radius
+ * @p r_body, as one operator from the body's vdofs to those of a space on
+ * the SubMesh of the cavity's and the buffer's attributes together.
+ *
+ * A node of the buffer follows NewRadialVacuumExtension()'s rule and a
+ * node of the cavity NewRadialFluidExtension()'s (or the rigid rule of
+ * RadialContinuationOptions::rigid_cavity); the trace on the wall and on
+ * the surface is copied. The classes that take a prescribed continuation
+ * over a buffer take this one in its place and then carry the field
+ * energy of the cavity and the buffer together, a cavity being a region
+ * that, like the buffer, has no displacement of its own. The interior
+ * rules are a gauge, as for the two builders this is made of.
+ *
+ * @param cavity_attributes The parent's domain attributes of the cavity;
+ * the complement's others are the buffer.
+ *
+ * Both spaces must share the body space's FiniteElementCollection object
+ * and live on SubMeshes of one parent. Returns complement vsize by body
+ * vsize. Serial.
+ */
+std::unique_ptr<mfem::SparseMatrix> NewRadialContinuation(
+    mfem::FiniteElementSpace& body_fes,
+    mfem::FiniteElementSpace& complement_fes,
+    const mfem::Array<int>& cavity_attributes, mfem::real_t r_wall,
+    mfem::real_t r_body, mfem::real_t r_outer,
+    const RadialContinuationOptions& options = {});
+
+#ifdef MFEM_USE_MPI
+/** @brief Parallel overload on true dofs; semantics as in serial. */
+std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
+    mfem::ParFiniteElementSpace& body_fes,
+    mfem::ParFiniteElementSpace& complement_fes,
+    const mfem::Array<int>& cavity_attributes, mfem::real_t r_wall,
+    mfem::real_t r_body, mfem::real_t r_outer,
+    const RadialContinuationOptions& options = {});
+#endif
+
 /**
  * @brief The symmetrised slip-interface pressure blocks: with @f$G@f$ the
  * one-sided kernel of SlipInterfacePressureIntegrator assembled on the solid
