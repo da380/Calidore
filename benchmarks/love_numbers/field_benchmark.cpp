@@ -211,7 +211,7 @@ int main(int argc, char* argv[]) try {
     n_fluid += is_solid ? 0 : 1;
   }
   ReferenceDisplacement u_ref_c(reference, basis, load);
-  ReferencePotential phi_ref_c(reference, basis, load);
+  benchmark::ReferencePotential phi_ref_c(reference, basis, load);
   const real_t u_error = u.ComputeL2Error(u_ref_c, nullptr, &solid_elems);
   const real_t u_norm = Norm(*c.fes_u, u_ref_c, &solid_elems);
   const real_t phi_error = phi.ComputeL2Error(phi_ref_c);
