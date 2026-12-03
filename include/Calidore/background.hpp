@@ -273,12 +273,23 @@ class StokesSaddleSolver {
    * to the constraint set the saddle enforces. Implemented by
    * bordering: the lifted rigid fields' base solves are precomputed at
    * construction, so a bordered Solve costs one base solve plus dense
-   * algebra. */
+   * algebra.
+   * @param deviatoric The viscous form on the deviator of the strain
+   * rate, @f$\int 2\mu\,\operatorname{dev}\mathbf e(\mathbf u) :
+   * \operatorname{dev}\mathbf e(\mathbf v)@f$, in place of the whole
+   * strain rate. The two are one problem in the continuum, where the
+   * velocity is solenoidal. Discretely it is so only weakly, and with
+   * this form the stress @f$-p\mathbf 1 + 2\mu\operatorname{dev}
+   * \mathbf e(\mathbf u)@f$ has exactly the deviator whose norm the
+   * discrete problem minimises, and @f$p@f$ is minus its mean normal
+   * part; the velocity's divergence is no longer penalised by the
+   * form. */
   StokesSaddleSolver(
       mfem::FiniteElementSpace& fes_u, mfem::FiniteElementSpace& fes_p,
       mfem::Coefficient* mu = nullptr, Diffeomorphism* map = nullptr,
       const mfem::Array<int>* essential_bdr = nullptr,
-      const std::vector<mfem::Array<int>>* rigid_bdr = nullptr);
+      const std::vector<mfem::Array<int>>* rigid_bdr = nullptr,
+      bool deviatoric = false);
   ~StokesSaddleSolver();
 
   /** @brief The number of rigid border unknowns (groups times modes). */

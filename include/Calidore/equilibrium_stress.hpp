@@ -47,6 +47,25 @@
  * the Stokes flow keeps every cavity's volume. Data may be given instead;
  * the excess of the norm over its minimum is then reported, and nothing
  * is refused.
+ *
+ * **Every equilibrium stress.** The stresses in balance with the same
+ * loads are an affine family,
+ * @f[
+ *   \mathbf T = \mathbf T^\star + \sum_k c_k\,\mathbf T_k
+ *   + \mathbf T_0 ,
+ * @f]
+ * with @f$\mathbf T^\star@f$ the stress at the optimal data,
+ * @f$\mathbf T_k@f$ the stress in balance with unit pressure on the wall
+ * of region @f$k@f$ and nothing else
+ * (ReferenceEquilibriumStress::UnitPressureStress(); a change of that
+ * region's datum), and @f$\mathbf T_0@f$ any self-equilibrated stress:
+ * @f$\int_S\mathbf T_0 : \nabla\mathbf w\,dV = 0@f$ for every
+ * @f$\mathbf w@f$, which is no divergence in the solid and no traction
+ * on its surface and walls. SelfEquilibratedStress makes those from any
+ * symmetric tensor field, by taking from it the minimum-deviatoric
+ * stress that balances what it fails to: a linear map of the field, so
+ * that the family is parametrised by the data and by one tensor field
+ * with no constraint on it.
  */
 
 #pragma once
@@ -132,12 +151,17 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
    * optimal ones.
    * @param weight @f$\mu@f$, the weight of the norm; null is one half,
    * uniform.
+   * @param deviatoric The Stokes problem in its deviatoric form
+   * (StokesSaddleSolver): the stress is then @f$-q\,\mathbf 1 +
+   * 2\mu\operatorname{dev}\mathbf e(\mathbf v)@f$ and StressNorm() is
+   * the norm of its deviator exactly.
    */
   ReferenceEquilibriumStress(mfem::FiniteElementSpace& fes_u,
                              mfem::FiniteElementSpace& fes_p,
                              const ReferenceLoad& load,
                              const mfem::Vector* data = nullptr,
-                             mfem::Coefficient* weight = nullptr);
+                             mfem::Coefficient* weight = nullptr,
+                             bool deviatoric = false);
   ~ReferenceEquilibriumStress();
 
   void Eval(mfem::DenseMatrix& T0, mfem::ElementTransformation& T,
@@ -155,7 +179,9 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
    * in use, and at the optimal data: what the discrete Stokes problem
    * minimises. The discrete flow is solenoidal only weakly, so this is
    * above the norm of the deviator of the stress returned by the square
-   * of the flow's divergence; the two agree as the mesh is refined. */
+   * of the flow's divergence; the two agree as the mesh is refined. In
+   * the deviatoric form it is @f$\int_S\mu|\operatorname{dev}\mathbf
+   * e(\mathbf v)|^2\,dV@f$, the deviator's norm itself. */
   mfem::real_t StressNorm() const { return norm_; }
   mfem::real_t OptimalStressNorm() const { return optimal_norm_; }
   /** @brief The second derivative of the norm in the data. */
@@ -169,16 +195,89 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
   const mfem::GridFunction& Velocity() const { return *v_; }
   const mfem::GridFunction& Pressure() const { return *q_; }
 
+  /** @brief @f$\mathbf T_k@f$, the stress in balance with unit pressure
+   * on the wall of region @p k and no other load: the stress's
+   * derivative in that region's datum. It reads this object's fields and
+   * must not outlive it. */
+  std::unique_ptr<mfem::MatrixCoefficient> UnitPressureStress(int k) const;
+
+  /** @brief The Stokes solver, for a SelfEquilibratedStress on the same
+   * spaces to share. */
+  const StokesSaddleSolver& Solver() const { return *solver_; }
+
  private:
   mfem::real_t Dot(const mfem::Vector& a, const mfem::Vector& b) const;
 
   mfem::FiniteElementSpace* fes_u_;
   mfem::Coefficient* weight_;
+  bool deviatoric_;
   std::unique_ptr<StokesSaddleSolver> solver_;
   std::unique_ptr<mfem::GridFunction> v_, q_;
+  std::vector<std::unique_ptr<mfem::GridFunction>> unit_v_, unit_q_;
   mfem::Vector data_, optimal_, fluxes_, rigid_load_;
   mfem::DenseMatrix hessian_, grad_;
   mfem::real_t norm_ = 0.0, optimal_norm_ = 0.0;
+};
+
+/**
+ * @brief A self-equilibrated stress made from any symmetric tensor field
+ * @f$\mathbf S@f$ on the solid:
+ * @f$\mathbf T_0 = \mathbf S - \mathbf T_S@f$, where
+ * @f$\mathbf T_S = -q\,\mathbf 1 + 2\mu\,\mathbf e(\mathbf v)@f$ is the
+ * minimum-deviatoric stress with
+ * @f$\int_S\mathbf T_S : \nabla\mathbf w\,dV =
+ * \int_S\mathbf S : \nabla\mathbf w\,dV@f$ for every discrete
+ * @f$\mathbf w@f$, by one Stokes solve. Then
+ * @f$\int_S\mathbf T_0 : \nabla\mathbf w\,dV = 0@f$ for every discrete
+ * @f$\mathbf w@f$: added to an equilibrium stress it leaves the balance
+ * with the loads as it was. The map from @f$\mathbf S@f$ is linear, and
+ * a field that is already self-equilibrated is returned to within the
+ * discretisation's error.
+ *
+ * @f$\mathbf S@f$ must be symmetric (its pairing with a rotation is then
+ * zero, as a stress's must be). The balance is exact for forms on the
+ * rule given here.
+ *
+ * Serial or parallel by the spaces.
+ */
+class SelfEquilibratedStress : public mfem::MatrixCoefficient {
+ public:
+  /**
+   * @param fes_u The displacement space on the solid; not owned.
+   * @param fes_p A scalar space on the same mesh, at least one order
+   * lower; not owned.
+   * @param S The field; not owned, and read whenever this is evaluated.
+   * @param rule The rule of @f$\int\mathbf S : \nabla\mathbf w@f$; null
+   * takes order 2p + 2 of the mesh's geometry, as
+   * AssembleReferenceLoad() does.
+   * @param solver A Stokes solver on the same spaces to share
+   * (ReferenceEquilibriumStress::Solver()); null makes one, with
+   * @p weight and @p deviatoric as ReferenceEquilibriumStress takes
+   * them.
+   */
+  SelfEquilibratedStress(mfem::FiniteElementSpace& fes_u,
+                         mfem::FiniteElementSpace& fes_p,
+                         mfem::MatrixCoefficient& S,
+                         const mfem::IntegrationRule* rule = nullptr,
+                         const StokesSaddleSolver* solver = nullptr,
+                         mfem::Coefficient* weight = nullptr,
+                         bool deviatoric = false);
+  ~SelfEquilibratedStress();
+
+  void Eval(mfem::DenseMatrix& T0, mfem::ElementTransformation& T,
+            const mfem::IntegrationPoint& ip) override;
+
+  /** @brief The Stokes fields of the part taken away. */
+  const mfem::GridFunction& Velocity() const { return *v_; }
+  const mfem::GridFunction& Pressure() const { return *q_; }
+
+ private:
+  mfem::MatrixCoefficient* S_;
+  mfem::Coefficient* weight_;
+  bool deviatoric_;
+  std::unique_ptr<StokesSaddleSolver> own_solver_;
+  std::unique_ptr<mfem::GridFunction> v_, q_;
+  mfem::DenseMatrix grad_, part_;
 };
 
 }  // namespace Calidore

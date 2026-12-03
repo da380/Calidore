@@ -454,7 +454,7 @@ std::function<void(const Vector&, Vector&)> RigidMode(int dim, int mode) {
 StokesSaddleSolver::StokesSaddleSolver(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p, Coefficient* mu,
     Diffeomorphism* map, const Array<int>* essential_bdr,
-    const std::vector<Array<int>>* rigid_bdr)
+    const std::vector<Array<int>>* rigid_bdr, bool deviatoric)
     : impl_(std::make_unique<Impl>()) {
   Impl& s = *impl_;
   s.fes_u = &fes_u;
@@ -514,8 +514,14 @@ StokesSaddleSolver::StokesSaddleSolver(
   //   [ A  -G   ] [u]   [-F]
   //   [-G^T  0  ] [p] = [ 0],   A = int 2 mu e(u):e(v),  G = (p, div v),
   // each form pulled back with the relabelling recipe in mapped mode.
+  // In the deviatoric form A = int 2 mu dev e(u) : dev e(v): the first
+  // Lame coefficient -2 mu / d in place of zero. The same problem in the
+  // continuum, where div u = 0.
   ConstantCoefficient zero(0.0);
-  IsotropicElasticTensorCoefficient C_iso(dim, zero, m);
+  ProductCoefficient minus_trace(-2.0 / dim, m);
+  Coefficient& lambda =
+      deviatoric ? static_cast<Coefficient&>(minus_trace) : zero;
+  IsotropicElasticTensorCoefficient C_iso(dim, lambda, m);
   s.a = detail::MakeBilinearForm(&fes_u);
   s.a->AddDomainIntegrator(map ? new ElasticTensorIntegrator(C_iso, *map)
                                : new ElasticTensorIntegrator(C_iso));
@@ -629,7 +635,7 @@ StokesSaddleSolver::StokesSaddleSolver(
 
     // The uneliminated operators (fresh assemblies; the eliminated
     // ones above were modified in place).
-    IsotropicElasticTensorCoefficient C_full(dim, zero, m);
+    IsotropicElasticTensorCoefficient C_full(dim, lambda, m);
     s.a_full_form = detail::MakeBilinearForm(&fes_u);
     s.a_full_form->AddDomainIntegrator(new ElasticTensorIntegrator(C_full));
     s.a_full_form->Assemble();

@@ -21,7 +21,14 @@
     against the norm integrated from the stress itself.
   - A mantle with a lateral variation of density has a deviatoric stress
     no datum removes; the balance holds as before.
+  - The deviatoric form of the Stokes problem: the same stress to the
+    accuracy of the mesh, with the norm the deviator's exactly.
   - Without a fluid: a homogeneous ball against its hydrostatic pressure.
+  - The family of equilibrium stresses: the unit-pressure stress is the
+    stress's derivative in the datum; a self-equilibrated stress made
+    from any symmetric field pairs with no displacement, is linear in
+    the field, and leaves the balance as it was; a field that is
+    self-equilibrated already is returned.
 */
 
 namespace {
@@ -93,16 +100,26 @@ struct Earth {
                                  {{core, &profile}});
   }
 
-  // int T0 : grad w + L[w] as a vector, at the stress's data, less its
-  // part along the rigid motions' nodal vectors; relative to the load.
-  real_t Imbalance(ReferenceEquilibriumStress& stress) {
+  // The rule of the loads (AssembleReferenceLoad's default).
+  const IntegrationRule* Rule() {
+    return &IntRules.Get(body.GetElementBaseGeometry(0), 6);
+  }
+
+  // int T : grad w over the body, as a vector.
+  Vector Pairing(MatrixCoefficient& stress) {
     LinearForm internal(&fes_u);
     internal.AddDomainIntegrator(
-        new DomainLFDeformationGradientIntegrator(stress));
+        new DomainLFDeformationGradientIntegrator(stress, Rule()));
     internal.Assemble();
-    Vector r(internal);
+    return Vector(internal);
+  }
+
+  // int T : grad w + L[w] as a vector, with the datum given, less its
+  // part along the rigid motions' nodal vectors; relative to the load.
+  real_t Imbalance(MatrixCoefficient& stress, real_t datum) {
+    Vector r = Pairing(stress);
     r += load.load;
-    r.Add(stress.Data()(0), load.unit_pressure[0]);
+    r.Add(datum, load.unit_pressure[0]);
     const int modes = dim == 2 ? 3 : 6;
     std::vector<Vector> basis;
     for (int m = 0; m < modes; m++) {
@@ -120,6 +137,52 @@ struct Earth {
       r.Add(-(r * b), b);
     }
     return r.Norml2() / load.load.Norml2();
+  }
+  real_t Imbalance(ReferenceEquilibriumStress& stress) {
+    return Imbalance(stress, stress.Data()(0));
+  }
+
+  // The largest difference of two tensor fields at the rule's points
+  // over the body, and the largest entry of the first.
+  void Compare(MatrixCoefficient& A, MatrixCoefficient& B, real_t& difference,
+               real_t& size) {
+    difference = 0.0;
+    size = 0.0;
+    DenseMatrix a, b;
+    for (int e = 0; e < body.GetNE(); e++) {
+      auto* T = body.GetElementTransformation(e);
+      for (int q = 0; q < Rule()->GetNPoints(); q++) {
+        const auto& ip = Rule()->IntPoint(q);
+        T->SetIntPoint(&ip);
+        A.Eval(a, *T, ip);
+        T->SetIntPoint(&ip);
+        B.Eval(b, *T, ip);
+        size = std::max(size, a.MaxMaxNorm());
+        b -= a;
+        difference = std::max(difference, b.MaxMaxNorm());
+      }
+    }
+  }
+
+  // || A - B || / || A || in L2 over the body.
+  real_t RelativeL2(MatrixCoefficient& A, MatrixCoefficient& B) {
+    real_t diff2 = 0.0, all2 = 0.0;
+    DenseMatrix a, b;
+    for (int e = 0; e < body.GetNE(); e++) {
+      auto* T = body.GetElementTransformation(e);
+      for (int q = 0; q < Rule()->GetNPoints(); q++) {
+        const auto& ip = Rule()->IntPoint(q);
+        T->SetIntPoint(&ip);
+        const real_t w = ip.weight * T->Weight();
+        A.Eval(a, *T, ip);
+        T->SetIntPoint(&ip);
+        B.Eval(b, *T, ip);
+        b -= a;
+        all2 += w * (a * a);
+        diff2 += w * (b * b);
+      }
+    }
+    return std::sqrt(diff2 / all2);
   }
 
   // ||dev T0|| / ||T0|| in L2 over the body, and int |dev T0|^2 / 2.
@@ -152,6 +215,37 @@ struct Earth {
     half_square = 0.5 * dev2;
   }
 };
+
+// A smooth symmetric tensor field that is in balance with nothing in
+// particular.
+void SmoothStress(const Vector& x, DenseMatrix& S, real_t phase) {
+  const int dim = x.Size();
+  S.SetSize(dim);
+  for (int i = 0; i < dim; i++) {
+    for (int k = i; k < dim; k++) {
+      S(i, k) = S(k, i) =
+          std::sin(2.3 * x(0) + 1.1 * (i + k) + phase) *
+          std::cos(1.7 * x(1) - 0.4 * i * k + 0.5 * phase);
+    }
+  }
+}
+
+// A stress of the annulus r_c < r < 1 that is self-equilibrated: from
+// the Airy function f(r) = g^2, g = (r^2 - r_c^2)(1 - r^2), whose first
+// derivative vanishes on both circles, S_rr = f' / r, S_tt = f''.
+void AiryStress(const Vector& x, DenseMatrix& S) {
+  const real_t r = x.Norml2(), a2 = kRc * kRc;
+  const real_t g = (r * r - a2) * (1.0 - r * r);
+  const real_t dg = -4.0 * r * r * r + 2.0 * (1.0 + a2) * r;
+  const real_t ddg = -12.0 * r * r + 2.0 * (1.0 + a2);
+  const real_t s_rr = 2.0 * g * dg / r;
+  const real_t s_tt = 2.0 * dg * dg + 2.0 * g * ddg;
+  const real_t c = x(0) / r, sn = x(1) / r;
+  S.SetSize(2);
+  S(0, 0) = s_rr * c * c + s_tt * sn * sn;
+  S(1, 1) = s_rr * sn * sn + s_tt * c * c;
+  S(0, 1) = S(1, 0) = (s_rr - s_tt) * c * sn;
+}
 
 }  // namespace
 
@@ -261,6 +355,38 @@ TEST(ReferenceStress, AGivenDatum) {
   EXPECT_LT(s.Imbalance(given), 1e-6);
 }
 
+TEST(ReferenceStress, DeviatoricForm) {
+  // The Stokes problem on the deviator of the strain rate: the same
+  // problem in the continuum. The balance holds as before, the datum is
+  // the same to the accuracy of the mesh, and the class's norm is now
+  // the norm of the deviator of the stress it returns, exactly.
+  auto rho = MantleDensity();
+  Earth s(2, rho);
+  ReferenceEquilibriumStress full(s.fes_u, s.fes_p, s.load);
+  ReferenceEquilibriumStress optimal(s.fes_u, s.fes_p, s.load, nullptr,
+                                     nullptr, true);
+  EXPECT_LT(s.Imbalance(optimal), 1e-6);
+  EXPECT_NEAR(optimal.OptimalData()(0) / full.OptimalData()(0), 1.0, 1e-5);
+  EXPECT_NEAR(optimal.DatumHessian()(0, 0) / full.DatumHessian()(0, 0), 1.0,
+              1e-3);
+  real_t deviator, half_square;
+  s.Deviator(optimal, deviator, half_square);
+  EXPECT_NEAR(half_square / optimal.StressNorm(), 1.0, 1e-5);
+  // Still the discretisation's error alone (and here some twice the
+  // other form's: the divergence of the flow is no longer in the norm).
+  EXPECT_LT(deviator, 2e-3);
+
+  Vector data(optimal.OptimalData());
+  data(0) += 0.3;
+  ReferenceEquilibriumStress given(s.fes_u, s.fes_p, s.load, &data, nullptr,
+                                   true);
+  ReferenceEquilibriumStress given_full(s.fes_u, s.fes_p, s.load, &data);
+  EXPECT_LT(s.Imbalance(given), 1e-6);
+  s.Deviator(given, deviator, half_square);
+  EXPECT_NEAR(half_square / given.StressNorm(), 1.0, 1e-7);
+  EXPECT_NEAR(given.StressNorm() / given_full.StressNorm(), 1.0, 1e-3);
+}
+
 TEST(ReferenceStress, LateralDensityHasADeviator) {
   // A mantle heavier on one side: no hydrostatic state.
   FunctionCoefficient rho([](const Vector& x) {
@@ -314,4 +440,77 @@ TEST(ReferenceStress, HomogeneousBallWithoutFluid) {
   EXPECT_LT(stress.Pressure().ComputeL2Error(hydrostatic) /
                 p_exact.ComputeL2Error(zero),
             2e-3);
+}
+
+TEST_P(ReferenceStressDim, SelfEquilibratedFromAnyField) {
+  const int dim = GetParam();
+  auto rho = MantleDensity();
+  Earth s(dim, rho);
+  ReferenceEquilibriumStress stress(s.fes_u, s.fes_p, s.load);
+  MatrixFunctionCoefficient S1(
+      dim, [](const Vector& x, DenseMatrix& S) { SmoothStress(x, S, 0.3); });
+  MatrixFunctionCoefficient S2(
+      dim, [](const Vector& x, DenseMatrix& S) { SmoothStress(x, S, 1.9); });
+  SelfEquilibratedStress T1(s.fes_u, s.fes_p, S1, nullptr, &stress.Solver());
+  SelfEquilibratedStress T2(s.fes_u, s.fes_p, S2, nullptr, &stress.Solver());
+
+  // It pairs with no displacement, where the field it was made from
+  // does.
+  const real_t before = s.Pairing(S1).Norml2();
+  ASSERT_GT(before, 0.0);
+  EXPECT_LT(s.Pairing(T1).Norml2(), 1e-6 * before);
+
+  // Added to the equilibrium stress it leaves the balance as it was.
+  MatrixSumCoefficient sum(stress, T1, 1.0, 0.7);
+  EXPECT_LT(s.Imbalance(sum, stress.Data()(0)), 1e-6);
+
+  // The map is linear.
+  MatrixSumCoefficient S12(S1, S2, 1.0, 2.0);
+  SelfEquilibratedStress T12(s.fes_u, s.fes_p, S12, nullptr, &stress.Solver());
+  MatrixSumCoefficient T1_2T2(T1, T2, 1.0, 2.0);
+  real_t difference, size;
+  s.Compare(T12, T1_2T2, difference, size);
+  EXPECT_LT(difference, 1e-6 * size);
+}
+
+TEST(ReferenceStress, ASelfEquilibratedFieldIsReturned) {
+  // An Airy stress of the mantle's annulus, with no traction on either
+  // circle, is its own self-equilibrated part. What is taken from it is
+  // its traction on the mesh's boundary, which is not quite the circles,
+  // and the quadrature's error: parts in a million on these meshes.
+  auto rho = MantleDensity();
+  for (int refinements = 0; refinements < 2; refinements++) {
+    Earth s(2, rho, refinements);
+    MatrixFunctionCoefficient S(2, AiryStress);
+    SelfEquilibratedStress T0(s.fes_u, s.fes_p, S);
+    EXPECT_LT(s.RelativeL2(S, T0), 1e-4);
+  }
+  // A field that is not self-equilibrated is changed by its own size.
+  Earth s(2, rho);
+  MatrixFunctionCoefficient S(
+      2, [](const Vector& x, DenseMatrix& M) { SmoothStress(x, M, 0.3); });
+  SelfEquilibratedStress T0(s.fes_u, s.fes_p, S);
+  EXPECT_GT(s.RelativeL2(S, T0), 0.1);
+}
+
+TEST(ReferenceStress, TheFamilyOfEquilibriumStresses) {
+  // The stress at another datum is the optimal one plus that much of
+  // the unit-pressure stress, which balances unit pressure on the wall
+  // and nothing else.
+  auto rho = MantleDensity();
+  Earth s(2, rho);
+  ReferenceEquilibriumStress optimal(s.fes_u, s.fes_p, s.load);
+  const real_t delta = 0.3;
+  Vector data(optimal.OptimalData());
+  data(0) += delta;
+  ReferenceEquilibriumStress given(s.fes_u, s.fes_p, s.load, &data);
+  auto unit = optimal.UnitPressureStress(0);
+  MatrixSumCoefficient sum(optimal, *unit, 1.0, delta);
+  real_t difference, size;
+  s.Compare(given, sum, difference, size);
+  EXPECT_LT(difference, 1e-6 * size);
+
+  Vector r = s.Pairing(*unit);
+  r += s.load.unit_pressure[0];
+  EXPECT_LT(r.Norml2(), 1e-6 * s.load.unit_pressure[0].Norml2());
 }

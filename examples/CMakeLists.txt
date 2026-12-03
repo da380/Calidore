@@ -22,6 +22,7 @@ set(EXAMPLES
     equilibrium_stress          # AW10 minimum-norm / minimum-deviatoric equilibrium stress generators
     equilibrium_density         # density restoration: the feasibility functional driven to its floor
     fluid_reference_state       # a fluid core by its pressure profile: potential, loads, equilibrium stress, pressure datum
+    prestress_family            # the family of equilibrium stresses: a self-equilibrated lid stress and the response to a load
     prestress_loading           # does the deviatoric pre-stress matter for loading? (ellipse sweep)
     referential_elastogravity   # general referential problem vs the Eulerian one (self-benchmark)
     viscoelasticity             # ViscoelasticOperator driver

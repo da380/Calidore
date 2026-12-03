@@ -75,6 +75,7 @@ Options (defaults in brackets):
 
 #include "mfem.hpp"
 #include "Calidore.hpp"
+#include "radial_means.hpp"
 #include "visualisation.hpp"
 
 using namespace std;
@@ -126,60 +127,6 @@ class AdiabatProfile : public PressureProfile {
     return 1.0 - (b_ - 1.0) * rho_ * (c - c_) / kappa_;
   }
   real_t rho_, c_, kappa_, b_;
-};
-
-// Means over spherical shells: for each of the values a function gives
-// at a point, the integral over the elements of the given attributes,
-// binned by the radius, over the binned volume.
-struct RadialMeans {
-  int bins, values;
-  real_t r_max;
-  vector<real_t> weight, sum;
-
-  RadialMeans(int bins_, int values_, real_t r_max_)
-      : bins(bins_), values(values_), r_max(r_max_), weight(bins_ * values_, 0.0),
-        sum(bins_ * values_, 0.0) {}
-
-  // f(T, ip, out) fills `out`; `which` are the columns it fills.
-  template <typename F>
-  void Add(Mesh& mesh, const Array<int>& attributes, const vector<int>& which,
-           F&& f) {
-    Vector x(mesh.SpaceDimension()), out(static_cast<int>(which.size()));
-    for (int e = 0; e < mesh.GetNE(); e++) {
-      if (attributes.Find(mesh.GetAttribute(e)) < 0) {
-        continue;
-      }
-      auto* T = mesh.GetElementTransformation(e);
-      const auto& rule = IntRules.Get(T->GetGeometryType(), 6);
-      for (int q = 0; q < rule.GetNPoints(); q++) {
-        const auto& ip = rule.IntPoint(q);
-        T->SetIntPoint(&ip);
-        T->Transform(ip, x);
-        const int bin = min(bins - 1, static_cast<int>(x.Norml2() / r_max * bins));
-        const real_t w = ip.weight * T->Weight();
-        f(*T, ip, out);
-        for (size_t k = 0; k < which.size(); k++) {
-          weight[bin * values + which[k]] += w;
-          sum[bin * values + which[k]] += w * out(static_cast<int>(k));
-        }
-      }
-    }
-  }
-
-  void Reduce() {
-#ifdef MFEM_USE_MPI
-    MPI_Allreduce(MPI_IN_PLACE, weight.data(), bins * values,
-                  MPITypeMap<real_t>::mpi_type, MPI_SUM, MPI_COMM_WORLD);
-    MPI_Allreduce(MPI_IN_PLACE, sum.data(), bins * values,
-                  MPITypeMap<real_t>::mpi_type, MPI_SUM, MPI_COMM_WORLD);
-#endif
-  }
-
-  real_t Mean(int bin, int value) const {
-    const real_t w = weight[bin * values + value];
-    return w > 0.0 ? sum[bin * values + value] / w
-                   : numeric_limits<real_t>::quiet_NaN();
-  }
 };
 
 }  // namespace
@@ -298,7 +245,7 @@ int main(int argc, char* argv[]) {
   auto density_empty_c = potential.DensityCoefficient();
   // (The coefficient reads the problem's potential as it then is: bin it
   // now.)
-  RadialMeans means(bins, 6, r_outer);
+  examples::RadialMeans means(bins, 6, r_outer);
   Array<int> ball({1, 2, 3});
   GridFunctionCoefficient zeta_empty_c(&zeta_empty);
   means.Add(mesh, ball, {1, 3},

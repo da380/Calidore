@@ -10,7 +10,8 @@
   optimal datum against the weight of the mantle and against the serial
   problem's, no flux through the wall, the Stokes pressure against the
   mantle's hydrostatic pressure, and at a given datum the flux and the
-  stress norm against the serial problem's. The loads are folded through
+  stress norm against the serial problem's; and a self-equilibrated
+  stress made from a field that is not. The loads are folded through
   the parallel continuation and the datum's quadratic is made of sums
   over the ranks, which is what these runs exercise.
 */
@@ -66,7 +67,20 @@ real_t MantlePressure(const Radial& model, real_t r) {
 
 struct Numbers {
   real_t datum, hessian, flux, pressure_error, given_flux, given_norm;
+  real_t self_pairing, self_pressure;
 };
+
+// A smooth symmetric tensor field in balance with nothing in particular.
+void SmoothStress(const Vector& x, DenseMatrix& S) {
+  const int dim = x.Size();
+  S.SetSize(dim);
+  for (int i = 0; i < dim; i++) {
+    for (int k = i; k < dim; k++) {
+      S(i, k) = S(k, i) = std::sin(2.3 * x(0) + 1.1 * (i + k) + 0.3) *
+                          std::cos(1.7 * x(1) - 0.4 * i * k + 0.15);
+    }
+  }
+}
 
 // The same computation on serial or parallel classes.
 template <typename MeshT, typename SubMeshT, typename SpaceT>
@@ -106,6 +120,32 @@ Numbers Run(MeshT& parent, int dim, const Radial& model,
   ReferenceEquilibriumStress given(fes_u, fes_p, load, &data);
   n.given_flux = given.Fluxes()(0);
   n.given_norm = given.StressNorm();
+
+  // A self-equilibrated stress from a field that is not: its pairing
+  // with the displacements against the field's own, and the pressure of
+  // the part taken away.
+  MatrixFunctionCoefficient S(dim, SmoothStress);
+  SelfEquilibratedStress T0(fes_u, fes_p, S, nullptr, &stress.Solver());
+  const IntegrationRule* rule =
+      &IntRules.Get(body.GetNE() > 0 ? body.GetElementBaseGeometry(0)
+                                     : (dim == 2 ? Geometry::TRIANGLE
+                                                 : Geometry::TETRAHEDRON),
+                    6);
+  auto pairing = [&](MatrixCoefficient& M) {
+    auto form = Calidore::detail::MakeLinearForm(&fes_u);
+    form->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(M, rule));
+    form->Assemble();
+    Vector t(fes_u.GetTrueVSize());
+    if (const Operator* P = fes_u.GetProlongationMatrix()) {
+      P->MultTranspose(*form, t);
+    } else {
+      t = *form;
+    }
+    return std::sqrt(InnerProduct(MPI_COMM_WORLD, t, t));
+  };
+  n.self_pairing = pairing(T0) / pairing(S);
+  n.self_pressure = T0.Pressure().ComputeL2Error(zero);
   return n;
 }
 
@@ -139,6 +179,11 @@ void RunCase(int dim) {
         label + ": the flux at a given datum against the serial problem's");
   Check(par.given_norm / ser.given_norm - 1.0, 1e-6,
         label + ": the stress norm at a given datum against the serial "
+                "problem's");
+  Check(par.self_pairing, 1e-6,
+        label + ": a self-equilibrated stress pairs with no displacement");
+  Check(par.self_pressure / ser.self_pressure - 1.0, 1e-6,
+        label + ": the part taken from the field against the serial "
                 "problem's");
 }
 
