@@ -168,6 +168,8 @@ if(USE_MPI)
     target_link_libraries(TestMonolithicBorderPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestProfileBorderPar TestProfileBorderPar.cpp)
     target_link_libraries(TestProfileBorderPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestReferencePotentialPar TestReferencePotentialPar.cpp)
+    target_link_libraries(TestReferencePotentialPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestSphericalHarmonicsPar TestSphericalHarmonicsPar.cpp)
     target_link_libraries(TestSphericalHarmonicsPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestEquilibriumFiguresPar TestEquilibriumFiguresPar.cpp)
@@ -321,6 +323,9 @@ if(USE_MPI)
         add_test(NAME TestProfileBorderPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestProfileBorderPar>)
+        add_test(NAME TestReferencePotentialPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestReferencePotentialPar>)
         add_test(NAME TestSphericalHarmonicsPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestSphericalHarmonicsPar>)
@@ -552,6 +557,10 @@ gtest_discover_tests(TestMonolithicBorder)
 add_executable(TestProfileBorder TestProfileBorder.cpp)
 target_link_libraries(TestProfileBorder PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestProfileBorder)
+
+add_executable(TestReferencePotential TestReferencePotential.cpp)
+target_link_libraries(TestReferencePotential PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestReferencePotential)
 
 add_executable(TestSlipInterface TestSlipInterface.cpp)
 target_link_libraries(TestSlipInterface PRIVATE Calidore gtest_main)

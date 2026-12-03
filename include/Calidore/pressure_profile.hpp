@@ -1,0 +1,142 @@
+/**
+ * @file pressure_profile.hpp
+ * @brief The pressure profile of a hydrostatic fluid region: the fluid's
+ * pressure, density and the derivative of its density as functions of the
+ * level of the potential.
+ *
+ * In a fluid at rest the pressure and the density are constant on the
+ * level surfaces of the potential @f$\Phi@f$, and with @f$c = \Phi@f$ the
+ * level
+ * @f[
+ *   p = \Pi(c), \qquad \hat\rho(c) = -\Pi'(c), \qquad
+ *   \hat\rho'(c) = -\Pi''(c).
+ * @f]
+ * A profile gives the three as exact derivatives of one another, so that
+ * an energy, a residual and a tangent built on them are too. The density
+ * is by level, not by position: the mass of the region is a result of
+ * the equilibrium, and the additive constant of the pressure (the datum)
+ * changes nothing else.
+ */
+
+#pragma once
+
+#include <vector>
+
+#include "mfem.hpp"
+
+namespace Calidore {
+
+/** @brief The pressure profile of a hydrostatic fluid region. */
+class PressureProfile {
+ public:
+  virtual ~PressureProfile() = default;
+
+  /** @brief The pressure at the level @p c without its datum. */
+  virtual mfem::real_t Pressure0(mfem::real_t c) const = 0;
+  /** @brief The density @f$\hat\rho = -d\Pi/dc@f$ at the level @p c. */
+  virtual mfem::real_t Density(mfem::real_t c) const = 0;
+  /** @brief @f$d\hat\rho/dc@f$ at the level @p c. */
+  virtual mfem::real_t DensityDerivative(mfem::real_t c) const = 0;
+
+  /** @brief The pressure at the level @p c. */
+  mfem::real_t Pressure(mfem::real_t c) const { return Pressure0(c) + datum_; }
+  /** @brief Sets the additive constant of the pressure. */
+  void SetDatum(mfem::real_t datum) { datum_ = datum; }
+  mfem::real_t Datum() const { return datum_; }
+
+ private:
+  mfem::real_t datum_ = 0.0;
+};
+
+/** @brief A homogeneous incompressible fluid: the pressure is linear in
+ * the level, @f$\Pi_0 = -\rho\,(c - c_{\mathrm{ref}})@f$. */
+class UniformDensityProfile : public PressureProfile {
+ public:
+  explicit UniformDensityProfile(mfem::real_t rho, mfem::real_t c_ref = 0.0)
+      : rho_(rho), c_ref_(c_ref) {}
+  mfem::real_t Pressure0(mfem::real_t c) const override {
+    return -rho_ * (c - c_ref_);
+  }
+  mfem::real_t Density(mfem::real_t) const override { return rho_; }
+  mfem::real_t DensityDerivative(mfem::real_t) const override { return 0.0; }
+
+ private:
+  mfem::real_t rho_, c_ref_;
+};
+
+/**
+ * @brief A table of the density against the level.
+ *
+ * Within the table the density is the @f$C^1@f$ piecewise cubic (Hermite)
+ * through the table's values, the pressure its exact antiderivative (zero
+ * at the lowest level of the table) and @f$\hat\rho'@f$ its exact
+ * derivative.
+ *
+ * Beyond either end the profile is continued along the neutral adiabat
+ * through the end point @f$(c_e, \rho_e, \hat\rho'_e)@f$ with a bulk
+ * modulus linear in the pressure,
+ * @f[
+ *   \kappa = \kappa_e + b\,(p - p_e), \qquad
+ *   \kappa_e = -\rho_e^2 / \hat\rho'_e,
+ * @f]
+ * for which, with @f$y = 1 - (b-1)\,\rho_e\,(c - c_e)/\kappa_e@f$,
+ * @f[
+ *   \hat\rho = \rho_e\, y^{1/(b-1)}, \qquad
+ *   \Pi = \Pi_e + \frac{\kappa_e}{b}\bigl(y^{b/(b-1)} - 1\bigr),
+ * @f]
+ * and the density is zero where @f$y \le 0@f$: the continuation above
+ * the table ends at a free surface of the fluid at a finite level. A
+ * potential whose levels in the region are all above it leaves the
+ * region empty (see ReferencePotential). The parameter @f$b@f$ at each
+ * end is the one that fits @f$\hat\rho'@f$ over the last fiftieth of the
+ * table, kept within @f$[1.01, 10]@f$, unless given by
+ * SetContinuation(). Where @f$\hat\rho'_e \ge 0@f$ the density is
+ * continued as a constant.
+ *
+ * A table made from a radial model is better sampled evenly in the
+ * square of the radius than in the radius, the level being quadratic in
+ * the radius at the centre.
+ */
+class TabulatedProfile : public PressureProfile {
+ public:
+  /** @brief From levels, strictly increasing, and the density at each;
+   * the derivative at the nodes is by differences of the table. */
+  TabulatedProfile(std::vector<mfem::real_t> levels,
+                   std::vector<mfem::real_t> density);
+
+  /** @brief With @f$d\hat\rho/dc@f$ given at the nodes. */
+  TabulatedProfile(std::vector<mfem::real_t> levels,
+                   std::vector<mfem::real_t> density,
+                   std::vector<mfem::real_t> derivative);
+
+  /** @brief Sets the pressure derivative of the bulk modulus of the
+   * continuation below and above the table. Each must exceed one. */
+  void SetContinuation(mfem::real_t b_lower, mfem::real_t b_upper);
+  mfem::real_t ContinuationLower() const { return b_[0]; }
+  mfem::real_t ContinuationUpper() const { return b_[1]; }
+
+  mfem::real_t LowestLevel() const { return c_.front(); }
+  mfem::real_t HighestLevel() const { return c_.back(); }
+  /** @brief The level at and above which the density is zero: the free
+   * surface of the continuation above the table; infinite when the
+   * density is continued as a constant there. */
+  mfem::real_t SurfaceLevel() const;
+
+  mfem::real_t Pressure0(mfem::real_t c) const override { return Eval(c, 0); }
+  mfem::real_t Density(mfem::real_t c) const override { return Eval(c, 1); }
+  mfem::real_t DensityDerivative(mfem::real_t c) const override {
+    return Eval(c, 2);
+  }
+
+ private:
+  mfem::real_t EndDerivative(int i, int j, int k) const;
+  void Finish();
+  // which: 0 the pressure, 1 the density, 2 its derivative.
+  mfem::real_t Eval(mfem::real_t c, int which) const;
+  mfem::real_t Beyond(mfem::real_t c, int e, int end, int which) const;
+
+  std::vector<mfem::real_t> c_, rho_, d_, I_;
+  mfem::real_t b_[2] = {4.0, 4.0};
+};
+
+}  // namespace Calidore

@@ -1,0 +1,246 @@
+/**
+ * @file reference_potential.hpp
+ * @brief The equilibrium potential of a body whose fluid regions are
+ * hydrostatic with given pressure profiles.
+ *
+ * With the density of the solid parts @f$S@f$ given by position and that
+ * of each fluid region @f$\Omega@f$ by the level of the potential
+ * (PressureProfile), the potential @f$\zeta@f$ solves the semilinear
+ * problem
+ * @f[
+ *   \int \nabla\zeta\cdot\nabla\chi\,dV + \langle \mathrm{DtN}\,\zeta,
+ *   \chi\rangle + 4\pi G\Bigl[\int_S \rho\,\chi\,dV
+ *   + \int_\Omega \hat\rho(\zeta)\,\chi\,dV\Bigr] = 0
+ * @f]
+ * for every test function @f$\chi@f$, which is the stationarity of
+ * @f[
+ *   \tfrac12\int|\nabla\zeta|^2\,dV + \tfrac12\langle\mathrm{DtN}\,\zeta,
+ *   \zeta\rangle + 4\pi G\Bigl[\int_S\rho\,\zeta\,dV
+ *   - \int_\Omega\Pi(\zeta)\,dV\Bigr].
+ * @f]
+ * It is solved by Newton's method, whose tangent adds
+ * @f$4\pi G\int_\Omega\hat\rho'(\zeta)\,\phi\,\chi\,dV@f$ to the Laplace
+ * form. The mass of each fluid region is a result.
+ *
+ * **The start, and the empty region.** The problem can have more than
+ * one solution. Where a profile's density reaches zero at a finite level
+ * (the free surface of TabulatedProfile's continuation), the potential
+ * of the solid parts alone, with a region left empty, is a solution
+ * whenever every level it gives the region is above that surface; and
+ * Newton's method from a poor start finds it. The solve therefore has no
+ * default start: one is given by SetStart() or
+ * SetStartFromDensities(), and the potential of any reasonable guess of
+ * the body's density serves. After the solve each region is examined,
+ * and a result in which the density of a region vanishes anywhere is
+ * refused unless ReferencePotentialOptions::allow_unfilled is set.
+ *
+ * **Two dimensions.** The constant is null for the DtN operator and the
+ * level has no absolute origin. The mean of the potential on the outer
+ * circle is given (ReferencePotentialOptions::boundary_mean) and the
+ * equation holds for the test functions of zero mean there; the
+ * multiplier of the condition is the monopole's flux.
+ *
+ * **A mapped body.** With a mapping @f$\boldsymbol\xi@f$ of the mesh onto
+ * the body (the identity on the outer sphere) the forms are pulled back:
+ * the Laplace form with @f$J F^{-1}F^{-T}@f$ and the fluid's terms with
+ * @f$J@f$. The solid's density is then per unit volume of the mesh, as
+ * in the referential classes; the fluid's is the physical one, a
+ * function of the level.
+ *
+ * Every form is on one quadrature rule, of order @f$2p@f$ plus the
+ * excess given at construction. That makes the energy,
+ * the residual and the tangent derivatives of one another, and a mapped
+ * problem with its mapping interpolated on the mesh's nodes the same
+ * discrete problem as the one on the moved mesh.
+ */
+
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include "mfem.hpp"
+#include "Calidore/mappings.hpp"
+#include "Calidore/poisson.hpp"
+#include "Calidore/pressure_profile.hpp"
+
+namespace Calidore {
+
+/** @brief A fluid region of a ReferencePotential. */
+struct ProfileRegion {
+  /// Domain attributes of the region.
+  mfem::Array<int> attributes;
+  /// The region's profile; not owned.
+  const PressureProfile* profile = nullptr;
+};
+
+/** @brief Options of a ReferencePotential. */
+struct ReferencePotentialOptions {
+  /// Newton stops when the correction is this small relative to the
+  /// potential (norms of the true dofs).
+  mfem::real_t newton_rel_tol = 1e-11;
+  int newton_max = 30;
+  /// Of the conjugate gradients of each Newton step.
+  mfem::real_t linear_rel_tol = 1e-12;
+  int linear_max = 10000;
+  /// Two dimensions: the mean of the potential on the outer circle.
+  mfem::real_t boundary_mean = 0.0;
+  /// Accept a solution in which the density of a fluid region vanishes
+  /// somewhere: a region that is empty or partly empty.
+  bool allow_unfilled = false;
+  /// 1 prints each Newton step on the root.
+  int print_level = 0;
+};
+
+/** @brief What a ReferencePotential found in one fluid region. */
+struct ProfileRegionReport {
+  mfem::real_t mass = 0.0;
+  mfem::real_t volume = 0.0;
+  /// The volume on which the density is zero.
+  mfem::real_t empty_volume = 0.0;
+  /// The range of the level over the region.
+  mfem::real_t lowest_level = 0.0, highest_level = 0.0;
+  bool Filled() const { return empty_volume == 0.0; }
+};
+
+/** @brief The record of ReferencePotential::Solve(). */
+struct ReferencePotentialReport {
+  /// Newton's method met its tolerance.
+  bool converged = false;
+  /// The density vanishes nowhere in any fluid region.
+  bool filled = false;
+  /// Relative size of each Newton correction.
+  std::vector<mfem::real_t> corrections;
+  /// Norm of the residual before each step and, if converged, after the
+  /// last.
+  std::vector<mfem::real_t> residuals;
+  /// Conjugate-gradient iterations of each step.
+  std::vector<int> linear_iterations;
+  /// One per region, in the order given.
+  std::vector<ProfileRegionReport> regions;
+};
+
+/**
+ * @brief The equilibrium potential of a body with hydrostatic fluid
+ * regions given by profile. See the file's description.
+ *
+ * Serial or parallel by the space given.
+ */
+class ReferencePotential {
+ public:
+  /**
+   * @param fes The potential's space, on the whole mesh (the body and
+   * its buffer, with a spherical outer boundary).
+   * @param rho_solid The density of the solid parts; read outside the
+   * fluid regions only, where it must vanish in the buffer. Per unit
+   * volume of the mesh when there is a mapping.
+   * @param regions The fluid regions.
+   * @param G The gravitational constant.
+   * @param dtn_degree The degree of the DtN operator's harmonics.
+   * @param map A mapping of the mesh onto the body, or null. Not owned.
+   * @param quadrature_excess Every form is on the rule of order 2p plus
+   * this.
+   */
+  ReferencePotential(mfem::FiniteElementSpace& fes,
+                     mfem::Coefficient& rho_solid,
+                     std::vector<ProfileRegion> regions, mfem::real_t G,
+                     int dtn_degree, Diffeomorphism* map = nullptr,
+                     int quadrature_excess = 2);
+  ~ReferencePotential();
+
+  ReferencePotentialOptions& Options() { return options_; }
+  const ReferencePotentialOptions& Options() const { return options_; }
+
+  /** @brief Starts the solve from a given potential. */
+  void SetStart(const mfem::GridFunction& potential);
+  void SetStart(mfem::Coefficient& potential);
+  /** @brief Starts the solve from the potential of the solid parts with
+   * each fluid region at a uniform density, one for each region in the
+   * order given: a rough value of the region's mean density is enough. */
+  void SetStartFromDensities(const mfem::Vector& fluid_density);
+
+  /** @brief Newton's method from the start given. True when it converged
+   * and every region is filled, or is allowed not to be; Report() has
+   * the rest. */
+  [[nodiscard]] bool Solve();
+  const ReferencePotentialReport& Report() const { return report_; }
+
+  /** @brief The potential held: the start, then the result of Solve(). */
+  const mfem::GridFunction& Potential() const { return *zeta_; }
+
+  /** @brief @f$4\pi G@f$ times the functional of the file's description
+   * at the potential held. */
+  mfem::real_t Energy() const;
+  /** @brief The first variation of Energy() on the true dofs. With
+   * @p compatible, in two dimensions, less the monopole's flux through
+   * the outer circle: what the equation for test functions of zero mean
+   * there leaves. */
+  void Residual(mfem::Vector& r, bool compatible = true) const;
+  /** @brief The tangent's action at the potential held, on true dofs. */
+  void TangentMult(const mfem::Vector& x, mfem::Vector& y);
+
+  /** @brief What the potential held gives one region. */
+  ProfileRegionReport Examine(int region) const;
+  /** @brief The mass of the whole body at the potential held. */
+  mfem::real_t TotalMass() const;
+
+  /** @brief The density of the whole body at the potential held: the
+   * solid's, and each fluid's at the level (times @f$J@f$ when there is
+   * a mapping). It reads the problem's potential as it then is, and
+   * must not outlive the problem. */
+  std::unique_ptr<mfem::Coefficient> DensityCoefficient() const;
+  /** @brief @f$d\hat\rho/dc@f$ at the level in the fluid regions and
+   * zero elsewhere; as DensityCoefficient(). */
+  std::unique_ptr<mfem::Coefficient> DensityDerivativeCoefficient() const;
+
+  /** @brief The inner product of two true-dof vectors, over the ranks. */
+  mfem::real_t Dot(const mfem::Vector& a, const mfem::Vector& b) const;
+
+ private:
+  class Projected;
+
+  bool Root() const;
+  const mfem::IntegrationRule* Rule() const;
+  mfem::BilinearFormIntegrator* NewDiffusion() const;
+  void ToTrue(const mfem::Vector& on_dofs, mfem::Vector& on_true) const;
+  void Load(mfem::Coefficient& c, mfem::Vector& on_true) const;
+  mfem::real_t Integral(mfem::Coefficient& c) const;
+  void AssembleTangent();
+  int SolveLinear(const mfem::Operator& A, const mfem::Vector& b,
+                  mfem::Vector& x) const;
+  void FixBoundaryMean();
+
+  mfem::FiniteElementSpace* fes_;
+#ifdef MFEM_USE_MPI
+  mfem::ParFiniteElementSpace* pfes_ = nullptr;
+#endif
+  mfem::Coefficient* rho_solid_;
+  std::vector<ProfileRegion> regions_;
+  std::vector<const PressureProfile*> by_attribute_;
+  mfem::real_t four_pi_G_;
+  Diffeomorphism* map_;
+  int dim_ = 0;
+  int quadrature_excess_;
+  mfem::Array<int> fluid_marker_;
+  bool started_ = false;
+  ReferencePotentialOptions options_;
+  ReferencePotentialReport report_;
+
+  std::unique_ptr<mfem::GridFunction> zeta_;
+  std::unique_ptr<mfem::BilinearForm> k_, ks_, j_;
+  mfem::OperatorHandle K_, Ks_, J_;
+  std::unique_ptr<mfem::ConstantCoefficient> eps_;
+  std::unique_ptr<mfem::Solver> prec_;
+  std::unique_ptr<PoissonDtNOperator> dtn_;
+#ifdef MFEM_USE_MPI
+  std::unique_ptr<mfem::RAPOperator> rap_;
+#endif
+  const mfem::Operator* dtn_op_ = nullptr;
+  std::unique_ptr<mfem::Coefficient> drho_;
+  std::unique_ptr<mfem::ProductCoefficient> scaled_;
+  std::unique_ptr<mfem::SumOperator> tangent_, laplace_;
+  mfem::Vector ones_, outer_;
+  mfem::real_t outer_length_ = 0.0;
+};
+
+}  // namespace Calidore
