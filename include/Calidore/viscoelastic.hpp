@@ -91,29 +91,54 @@ inline void BackwardEulerWeights(mfem::real_t h, mfem::real_t& e,
  * geometry, with the Galerkin strain map; the per-step strain is then
  * always evaluated on the whole mesh.
  *
- * **Collocation.** When the forms take a named rule (the problem's
- * quadrature_excess under SetMatrixFree(), or the constructor's), the
- * mesh is of quadrilaterals or hexahedra and the internal order is left
- * to the operator, the internal space is the Gauss-Legendre L2 space
- * whose nodes are the points of the stiffness's rule: of order n - 1 for
- * the n = p + 1 + excess / 2 points a direction of the rule of order
- * 2 p + excess. B and the L2 mass are integrated by that rule. The mass
- * is then diagonal, the Galerkin strain map is the strain at the points
- * (the two strain maps coincide), the weights of the effective modulus
- * are read by the stiffness at the nodes they are defined at, and the
- * elimination of the new internal variables is exact
+ * **Collocation.** When the forms take a named rule, the mesh is of one
+ * element geometry (quadrilaterals, hexahedra, triangles or tetrahedra)
+ * and the internal order is left to the operator, the internal variables
+ * are held at the points of the stiffness's rule, that of order
+ * 2 p + excess. On quadrilaterals and hexahedra the internal space is the
+ * Gauss-Legendre L2 space whose nodes are those points (of order n - 1
+ * for the n = p + 1 + excess / 2 points a direction); on triangles and
+ * tetrahedra it is the space of RuleNodalElement, made for the rule. B
+ * and the L2 mass are integrated by that rule. The mass is then
+ * diagonal, the Galerkin strain map is the strain at the points (the two
+ * strain maps coincide), the weights of the effective modulus are read
+ * by the stiffness at the nodes they are defined at, and the elimination
+ * of the new internal variables is exact
  * (@f$B^T \beta C D = K(\beta C)@f$ to rounding) whatever the geometry
- * and however the relaxation times vary: the internal variables are in
- * effect held at the quadrature points. The state is then tied to the
- * rule. Under a problem that holds its stiffness with no matrix on that
- * rule, a change of the effective modulus (a new step size, a return to
- * the unrelaxed operator) is then written into the operator's data at
- * the points and nothing is assembled again
- * (RefreshesModuliAtPoints()). (A rule named at the constructor that is not the rule of the
- * problem's stiffness gives the nodes and the diagonal mass, but not
- * the exact elimination.) Not collocated (simplices; the integrators' own rules; a given
- * internal order), a named rule gives B the rule of order
- * p + p' + excess and leaves the mass its own.
+ * and however the relaxation times vary. The state is then tied to the
+ * rule.
+ *
+ * It matters to the order of the time stepping. Where the elimination is
+ * not exact (below), the equilibrium a step solves differs from that of
+ * the system Mult() defines by the projection error of the internal
+ * space times dt / tau, and every implicit scheme is then first order in
+ * the step whatever its own order, with a small constant (measured on
+ * tetrahedra of order 2: all of the exponential trapezoid, the midpoint
+ * rule and the SDIRK solvers first order; collocated, each at its own).
+ *
+ * The rule is named: at the constructor; by a problem that holds its
+ * stiffness with no matrix (SetMatrixFree()'s quadrature_excess); by a
+ * problem whose assembled stiffness has been put on one
+ * (LinearQuasiStaticProblemBase::SetStiffnessQuadrature()); and, by
+ * default, by the operator itself, which on a mesh of one element
+ * geometry with the internal order left to it puts the problem's
+ * assembled stiffness on the rule of excess kDefaultExcess. That is a
+ * change to the problem (its elastic solves are on that rule from then
+ * on); kOwnRules at the constructor leaves the problem alone and the
+ * internal variables in the L2 space of the default order, not
+ * collocated. An operator made as a twin's (the second constructor) puts
+ * the twin's assembled stiffness on the rule of the first's problem.
+ *
+ * Under a problem that holds its stiffness with no matrix on the rule, a
+ * change of the effective modulus (a new step size, a return to the
+ * unrelaxed operator) is written into the operator's data at the points
+ * and nothing is assembled again (RefreshesModuliAtPoints()). (A rule
+ * named at the constructor that is not the rule of the problem's
+ * stiffness gives the nodes and the diagonal mass, but not the exact
+ * elimination.) Not collocated (a mesh of more than one geometry, prisms
+ * or pyramids; the integrators' own rules; a given internal order), a
+ * named rule gives B the rule of order p + p' + excess and leaves the
+ * mass its own.
  *
  * **State-dependent relaxation times.** A branch may carry a RelaxationLaw
  * (Rheology::Law(k)), @f$\tau_k = \tau_{k0} F_k(\varepsilon, \sigma, m_k)@f$
@@ -174,23 +199,27 @@ class ViscoelasticOperator : public mfem::TimeDependentOperator {
    * integrators' own rules. */
   static constexpr int kProblemRule = -2;
   static constexpr int kOwnRules = -1;
+  /** @brief The excess of the rule an assembled stiffness is put on by
+   * default (see the constructor). */
+  static constexpr int kDefaultExcess = 0;
 
   /**
    * @param problem The quasi-static problem; must outlive this operator.
    * @param internal_order Polynomial order of the L2 internal-variable
-   * spaces; < 0 means the smallest order resolving eps(u) exactly:
-   * displacement order - 1 on simplices, the displacement order on
-   * tensor-product elements. With an exactly resolving order the Galerkin
-   * strain map is the identity on representable strains, the two strain
-   * maps coincide, and the effective-modulus elimination is exact.
+   * spaces; < 0 leaves it to the operator: collocated where it can be
+   * (see the class description), else the smallest order resolving
+   * eps(u) on straight elements, displacement order - 1 on simplices
+   * and the displacement order on tensor-product elements.
    * @param map The strain map u -> d at the internal-variable nodes.
    * @param coupling How B is held (see the class description).
    * @param quadrature_excess The rule of the operator's forms:
-   * kProblemRule (default), kOwnRules, or a number e not negative for
-   * the rules of order 2 p + e of MatrixFreePMultigrid::Options::
-   * quadrature_excess, whatever the problem does. With a rule so named,
-   * on quadrilaterals or hexahedra, and @p internal_order negative, the
-   * internal variables are collocated (see the class description).
+   * kProblemRule (default: the problem's, and where an assembled
+   * problem names none and the internal variables can be collocated,
+   * the rule of excess kDefaultExcess, which the problem's stiffness is
+   * then put on), kOwnRules (the integrators' own; never collocated),
+   * or a number e not negative for the rules of order 2 p + e of
+   * MatrixFreePMultigrid::Options::quadrature_excess, whatever the
+   * problem does.
    */
   ViscoelasticOperator(LinearQuasiStaticProblem& problem,
                        int internal_order = -1,

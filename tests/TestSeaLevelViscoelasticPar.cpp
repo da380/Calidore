@@ -157,6 +157,8 @@ void RunCase(int order, const std::string& label) {
 
   // 1. Instantaneous Maxwell response == elastic water-load solve.
   auto pe = make_problem(elastic, false);
+  // The rule the viscoelastic operator puts its problem's stiffness on.
+  pe->SetStiffnessQuadrature(ViscoelasticOperator::kDefaultExcess);
   pe->AssembleForce(0.0);
   Check(pe->Solve() ? 0.0 : 1.0, 0.0, label + ": elastic solve");
   auto pv = make_problem(maxwell, false);

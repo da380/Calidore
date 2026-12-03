@@ -155,7 +155,7 @@ bool SecondOrderAdjointSolver::RunStatic() {
               "only.");
   ResolveSlots(*adjoint_);
   ModuliBornForce born(twin_.DisplacementSpace(), v_,
-                       twin_.Rheology().NumBranches());
+                       twin_.Rheology().NumBranches(), twin_.StiffnessRule());
   for (int i = 0; i < force_->NumObservations(); i++) {
     const real_t t = force_->ObservationTime(i);
     adjoint_->AssembleForce(t);
@@ -263,7 +263,8 @@ bool SecondOrderAdjointSolver::RunEvolution() {
   auto udag_imp = detail::MakeGridFunction(&prob.DisplacementSpace());
   auto wdag_imp = detail::MakeGridFunction(&twin_.DisplacementSpace());
   Vector dbuf, mbuf;
-  ModuliBornForce born(twin_.DisplacementSpace(), v_, nb);
+  ModuliBornForce born(twin_.DisplacementSpace(), v_, nb,
+                       twin_.StiffnessRule());
 
   ExponentialTrapezoidSolver ode;
   ode.Init(op);

@@ -111,8 +111,13 @@ void GravitatingBall() {
     if (route == 2) {
       p.SetMatrixFree(true);
     }
+    // The integrators' own rules on every route (left to itself the
+    // operator puts an assembled stiffness on a named rule and holds the
+    // internal variables at its points, which is another discretisation
+    // from that of the routes with no matrix on their own rules).
     VO op(p, -1, VO::StrainMap::Galerkin,
-          route == 1 ? VO::Coupling::MatrixFree : VO::Coupling::Auto);
+          route == 1 ? VO::Coupling::MatrixFree : VO::Coupling::Auto,
+          VO::kOwnRules);
     Check(op.MatrixFreeCoupling() == (route != 0) ? 0.0 : 1.0, 0.0,
           label + ": B held as expected, route " + std::to_string(route));
     Check(op.Collocated() ? 1.0 : 0.0, 0.0, label + ": not collocated");
@@ -207,7 +212,8 @@ struct BodyRun {
 // the unrelaxed operator's for the new state.
 BodyRun RunBody(ParFiniteElementSpace& fes, const Calidore::Rheology& rheology,
                 int excess, bool matrix_free, int internal_order,
-                VO::Coupling coupling, const std::string& label) {
+                VO::Coupling coupling, const std::string& label,
+                int op_rule = VO::kProblemRule) {
   VectorFunctionCoefficient pull(3, Pull);
   Array<int> all(fes.GetMesh()->bdr_attributes.Max());
   all = 1;
@@ -218,7 +224,7 @@ BodyRun RunBody(ParFiniteElementSpace& fes, const Calidore::Rheology& rheology,
     p.SetMatrixFree(true, options);
   }
   p.SetRelTol(1e-12);
-  VO op(p, internal_order, VO::StrainMap::Galerkin, coupling);
+  VO op(p, internal_order, VO::StrainMap::Galerkin, coupling, op_rule);
   BodyRun run;
   run.collocated = op.Collocated();
   run.matrix_free_coupling = op.MatrixFreeCoupling();
@@ -272,7 +278,13 @@ void CurvedHexahedra() {
   FunctionCoefficient mu(BodyRigidity), tau(BodyTime);
   auto maxwell = IsotropicMaxwellRheology::Maxwell(3, kappa, mu, tau);
 
-  const auto assembled =
+  // Assembled: on the integrators' own rules (the reference of the
+  // routes with no matrix on theirs), and as the operator makes it when
+  // left to itself, on a named rule with the internal variables at its
+  // points.
+  const auto assembled = RunBody(fes, maxwell, -1, false, -1,
+                                 VO::Coupling::Auto, label, VO::kOwnRules);
+  const auto assembled_default =
       RunBody(fes, maxwell, -1, false, -1, VO::Coupling::Auto, label);
   const auto own_rules =
       RunBody(fes, maxwell, -1, true, -1, VO::Coupling::Auto, label);
@@ -294,6 +306,14 @@ void CurvedHexahedra() {
 
   Check(collocated.collocated && wider.collocated ? 0.0 : 1.0, 0.0,
         label + ": collocated with a named rule");
+  Check(assembled_default.collocated && !assembled_default.moduli_at_points
+            ? 0.0
+            : 1.0,
+        0.0, label + ": assembled, collocated by default");
+  Check(assembled_default.misfit, 1e-9,
+        label + ": the elimination, assembled and collocated");
+  Check(Worst(assembled_default.history, assembled.history), 2e-3,
+        label + ": the history, assembled and collocated");
   Check(order_given.collocated ? 1.0 : 0.0, 0.0,
         label + ": not collocated with the order given");
   // The effective modulus and the returns to the unrelaxed one (the
@@ -343,8 +363,14 @@ void CurvedHexahedra() {
   regions[1].rheology = &maxwell;
   CompositeRheology composite(3, regions);
   const std::string two = label + ", two regions";
-  const auto composite_assembled =
+  const auto composite_assembled = RunBody(
+      fes, composite, -1, false, -1, VO::Coupling::Auto, two, VO::kOwnRules);
+  const auto composite_default =
       RunBody(fes, composite, -1, false, -1, VO::Coupling::Auto, two);
+  Check(composite_default.collocated ? 0.0 : 1.0, 0.0,
+        two + ": assembled, collocated by default");
+  Check(composite_default.misfit, 1e-9,
+        two + ": the elimination, assembled and collocated");
   const auto composite_own =
       RunBody(fes, composite, -1, true, -1, VO::Coupling::Auto, two);
   const auto composite_collocated =

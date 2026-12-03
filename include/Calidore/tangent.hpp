@@ -83,8 +83,10 @@ struct TangentDirection {
  */
 class ModuliBornForce {
  public:
+  /** @p rule: the stiffness's when it is on a named one
+   * (LinearQuasiStaticProblem::StiffnessRule()), else null. */
   ModuliBornForce(mfem::FiniteElementSpace& fes, const TangentDirection& dir,
-                  int num_branches);
+                  int num_branches, const mfem::IntegrationRule* rule = nullptr);
   bool Empty() const { return !form_; }
   /** @brief f += -dK u (L-vector layout). */
   void AddTo(const mfem::GridFunction& u, mfem::Vector& f);
@@ -160,6 +162,23 @@ class TangentTrajectory {
   std::vector<mfem::Vector> m_, omega_;
   std::vector<mfem::real_t> uniform_;
   std::vector<std::unique_ptr<mfem::GridFunction>> u_, phi_;
+};
+
+/**
+ * @brief The stages of a tangent run by an implicit Runge-Kutta solver
+ * (TangentViscoelasticOperator::RunStages()): for every step and stage,
+ * the tangent of the state the stage started from and of the stage's
+ * displacement. What the second-order adjoint by stages reads beside the
+ * tangent's nodes. Filled when handed to
+ * TangentViscoelasticOperator::SetStageRecord() before the run.
+ */
+struct TangentStageRecord {
+  std::vector<std::vector<mfem::Vector>> state;
+  std::vector<std::vector<std::unique_ptr<mfem::GridFunction>>> u;
+  void Clear() {
+    state.clear();
+    u.clear();
+  }
 };
 
 /**
@@ -275,6 +294,9 @@ class TangentViscoelasticOperator : public ViscoelasticOperator {
    */
   bool RunStages(StageTrajectory& forward, mfem::ODESolver& solver,
                  TangentTrajectory& out);
+  /** @brief Keep the stages of the next RunStages() in @p record (null:
+   * keep none). */
+  void SetStageRecord(TangentStageRecord* record) { stage_record_ = record; }
   /** @brief Prepare the sources of stage @p i of @p stages, of step
    * @p h, engaging the effective modulus of the stage (as PrepareStep()
    * does for a trapezoid step); ComputeSources(stages, i, true, ...) and
@@ -333,6 +355,7 @@ class TangentViscoelasticOperator : public ViscoelasticOperator {
   mfem::real_t step_dt_ = 0.0;
   Scheme step_scheme_ = Scheme::None;
   TangentData* stage_data_ = nullptr;  ///< see BeginStages()
+  TangentStageRecord* stage_record_ = nullptr;
   int stage_cursor_ = 0;
   TangentData* data_ = nullptr;
   bool in_step_ = false;

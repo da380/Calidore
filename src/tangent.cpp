@@ -27,7 +27,8 @@ bool TangentDirection::HasElasticModuli() const {
 
 ModuliBornForce::ModuliBornForce(FiniteElementSpace& fes,
                                  const TangentDirection& dir,
-                                 int num_branches) {
+                                 int num_branches,
+                                 const IntegrationRule* rule) {
   if (!dir.HasElasticModuli()) {
     return;
   }
@@ -54,6 +55,9 @@ ModuliBornForce::ModuliBornForce(FiniteElementSpace& fes,
   if (dmu) {
     form_->AddDomainIntegrator(
         new ElasticityIntegrator(*dmu, -2.0 / dim, 1.0));
+  }
+  for (auto* integrator : *form_->GetDBFI()) {
+    integrator->SetIntRule(rule);
   }
   form_->Assemble();
   form_->Finalize();
@@ -154,6 +158,10 @@ void VerifyDerivativeRoute(LinearQuasiStaticProblem& twin,
                                   tw->MatrixFreeOptions().quadrature_excess),
               who << ": the twin must hold its stiffness as the forward "
                      "problem does (SetMatrixFree and its rule).");
+  MFEM_VERIFY(!fwd || !tw ||
+                  fwd->StiffnessQuadrature() == tw->StiffnessQuadrature(),
+              who << ": the twin's assembled stiffness must be on the rule "
+                     "of the forward problem's (SetStiffnessQuadrature).");
   // The Born forces are the derivative of the stiffness as it is held:
   // on a named rule, that is known only with the moduli at its points.
   MFEM_VERIFY(!fwd_mf || fwd->MatrixFreeOptions().quadrature_excess < 0 ||
@@ -308,7 +316,7 @@ void TangentViscoelasticOperator::SetDirection(const TangentDirection& dir) {
     sample_nodes(dir.mu_longterm, dmu_inf_node_);
   } else {
     born_ = std::make_unique<ModuliBornForce>(problem_.DisplacementSpace(),
-                                              dir, K);
+                                              dir, K, problem_.StiffnessRule());
   }
   born_eff_.reset();
   born_eff_dt_ = -1.0;
@@ -408,6 +416,9 @@ void TangentViscoelasticOperator::BuildEffectiveBorn() {
   if (dmu) {
     born_eff_->AddDomainIntegrator(
         new ElasticityIntegrator(*dmu, -2.0 / dim, 1.0));
+  }
+  for (auto* integrator : *born_eff_->GetDBFI()) {
+    integrator->SetIntRule(problem_.StiffnessRule());
   }
   born_eff_->Assemble();
   born_eff_->Finalize();
@@ -668,6 +679,16 @@ void TangentViscoelasticOperator::ImplicitSolve(real_t dt, const Vector& dm,
   in_step_ = true;
   ViscoelasticOperator::ImplicitSolve(dt, dm, dk);
   in_step_ = false;
+  if (stage_record_) {
+    // The stage as the second-order adjoint reads it: the state it
+    // started from and its displacement.
+    stage_record_->state.back().emplace_back(dm);
+    stage_record_->state.back().back().HostRead();
+    stage_record_->u.back().push_back(
+        detail::MakeGridFunction(&problem_.DisplacementSpace()));
+    *stage_record_->u.back().back() = problem_.Displacement();
+    stage_record_->u.back().back()->HostRead();
+  }
   // The state's source, in the slope: the stage's state is the twin's
   // plus s_k.
   dk.HostReadWrite();
@@ -697,9 +718,14 @@ bool TangentViscoelasticOperator::RunStages(StageTrajectory& forward,
   }
   out.Record(t, dm, problem_);
   solver.Init(*this);
+  if (stage_record_) stage_record_->Clear();
   for (int n = 0; n < N; n++) {
     StageData stages(forward, n);
     BeginStages(stages);
+    if (stage_record_) {
+      stage_record_->state.emplace_back();
+      stage_record_->u.emplace_back();
+    }
     real_t dt = nodes.Time(n + 1) - nodes.Time(n);
     solver.Step(dm, t, dt);
     MFEM_VERIFY(stage_cursor_ == stages.Size(),
@@ -746,7 +772,7 @@ bool TangentLinearSolver::Run() {
   // Static: one solve with the Born force (the twin's own load is the
   // load direction).
   ModuliBornForce born(twin_.DisplacementSpace(), dir_,
-                       twin_.Rheology().NumBranches());
+                       twin_.Rheology().NumBranches(), twin_.StiffnessRule());
   twin_.AssembleForce(0.0);
   if (!born.Empty()) {
     Vector f(twin_.DisplacementSpace().GetVSize());

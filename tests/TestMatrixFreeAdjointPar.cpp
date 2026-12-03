@@ -146,7 +146,11 @@ void Run(const Case& c) {
     auto rheology =
         IsotropicMaxwellRheology::Maxwell(dim, *kp.value, *mp.value, tau);
     auto prob = c.make(rheology, true, route);
-    VO op(*prob);
+    // The assembled route as the reference of the routes with no matrix:
+    // on the integrators' own rules (left to itself the operator would
+    // put its stiffness on a named rule).
+    VO op(*prob, -1, VO::StrainMap::Galerkin, VO::Coupling::Auto,
+          route == 0 ? VO::kOwnRules : VO::kProblemRule);
     Forward(op, c.steps, nullptr);
     return Pair(*c.g, prob->Displacement());
   };
@@ -161,7 +165,11 @@ void Run(const Case& c) {
   for (const int route : routes) {
     const std::string label = c.label + ", route " + std::to_string(route);
     auto prob = c.make(rheology0, true, route);
-    VO op(*prob);
+    // The assembled route as the reference of the routes with no matrix:
+    // on the integrators' own rules (left to itself the operator would
+    // put its stiffness on a named rule).
+    VO op(*prob, -1, VO::StrainMap::Galerkin, VO::Coupling::Auto,
+          route == 0 ? VO::kOwnRules : VO::kProblemRule);
     const bool collocated = route == c.collocated_route;
     Check(op.Collocated() == collocated &&
                   op.RefreshesModuliAtPoints() == collocated

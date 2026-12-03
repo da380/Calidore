@@ -369,6 +369,25 @@ bool LinearQuasiStaticProblemBase::RestoreRelaxationWeights() {
   return true;
 }
 
+void LinearQuasiStaticProblemBase::SetStiffnessQuadrature(int excess) {
+  stiffness_excess_ = excess < 0 ? -1 : excess;
+  const IntegrationRule* ir = nullptr;
+  if (excess >= 0 && fes_->GetNE() > 0) {
+    Array<Geometry::Type> geoms;
+    fes_->GetMesh()->GetGeometries(fes_->GetMesh()->Dimension(), geoms);
+    MFEM_VERIFY(geoms.Size() == 1,
+                "SetStiffnessQuadrature: a mesh of one element geometry.");
+    ir = &IntRules.Get(geoms[0], 2 * fes_->GetMaxElementOrder() + excess);
+  }
+  auto& dom = *integrators_->GetDBFI();
+  for (int i = 0; i < n_rheology_domain_; i++) {
+    dom[i]->SetIntRule(ir);
+  }
+  stiffness_rule_ = ir;
+  prec_stale_ = true;
+  MarkOperatorDirty();
+}
+
 void LinearQuasiStaticProblemBase::MarkOperatorDirty() {
   operator_dirty_ = true;
   InvalidateFlavorSlots();

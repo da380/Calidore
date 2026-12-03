@@ -21,16 +21,21 @@
     kappa, in the branch's mu and in its eta. The two-stage solver
     (SDIRK23Solver(2)) on three routes: assembled, the stiffness with no
     matrix on the integrators' own rules, and on a named rule with the
-    internal variables collocated; the other solvers on the last. The
+    internal variables collocated; the other solvers on the last. Also
+    assembled on a named rule, where the internal variables are at the
+    rule's points and their elimination in a step is exact. The
     record of the run keeps the stages' states, or forms them from the
     solver's table (which checks the table as the run is recorded).
+  - The same body of curved tetrahedra (order 2): assembled, on the
+    integrators' own rules and on a named rule with the internal
+    variables at its points (RuleNodalElement), all the solvers.
   - The self-gravitating mixed problem on the ball of tetrahedra with
     nothing assembled, the two-stage solver.
   - The same on the cubed sphere of hexahedra, nothing assembled, on a
     named rule with the internal variables collocated.
 
   The device is CALIDORE_TEST_DEVICE (cpu if unset; cuda, ceed-cpu, ...). An
-  argument picks one case: "hexahedra", "ball" or "cubed".
+  argument picks one case: "hexahedra", "tetrahedra", "ball" or "cubed".
 */
 
 #include <mpi.h>
@@ -494,9 +499,12 @@ double Blob(const Vector& x) {
   return std::exp(-(dx * dx + dy * dy + dz * dz) / 0.06);
 }
 
-void CurvedHexahedra() {
-  const int order = 3;
-  auto smesh = Mesh::MakeCartesian3D(3, 3, 3, Element::HEXAHEDRON);
+void CurvedElements(bool tetrahedra) {
+  const int order = tetrahedra ? 2 : 3;
+  // The named rule of the assembled stiffness (route 3).
+  const int assembled_excess = tetrahedra ? 0 : 1;
+  auto smesh = Mesh::MakeCartesian3D(
+      3, 3, 3, tetrahedra ? Element::TETRAHEDRON : Element::HEXAHEDRON);
   smesh.SetCurvature(2);
   smesh.Transform(Jiggle);
   ParMesh pmesh(MPI_COMM_WORLD, smesh);
@@ -521,9 +529,10 @@ void CurvedHexahedra() {
   g.HostRead();
 
   Case c;
-  c.label = "curved hexahedra";
+  c.label = tetrahedra ? "curved tetrahedra" : "curved hexahedra";
   // 0: assembled; 1: no matrix, the integrators' own rules; 2: no matrix,
-  // the rules of order 2 p + 1 (collocated, the moduli at the points).
+  // the rules of order 2 p + 1 (collocated, the moduli at the points);
+  // 3: assembled on a named rule (collocated).
   c.make = [&](const Calidore::Rheology& rheology, bool loaded, int route) {
     auto p = std::make_unique<LinearQuasiStaticTractionProblem>(
         &fes, rheology,
@@ -532,7 +541,8 @@ void CurvedHexahedra() {
         all);
     MatrixFreePMultigrid::Options options;
     options.quadrature_excess = route == 2 ? 1 : -1;
-    if (route != 0) p->SetMatrixFree(true, options);
+    if (route == 1 || route == 2) p->SetMatrixFree(true, options);
+    if (route == 3) p->SetStiffnessQuadrature(assembled_excess);
     p->SetRelTol(1e-12);
     return std::unique_ptr<LinearQuasiStaticProblem>(std::move(p));
   };
@@ -542,7 +552,8 @@ void CurvedHexahedra() {
                                                                 push, all);
     MatrixFreePMultigrid::Options options;
     options.quadrature_excess = route == 2 ? 1 : -1;
-    if (route != 0) p->SetMatrixFree(true, options);
+    if (route == 1 || route == 2) p->SetMatrixFree(true, options);
+    if (route == 3) p->SetStiffnessQuadrature(assembled_excess);
     p->SetRelTol(1e-12);
     return std::unique_ptr<LinearQuasiStaticProblem>(std::move(p));
   };
@@ -553,7 +564,43 @@ void CurvedHexahedra() {
   c.steps = {0.4, 0.4, 0.8};
   c.g = &g;
   c.continuous = true;
+  {
+    // Assembled on a named rule: the internal variables at its points,
+    // and their elimination in a step exact (the displacement a step
+    // leaves is the unrelaxed solve's for the new state).
+    RatioCoefficient tau(eta, mu);
+    auto rheology = IsotropicMaxwellRheology::Maxwell(3, kappa, mu, tau);
+    auto prob = c.make(rheology, true, 3);
+    VO op(*prob);
+    Check(op.Collocated() && !op.RefreshesModuliAtPoints() ? 0.0 : 1.0, 0.0,
+          c.label + ": assembled on a named rule, collocated");
+    BackwardEulerSolver solver;
+    solver.Init(op);
+    Vector m(op.Height());
+    m = 0.0;
+    real_t t = 0.0, dt = 0.4;
+    solver.Step(m, t, dt);
+    Vector stepped(prob->Displacement());
+    op.InvalidateDisplacement();
+    Check(op.SolveElastic(m, t) ? 0.0 : 1.0, 0.0, "an unrelaxed solve");
+    Vector d(prob->Displacement());
+    d -= stepped;
+    const double err = std::sqrt(InnerProduct(MPI_COMM_WORLD, d, d) /
+                                 InnerProduct(MPI_COMM_WORLD, stepped, stepped));
+    Check(err, 1e-9, c.label + ": the elimination in a step is exact");
+  }
+  if (tetrahedra) {
+    Run(c, TwoStage(), 0, {2}, false);
+    Run(c, TwoStage(), 3, {0, 1, 2}, false);
+    Run(c, TwoStage(), 3, {}, true);
+    c.continuous = false;
+    for (const Scheme& scheme : OtherSchemes()) {
+      Run(c, scheme, 3, {2}, true);
+    }
+    return;
+  }
   Run(c, TwoStage(), 0, {2}, false);
+  Run(c, TwoStage(), 3, {2}, false);
   Run(c, TwoStage(), 1, {2}, true);
   Run(c, TwoStage(), 2, {0, 1, 2}, false);
   Run(c, TwoStage(), 2, {}, true);
@@ -693,7 +740,8 @@ int main(int argc, char* argv[]) {
   const char* name = std::getenv("CALIDORE_TEST_DEVICE");
   Device device(name ? name : "cpu");
   const std::string only = argc > 1 ? argv[1] : "";
-  if (only.empty() || only == "hexahedra") CurvedHexahedra();
+  if (only.empty() || only == "hexahedra") CurvedElements(false);
+  if (only.empty() || only == "tetrahedra") CurvedElements(true);
   if (only.empty() || only == "ball") GravitatingBall(false);
   if (only.empty() || only == "cubed") GravitatingBall(true);
   if (Mpi::Root()) {

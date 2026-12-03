@@ -99,7 +99,8 @@ real_t DiscreteSecondOrderSolver::SumOverRanks(real_t local,
 bool DiscreteSecondOrderSolver::RunStatic() {
   // K dlambda_i = -K(v) lambda_i: the Born force of v on each dual.
   FiniteElementSpace& fes = twin_->DisplacementSpace();
-  ModuliBornForce born(fes, v_, twin_->Rheology().NumBranches());
+  ModuliBornForce born(fes, v_, twin_->Rheology().NumBranches(),
+                       twin_->StiffnessRule());
   dlambda_static_.clear();
   Vector f(fes.GetVSize());
   for (int i = 0; i < first_.NumStaticDuals(); i++) {
@@ -122,7 +123,8 @@ real_t DiscreteSecondOrderSolver::DirectionalStatic(
   // H[v, delta] = sum_i <dlambda_i, -K(delta) u> + <lambda_i, -K(delta) du>;
   // the static stiffness is linear in the moduli (no cross term).
   FiniteElementSpace& fes = twin_->DisplacementSpace();
-  ModuliBornForce born(fes, delta, twin_->Rheology().NumBranches());
+  ModuliBornForce born(fes, delta, twin_->Rheology().NumBranches(),
+                       twin_->StiffnessRule());
   if (born.Empty()) return 0.0;
   Vector fu(fes.GetVSize()), fdu(fes.GetVSize());
   fu = 0.0;
@@ -377,6 +379,7 @@ real_t DiscreteSecondOrderSolver::Directional(
     if (total) {
       auto form = detail::MakeBilinearForm(&forward_->Op().Problem().DisplacementSpace());
       form->AddDomainIntegrator(new ElasticityIntegrator(*total, -2.0 / dim, 1.0));
+      (*form->GetDBFI())[0]->SetIntRule(forward_->Op().Problem().StiffnessRule());
       form->Assemble();
       form->Finalize();
       Vector ku(u1.Size());
@@ -436,7 +439,8 @@ void DiscreteSecondOrderSolver::AssembleKernels() {
     }
   }
   auto integrate = [&](Coefficient& density, Vector& out) {
-    detail::IntegrateAgainstInternalBasis(density, ufes, sfes, out);
+    detail::IntegrateAgainstInternalBasis(
+        density, ufes, sfes, out, forward_->Op().Problem().StiffnessRule());
   };
   // The elastic densities: (A) the forward field against the derivative
   // duals, (B) v's tangent field against the first-order duals (summed:

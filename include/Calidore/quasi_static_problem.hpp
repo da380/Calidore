@@ -439,6 +439,15 @@ class LinearQuasiStaticProblem {
   /** @brief Whether SetRelaxationWeights() is available. */
   virtual bool SupportsRelaxationWeights() const { return false; }
 
+  /** @brief The one quadrature rule of an assembled stiffness put on a
+   * named rule (LinearQuasiStaticProblemBase::SetStiffnessQuadrature()),
+   * for the forms that must be on the stiffness's rule to be its
+   * derivative; null when the stiffness is on the integrators' own
+   * rules, or held with no matrix. */
+  virtual const mfem::IntegrationRule* StiffnessRule() const {
+    return nullptr;
+  }
+
   /**
    * @brief Reassemble the stiffness with @f$C_\infty + \sum_k
    * \beta_k C_k@f$, one weight coefficient per branch of the rheology
@@ -855,6 +864,28 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   }
 
   /**
+   * @brief Put the assembled stiffness on a named quadrature rule: for
+   * @p excess not negative, the rule of order 2 p + @p excess of the
+   * mesh's element geometry (p the displacement order; the rules of
+   * MatrixFreePMultigrid::Options::quadrature_excess), on every element;
+   * negative (the default), the integrators' own rules, which follow
+   * each element's geometry. The rheology's stiffness alone: the forms a
+   * derived class adds keep their rules.
+   *
+   * With a rule so named a ViscoelasticOperator left to choose its
+   * internal order holds the internal variables at the rule's points, on
+   * simplices as on quadrilaterals and hexahedra, and its elimination of
+   * them in a step is then exact (see its Collocation). A stiffness held
+   * with no matrix takes its rule from SetMatrixFree()'s options and
+   * ignores this.
+   */
+  void SetStiffnessQuadrature(int excess);
+  int StiffnessQuadrature() const { return stiffness_excess_; }
+  const mfem::IntegrationRule* StiffnessRule() const override {
+    return matrix_free_ ? nullptr : stiffness_rule_;
+  }
+
+  /**
    * @brief SetRelaxationWeights() for a stiffness held with no matrix,
    * without making it again: @p beta as there, and with it the same
    * change as numbers at the stiffness's quadrature points (point, then
@@ -1185,6 +1216,8 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   PMultigridPreconditioner::Options prec_pmg_options_;
   bool matrix_free_ = false;         // SetMatrixFree
   MatrixFreePMultigrid::Options matrix_free_options_;
+  int stiffness_excess_ = -1;  // SetStiffnessQuadrature
+  const mfem::IntegrationRule* stiffness_rule_ = nullptr;
   std::unique_ptr<mfem::ConstantCoefficient> matrix_free_shift_;
   std::unique_ptr<mfem::MatrixCoefficient> matrix_free_tensor_;
   void AssembleOperatorMatrixFree();

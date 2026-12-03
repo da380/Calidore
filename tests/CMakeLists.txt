@@ -111,6 +111,8 @@ if(USE_MPI)
     target_link_libraries(TestMatrixFreeAdjointPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestStageDerivativesPar TestStageDerivativesPar.cpp)
     target_link_libraries(TestStageDerivativesPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestStageSecondOrderPar TestStageSecondOrderPar.cpp)
+    target_link_libraries(TestStageSecondOrderPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestCvodesAdjointPar TestCvodesAdjointPar.cpp)
     target_link_libraries(TestCvodesAdjointPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearClampedPar TestNonlinearClampedPar.cpp)
@@ -217,6 +219,9 @@ if(USE_MPI)
         add_test(NAME TestStageDerivativesPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestStageDerivativesPar>)
+        add_test(NAME TestStageSecondOrderPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestStageSecondOrderPar>)
         add_test(NAME TestCvodesAdjointPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestCvodesAdjointPar>)

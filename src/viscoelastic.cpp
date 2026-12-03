@@ -13,6 +13,7 @@
 #include "Calidore/detail/fem_factory.hpp"
 #include "Calidore/elastic_tensor.hpp"
 #include "Calidore/relaxation_law.hpp"
+#include "Calidore/rule_nodal_fe.hpp"
 
 namespace Calidore {
 
@@ -233,40 +234,57 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   }
 #endif
 
-  // The rule of the forms: the problem's, when it holds its stiffness
-  // with no matrix and names one, unless one is named here.
-  auto* base = dynamic_cast<LinearQuasiStaticProblemBase*>(&problem_);
-  MFEM_VERIFY(quadrature_excess >= kProblemRule,
-              "ViscoelasticOperator: quadrature_excess is kProblemRule, "
-              "kOwnRules or not negative.");
-  const int excess =
-      quadrature_excess != kProblemRule
-          ? quadrature_excess
-          : (base && base->MatrixFree()
-                 ? base->MatrixFreeOptions().quadrature_excess
-                 : kOwnRules);
   // Over all ranks: a rank may hold no element of the body (a body in a
   // buffer, cut by the partition), and the choices below must be one.
-  int facts[3] = {ufes_->GetMaxElementOrder(),
+  int facts[4] = {ufes_->GetMaxElementOrder(),
                   mesh->HasGeometry(Geometry::SQUARE) ||
                       mesh->HasGeometry(Geometry::CUBE),
                   mesh->HasGeometry(Geometry::TRIANGLE) ||
-                      mesh->HasGeometry(Geometry::TETRAHEDRON) ||
-                      mesh->HasGeometry(Geometry::PRISM) ||
+                      mesh->HasGeometry(Geometry::TETRAHEDRON),
+                  mesh->HasGeometry(Geometry::PRISM) ||
                       mesh->HasGeometry(Geometry::PYRAMID)};
 #ifdef MFEM_USE_MPI
   if (parallel_) {
-    MPI_Allreduce(MPI_IN_PLACE, facts, 3, MPI_INT, MPI_MAX, comm_);
+    MPI_Allreduce(MPI_IN_PLACE, facts, 4, MPI_INT, MPI_MAX, comm_);
   }
 #endif
   const int p_u = facts[0];
   const bool has_tensor = facts[1] != 0;
-  const bool has_other = facts[2] != 0;
-  // Collocation: on quadrilaterals or hexahedra with a named rule and
-  // the order left to the operator, the internal nodes are the points of
-  // the stiffness's rule (the Gauss rule of n points a direction is the
-  // node set of the Gauss-Legendre L2 basis of order n - 1).
-  collocated_ = internal_order < 0 && excess >= 0 && has_tensor && !has_other;
+  const bool has_simplex = facts[2] != 0;
+  const bool has_other = facts[3] != 0;
+  const bool tensor_only = has_tensor && !has_simplex && !has_other;
+  const bool simplex_only = has_simplex && !has_tensor && !has_other;
+  // The rule of the forms. Named here, that one. Else the problem's: of
+  // its stiffness with no matrix, or of its assembled stiffness when
+  // that has been put on a named rule. Else, on a mesh of one element
+  // geometry with the internal order left to the operator, an assembled
+  // stiffness is put on the rule of excess kDefaultExcess here, so that
+  // the internal variables can be held at its points; otherwise the
+  // integrators' own.
+  auto* base = dynamic_cast<LinearQuasiStaticProblemBase*>(&problem_);
+  MFEM_VERIFY(quadrature_excess >= kProblemRule,
+              "ViscoelasticOperator: quadrature_excess is kProblemRule, "
+              "kOwnRules or not negative.");
+  const bool one_geometry = tensor_only || simplex_only;
+  int excess = kOwnRules;
+  if (quadrature_excess != kProblemRule) {
+    excess = quadrature_excess;
+  } else if (base && base->MatrixFree()) {
+    excess = base->MatrixFreeOptions().quadrature_excess;
+  } else if (base && base->StiffnessQuadrature() >= 0) {
+    excess = base->StiffnessQuadrature();
+  } else if (base && internal_order < 0 && one_geometry) {
+    excess = kDefaultExcess;
+    base->SetStiffnessQuadrature(excess);
+  }
+  // Collocation: on a mesh of one element geometry, with a named rule
+  // and the order left to the operator, the internal nodes are the
+  // points of the stiffness's rule. On quadrilaterals and hexahedra the
+  // Gauss rule of n points a direction is the node set of the
+  // Gauss-Legendre L2 basis of order n - 1; on triangles and tetrahedra
+  // the element is made for the rule (RuleNodalElement).
+  collocated_ =
+      internal_order < 0 && excess >= 0 && one_geometry;
   excess_ = excess;
 
   // Default internal order: the smallest L2 order containing eps(u)
@@ -291,8 +309,15 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
     }
 #endif
   }
-  fec_ = std::make_unique<L2_FECollection>(order, dim,
-                                           BasisType::GaussLegendre);
+  if (collocated_ && simplex_only) {
+    const Geometry::Type simplex =
+        dim == 3 ? Geometry::TETRAHEDRON : Geometry::TRIANGLE;
+    fec_ = std::make_unique<RuleNodalCollection>(
+        simplex, IntRules.Get(simplex, 2 * p_u + excess));
+  } else {
+    fec_ = std::make_unique<L2_FECollection>(order, dim,
+                                             BasisType::GaussLegendre);
+  }
   tracefree_ = rh.TraceFreeInternalVariables();
   ns_ = SymmetricComponentOrder::Count(dim);
   nc_ = tracefree_ ? SymmetricComponentOrder::TraceFreeCount(dim) : ns_;
@@ -616,6 +641,14 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   MFEM_VERIFY(collocated_ == like.collocated_ && Height() == like.Height(),
               "ViscoelasticOperator: the problem is not a twin of the "
               "operator's (the same spaces and rheology).");
+  // The twin's assembled stiffness on the rule of like's problem's.
+  auto* base = dynamic_cast<LinearQuasiStaticProblemBase*>(&problem_);
+  auto* other =
+      dynamic_cast<LinearQuasiStaticProblemBase*>(&like.problem_);
+  if (base && other && !base->MatrixFree() && !other->MatrixFree() &&
+      base->StiffnessQuadrature() != other->StiffnessQuadrature()) {
+    base->SetStiffnessQuadrature(other->StiffnessQuadrature());
+  }
 }
 
 Vector ViscoelasticOperator::Branch(const Vector& m, int k) const {

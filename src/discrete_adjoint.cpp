@@ -463,7 +463,8 @@ real_t DiscreteAdjointSolver::DirectionalStatic(const TangentDirection& dir) {
   // The source of the static tangent solve: the Born force -dK u of the
   // direction on the forward displacement (TangentLinearSolver::Run).
   FiniteElementSpace& fes = twin_->DisplacementSpace();
-  ModuliBornForce born(fes, dir, twin_->Rheology().NumBranches());
+  ModuliBornForce born(fes, dir, twin_->Rheology().NumBranches(),
+                       twin_->StiffnessRule());
   if (born.Empty()) {
     return 0.0;
   }
@@ -827,6 +828,9 @@ void DiscreteAdjointSolver::AddElastic(Kernel& kernel, const GridFunction& u,
   if (op_->RefreshesModuliAtPoints()) {
     ir = &IntRules.Get(ufes.GetMesh()->GetTypicalElementGeometry(),
                        2 * ufes.GetMaxElementOrder() + op_->RuleExcess());
+  } else {
+    // An assembled stiffness on a named rule: the same.
+    ir = op_->Problem().StiffnessRule();
   }
   detail::IntegrateAgainstInternalBasis(scaled, ufes,
                                         op_->InternalScalarSpace(), lf, ir);

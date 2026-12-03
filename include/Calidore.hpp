@@ -40,5 +40,7 @@
 #include "Calidore/stage_trajectory.hpp"
 #include "Calidore/cvodes_adjoint.hpp"
 #include "Calidore/discrete_second_order.hpp"
+#include "Calidore/stage_second_order.hpp"
+#include "Calidore/rule_nodal_fe.hpp"
 #include "Calidore/measurement.hpp"
 #include "Calidore/viscoelastic.hpp"
