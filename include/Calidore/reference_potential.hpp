@@ -34,6 +34,10 @@
  * and a result in which the density of a region vanishes anywhere is
  * refused unless ReferencePotentialOptions::allow_unfilled is set.
  *
+ * **An applied potential.** With SetAppliedPotential() the fluid's level
+ * is @f$\zeta + \psi@f$: a rotating body's fluid lies on the level
+ * surfaces of the geopotential.
+ *
  * **Two dimensions.** The constant is null for the DtN operator and the
  * level has no absolute origin. The mean of the potential on the outer
  * circle is given (ReferencePotentialOptions::boundary_mean) and the
@@ -72,6 +76,12 @@ struct ProfileRegion {
   mfem::Array<int> attributes;
   /// The region's profile; not owned.
   const PressureProfile* profile = nullptr;
+  /// For a deformation problem: the degree of the polynomial in the
+  /// level that the change of the region's Bernoulli function is. Zero
+  /// is one constant, the whole of it for a neutral region; a stably
+  /// stratified region takes more (five to seven coefficients reach the
+  /// accuracy of a mesh). The equilibrium state does not read it.
+  int degree = 0;
 };
 
 /** @brief Options of a ReferencePotential. */
@@ -159,6 +169,15 @@ class ReferencePotential {
    * order given: a rough value of the region's mean density is enough. */
   void SetStartFromDensities(const mfem::Vector& fluid_density);
 
+  /** @brief An applied potential @f$\psi@f$ (the centrifugal potential
+   * of a rotating body, say): the fluid is then at rest on the level
+   * surfaces of @f$\zeta + \psi@f$, its density
+   * @f$\hat\rho(\zeta + \psi)@f$, and the levels reported are those. The
+   * potential solved for is still the gravitational one. The energy is
+   * given up to the term @f$\int_S\rho\,\psi@f$, which does not depend
+   * on it. Not owned; before the solve. Not with a mapping. */
+  void SetAppliedPotential(mfem::Coefficient& psi);
+
   /** @brief Newton's method from the start given. True when it converged
    * and every region is filled, or is allowed not to be; Report() has
    * the rest. */
@@ -219,6 +238,7 @@ class ReferencePotential {
   std::vector<const PressureProfile*> by_attribute_;
   mfem::real_t four_pi_G_;
   Diffeomorphism* map_;
+  mfem::Coefficient* applied_ = nullptr;
   int dim_ = 0;
   int quadrature_excess_;
   mfem::Array<int> fluid_marker_;

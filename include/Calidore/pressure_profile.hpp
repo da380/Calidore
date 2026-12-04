@@ -38,6 +38,21 @@ class PressureProfile {
   /** @brief @f$d\hat\rho/dc@f$ at the level @p c. */
   virtual mfem::real_t DensityDerivative(mfem::real_t c) const = 0;
 
+  /** @brief The fluid's bulk modulus @f$\hat\kappa@f$ at the level
+   * @p c. The density's profile does not fix it. By default it is the
+   * neutral one, @f$-\hat\rho^2/\hat\rho'@f$, with which the profile is
+   * the fluid's own adiabat; a profile that is stably stratified has a
+   * larger one. It does not enter the equilibrium state, only the
+   * response. */
+  virtual mfem::real_t BulkModulus(mfem::real_t c) const;
+  /** @brief The stratification @f$\beta = -(\hat\rho' +
+   * \hat\rho^2/\hat\kappa)@f$: zero for a neutral fluid, positive for a
+   * stable one. */
+  mfem::real_t Stratification(mfem::real_t c) const;
+  /** @brief @f$\beta\hat\kappa/\hat\rho^2@f$, the excess of the Bullen
+   * parameter over one. */
+  mfem::real_t BullenExcess(mfem::real_t c) const;
+
   /** @brief The pressure at the level @p c. */
   mfem::real_t Pressure(mfem::real_t c) const { return Pressure0(c) + datum_; }
   /** @brief Sets the additive constant of the pressure. */
@@ -122,6 +137,15 @@ class TabulatedProfile : public PressureProfile {
    * density is continued as a constant there. */
   mfem::real_t SurfaceLevel() const;
 
+  /** @brief The excess of the Bullen parameter over one, uniform: the
+   * bulk modulus is that much above the neutral one,
+   * @f$\hat\kappa = -(1 + \delta)\,\hat\rho^2/\hat\rho'@f$. Zero (the
+   * default) is a neutral fluid. */
+  void SetBullenExcess(mfem::real_t excess);
+  /** @brief The excess at each level of the table, linear between. */
+  void SetBullenExcess(std::vector<mfem::real_t> excess);
+  mfem::real_t BulkModulus(mfem::real_t c) const override;
+
   mfem::real_t Pressure0(mfem::real_t c) const override { return Eval(c, 0); }
   mfem::real_t Density(mfem::real_t c) const override { return Eval(c, 1); }
   mfem::real_t DensityDerivative(mfem::real_t c) const override {
@@ -135,7 +159,7 @@ class TabulatedProfile : public PressureProfile {
   mfem::real_t Eval(mfem::real_t c, int which) const;
   mfem::real_t Beyond(mfem::real_t c, int e, int end, int which) const;
 
-  std::vector<mfem::real_t> c_, rho_, d_, I_;
+  std::vector<mfem::real_t> c_, rho_, d_, I_, excess_;
   mfem::real_t b_[2] = {4.0, 4.0};
 };
 

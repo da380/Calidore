@@ -25,9 +25,11 @@ class LevelFieldCoefficient : public Coefficient {
                         Coefficient& rho_solid,
                         const std::vector<const PressureProfile*>& by_attribute,
                         Diffeomorphism* map,
-                        const std::vector<real_t>* uniform = nullptr)
+                        const std::vector<real_t>* uniform = nullptr,
+                        Coefficient* applied = nullptr)
       : kind_(kind), level_(&level), rho_solid_(&rho_solid),
-        by_attribute_(&by_attribute), map_(map), uniform_(uniform) {}
+        by_attribute_(&by_attribute), map_(map), uniform_(uniform),
+        applied_(applied) {}
 
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
     const auto* profile = (*by_attribute_)[T.Attribute - 1];
@@ -45,7 +47,12 @@ class LevelFieldCoefficient : public Coefficient {
     if (uniform_) {
       return J * (*uniform_)[T.Attribute - 1];
     }
-    const real_t c = level_->GetValue(T, ip);
+    // The fluid's level: the potential, with an applied one added.
+    real_t c = level_->GetValue(T, ip);
+    if (applied_) {
+      c += applied_->Eval(T, ip);
+      T.SetIntPoint(&ip);
+    }
     switch (kind_) {
       case Kind::Density:
         return J * profile->Density(c);
@@ -63,6 +70,7 @@ class LevelFieldCoefficient : public Coefficient {
   const std::vector<const PressureProfile*>* by_attribute_;
   Diffeomorphism* map_;
   const std::vector<real_t>* uniform_;
+  Coefficient* applied_;
 };
 
 }  // namespace
@@ -252,6 +260,12 @@ void ReferencePotential::FixBoundaryMean() {
   zeta_->SetFromTrueDofs(z);
 }
 
+void ReferencePotential::SetAppliedPotential(Coefficient& psi) {
+  MFEM_VERIFY(!map_, "ReferencePotential::SetAppliedPotential: not with a "
+                     "mapping.");
+  applied_ = &psi;
+}
+
 void ReferencePotential::SetStart(const GridFunction& potential) {
   MFEM_VERIFY(potential.Size() == zeta_->Size(),
               "ReferencePotential::SetStart: a field of the problem's "
@@ -297,7 +311,7 @@ real_t ReferencePotential::Energy() const {
   zeta_->GetTrueDofs(z);
   laplace_->Mult(z, kz);
   LevelFieldCoefficient e(LevelFieldCoefficient::Kind::EnergyDensity, *zeta_,
-                          *rho_solid_, by_attribute_, map_);
+                          *rho_solid_, by_attribute_, map_, nullptr, applied_);
   return 0.5 * Dot(z, kz) + four_pi_G_ * Integral(e);
 }
 
@@ -307,7 +321,7 @@ void ReferencePotential::Residual(Vector& r, bool compatible) const {
   r.SetSize(z.Size());
   laplace_->Mult(z, r);
   LevelFieldCoefficient rho(LevelFieldCoefficient::Kind::Density, *zeta_,
-                            *rho_solid_, by_attribute_, map_);
+                            *rho_solid_, by_attribute_, map_, nullptr, applied_);
   Load(rho, b);
   r.Add(four_pi_G_, b);
   if (dim_ == 2 && compatible) {
@@ -318,7 +332,7 @@ void ReferencePotential::Residual(Vector& r, bool compatible) const {
 void ReferencePotential::AssembleTangent() {
   drho_ = std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::DensityDerivative, *zeta_, *rho_solid_,
-      by_attribute_, map_);
+      by_attribute_, map_, nullptr, applied_);
   scaled_ = std::make_unique<ProductCoefficient>(four_pi_G_, *drho_);
   j_ = detail::MakeBilinearForm(fes_);
   j_->AddDomainIntegrator(NewDiffusion());
@@ -455,7 +469,11 @@ ProfileRegionReport ReferencePotential::Examine(int region) const {
       if (map_) {
         w *= map_->Jacobian(*T, ip);
       }
-      const real_t c = zeta_->GetValue(*T, ip);
+      real_t c = zeta_->GetValue(*T, ip);
+      if (applied_) {
+        c += applied_->Eval(*T, ip);
+        T->SetIntPoint(&ip);
+      }
       const real_t rho = profile->Density(c);
       sums[0] += w * rho;
       sums[1] += w;
@@ -490,21 +508,21 @@ ProfileRegionReport ReferencePotential::Examine(int region) const {
 
 real_t ReferencePotential::TotalMass() const {
   LevelFieldCoefficient rho(LevelFieldCoefficient::Kind::Density, *zeta_,
-                            *rho_solid_, by_attribute_, map_);
+                            *rho_solid_, by_attribute_, map_, nullptr, applied_);
   return Integral(rho);
 }
 
 std::unique_ptr<Coefficient> ReferencePotential::DensityCoefficient() const {
   return std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::Density, *zeta_, *rho_solid_,
-      by_attribute_, map_);
+      by_attribute_, map_, nullptr, applied_);
 }
 
 std::unique_ptr<Coefficient> ReferencePotential::DensityDerivativeCoefficient()
     const {
   return std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::DensityDerivative, *zeta_, *rho_solid_,
-      by_attribute_, map_);
+      by_attribute_, map_, nullptr, applied_);
 }
 
 }  // namespace Calidore

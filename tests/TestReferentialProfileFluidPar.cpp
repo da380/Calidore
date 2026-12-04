@@ -12,7 +12,9 @@
   the parallel continuation and its border is made of sums over the
   ranks, which is what these runs exercise. In two dimensions the
   potential's constant and the shift are one null direction together,
-  which the class's projection of the potential's constant fixes.
+  which the class's projection of the potential's constant fixes. And
+  the same with a stably stratified core, whose border has a dense block
+  of several coefficients.
 */
 
 #include <mpi.h>
@@ -61,8 +63,11 @@ struct Numbers {
   bool converged = false;
 };
 
+// `delta` the excess of the core's Bullen parameter over one, `degree`
+// that of the polynomial its gamma is.
 template <typename MeshT, typename SubMeshT, typename SpaceT>
-Numbers Run(MeshT& parent, int dim, double r_out) {
+Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
+            int degree = 0) {
   Array<int> solid_attr({2}), complement_attr({1, 3}), core({1});
   SubMeshT body = SubMeshT::CreateFromDomain(parent, solid_attr);
   SubMeshT complement = SubMeshT::CreateFromDomain(parent, complement_attr);
@@ -98,6 +103,9 @@ Numbers Run(MeshT& parent, int dim, double r_out) {
     densities.push_back(CoreDensityAt(r));
   }
   TabulatedProfile profile(levels, densities);
+  if (delta > 0.0) {
+    profile.SetBullenExcess(delta);
+  }
   profile.SetDatum(bg.PressureAt(kMeshRCmb) -
                    profile.Pressure0(levels.back()));
 
@@ -120,7 +128,7 @@ Numbers Run(MeshT& parent, int dim, double r_out) {
       &fes_u, &fes_zeta, bg.Rheology(), bg.Density(), kG, kDtNDegree,
       &zeta0_c);
   auto E = NewRadialContinuation(fes_u, fes_c, core, kMeshRCmb, 1.0, r_out);
-  problem.SetProfileFluid(fes_c, *E, {{core, &profile}});
+  problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, degree}});
   Array<int> surface(body.bdr_attributes.Max());
   surface = 0;
   surface[body.bdr_attributes.Max() - 1] = 1;
@@ -134,32 +142,39 @@ Numbers Run(MeshT& parent, int dim, double r_out) {
   n.converged = problem.Solve() && n.converged;
   n.u = L2Norm(problem.Displacement());
   n.zeta = L2Norm(problem.Potential());
-  n.gamma = problem.ProfileFluidShifts()(0);
+  const Vector& gamma = problem.ProfileFluidShifts();
+  n.gamma = gamma.Norml2();
   Vector ut, zt;
   problem.Displacement().GetTrueDofs(ut);
   problem.Potential().GetTrueDofs(zt);
-  const double row =
+  double row =
       InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnU(0), ut) +
-      InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnZeta(0), zt) +
-      problem.ProfileFluidDiagonal(0) * n.gamma;
-  n.conservation =
-      row / (std::abs(problem.ProfileFluidDiagonal(0) * n.gamma) + 1e-300);
+      InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnZeta(0), zt);
+  double scale = 0.0;
+  for (int l = 0; l < gamma.Size(); l++) {
+    row += problem.ProfileFluidBlock()(0, l) * gamma(l);
+    scale += std::abs(problem.ProfileFluidBlock()(0, l) * gamma(l));
+  }
+  n.conservation = row / (scale + 1e-300);
   return n;
 }
 
-void RunCase(int dim) {
-  const std::string label = std::to_string(dim) + "-D";
+void RunCase(int dim, double delta = 0.0, int degree = 0) {
+  const std::string label = std::to_string(dim) + "-D" +
+                            (delta > 0.0 ? " stratified" : "");
   Mesh smesh(TwoLayerMeshFile(dim).c_str(), 1, 1);
   Vector lo, hi;
   smesh.GetBoundingBox(lo, hi);
   const double r_out = hi.Normlinf();
   ParMesh pmesh(MPI_COMM_WORLD, smesh);
   const Numbers par =
-      Run<ParMesh, ParSubMesh, ParFiniteElementSpace>(pmesh, dim, r_out);
+      Run<ParMesh, ParSubMesh, ParFiniteElementSpace>(pmesh, dim, r_out, delta,
+                                                      degree);
   // The serial problem, on every rank: its norms are local sums.
   Numbers ser;
   {
-    ser = Run<Mesh, SubMesh, FiniteElementSpace>(smesh, dim, r_out);
+    ser = Run<Mesh, SubMesh, FiniteElementSpace>(smesh, dim, r_out, delta,
+                                                 degree);
   }
   Check(par.converged && ser.converged ? 0.0 : 1.0, 0.5,
         label + ": the solves converged");
@@ -180,6 +195,9 @@ int main(int argc, char* argv[]) {
   Hypre::Init();
   RunCase(2);
   RunCase(3);
+  // A stratified core, gamma a quartic in the level.
+  RunCase(2, 0.5, 4);
+  RunCase(3, 0.5, 4);
   if (Mpi::Root()) {
     std::cout << num_checks << " checks, " << num_failures << " failures\n";
   }

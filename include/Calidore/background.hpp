@@ -283,13 +283,20 @@ class StokesSaddleSolver {
    * \mathbf e(\mathbf u)@f$ has exactly the deviator whose norm the
    * discrete problem minimises, and @f$p@f$ is minus its mean normal
    * part; the velocity's divergence is no longer penalised by the
-   * form. */
+   * form.
+   * @param components The connected components of a solid that is not
+   * connected (a mantle and an inner core in a fluid between them), each
+   * by its domain attributes. With the traction condition every
+   * component has its own rigid motions in the kernel, and the solve is
+   * outside all of them; without this the kernel is taken to be the
+   * rigid motions of the whole. Not with a clamped boundary. */
   StokesSaddleSolver(
       mfem::FiniteElementSpace& fes_u, mfem::FiniteElementSpace& fes_p,
       mfem::Coefficient* mu = nullptr, Diffeomorphism* map = nullptr,
       const mfem::Array<int>* essential_bdr = nullptr,
       const std::vector<mfem::Array<int>>* rigid_bdr = nullptr,
-      bool deviatoric = false);
+      bool deviatoric = false,
+      const std::vector<mfem::Array<int>>* components = nullptr);
   ~StokesSaddleSolver();
 
   /** @brief The number of rigid border unknowns (groups times modes). */

@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -92,6 +93,23 @@ class FieldMap {
         }
       }
     }
+  }
+
+  // A triangle given outright: its corners' positions in the picture's
+  // plane and the fields at them (a section of a three-dimensional
+  // model, sampled by the caller).
+  void AddTriangle(const mfem::Vector corners[3], const mfem::Vector values[3]) {
+    std::string row;
+    for (int c = 0; c < 3; c++) {
+      std::ostringstream os;
+      os << std::setprecision(9) << corners[c](0) << "," << corners[c](1)
+         << ",0,0";
+      for (std::size_t k = 0; k < fields_.size(); k++) {
+        os << "," << values[c](static_cast<int>(k));
+      }
+      row += (c ? "," : "") + os.str();
+    }
+    rows_.push_back(row);
   }
 
   void Write() {

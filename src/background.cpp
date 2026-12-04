@@ -454,7 +454,8 @@ std::function<void(const Vector&, Vector&)> RigidMode(int dim, int mode) {
 StokesSaddleSolver::StokesSaddleSolver(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p, Coefficient* mu,
     Diffeomorphism* map, const Array<int>* essential_bdr,
-    const std::vector<Array<int>>* rigid_bdr, bool deviatoric)
+    const std::vector<Array<int>>* rigid_bdr, bool deviatoric,
+    const std::vector<Array<int>>* components)
     : impl_(std::make_unique<Impl>()) {
   Impl& s = *impl_;
   s.fes_u = &fes_u;
@@ -576,7 +577,40 @@ StokesSaddleSolver::StokesSaddleSolver(
 #else
   s.projector = std::make_unique<NullSpaceProjector>();
 #endif
-  if (!any_clamped) {
+  MFEM_VERIFY(!components || (!any_clamped && !map),
+              "StokesSaddleSolver: the components of a solid are for the "
+              "traction condition at the identity mapping.");
+  if (!any_clamped && components) {
+    // Each component's own rigid motions: the motion on its nodes,
+    // nothing on the others'.
+    Mesh* mesh = fes_u.GetMesh();
+    auto field = detail::MakeGridFunction(&fes_u);
+    Array<int> vdofs;
+    BlockVector n(s.offsets);
+    for (const auto& attributes : *components) {
+      std::vector<char> mine(fes_u.GetVSize(), 0);
+      for (int e = 0; e < mesh->GetNE(); e++) {
+        if (attributes.Find(mesh->GetAttribute(e)) >= 0) {
+          fes_u.GetElementVDofs(e, vdofs);
+          for (const int v : vdofs) {
+            mine[v >= 0 ? v : -1 - v] = 1;
+          }
+        }
+      }
+      for (int m = 0; m < (dim == 2 ? 3 : 6); m++) {
+        VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
+        field->ProjectCoefficient(mode);
+        for (int v = 0; v < field->Size(); v++) {
+          if (!mine[v]) {
+            (*field)(v) = 0.0;
+          }
+        }
+        field->GetTrueDofs(n.GetBlock(0));
+        n.GetBlock(1) = 0.0;
+        s.projector->Add(n);
+      }
+    }
+  } else if (!any_clamped) {
     auto rigid = MakeGeneratorProjector(fes_u, map);
     BlockVector n(s.offsets);
     for (int i = 0; i < rigid->Size(); i++) {

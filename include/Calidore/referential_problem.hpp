@@ -759,8 +759,22 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * pressure's geometric stiffness and the density's coupling over the
    * fluid's elements of the complement, folded by @f$E@f$; the term
    * @f$\int\hat\rho'\eta\eta'@f$ of the potential's block; and one
-   * border row and column for each region, eliminated by the shared
-   * engine.
+   * border row and column for each coefficient of each region's
+   * @f$\gamma@f$, eliminated by the shared engine.
+   *
+   * A neutral region (ProfileRegion::degree zero) has one coefficient.
+   * A stably stratified one (PressureProfile::BulkModulus() above the
+   * neutral value) takes @f$\gamma@f$ a polynomial in the level of the
+   * degree given, and its border is the linear theory of the dual
+   * closure with @f$\varpi_k = \hat\rho\,b_k@f$: columns
+   * @f$-\int\varpi_k\operatorname{div}\mathbf V@f$ and
+   * @f$-\int(d\varpi_k/dc)\,\eta@f$, block
+   * @f$-\int[\varpi_k\varpi_l/\hat\kappa +
+   * \partial_a\varpi_k\partial_a\varpi_l/\beta]@f$,
+   * @f$\partial_a\varpi = \hat\rho\,b' - \beta\,b@f$. The block's
+   * second term grows as the stratification falls: a region whose
+   * excess of the Bullen parameter is anywhere below 1e-6 is refused a
+   * degree above zero, and should be given as neutral.
    *
    * The background potential of the problem must be the discrete
    * equilibrium potential of the same fluids (ReferencePotential, given
@@ -791,25 +805,29 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
 
   bool HasProfileFluid() const { return profile_enabled_; }
 
-  /** @brief @f$\gamma@f$ of each profile fluid from the last solve: the
-   * shift of the region's Bernoulli constant, by which its levels move
-   * so that its mass is kept. */
+  /** @brief The coefficients of @f$\gamma@f$ of the profile fluids from
+   * the last solve, region after region (ProfileFluidOffset()): the
+   * change of each region's Bernoulli function as a polynomial in the
+   * level, in Legendre polynomials on the region's range of levels. A
+   * neutral region has one, the shift of its levels by which its mass
+   * is kept. */
   const mfem::Vector& ProfileFluidShifts() const { return profile_gamma_; }
+  /** @brief Where region @p region's coefficients begin. */
+  int ProfileFluidOffset(int region) const { return profile_offsets_[region]; }
 
-  /** @brief The border of a profile fluid: its column's parts on the
-   * true dofs of the displacement and of the potential, and its diagonal
-   * entry @f$\int\hat\rho'\,dX@f$. The linearised change of the
-   * region's mass under @f$(u, \zeta, \gamma)@f$ is minus the column's
-   * pairing with @f$(u, \zeta)@f$ less the entry times @f$\gamma@f$. */
-  const mfem::Vector& ProfileFluidColumnU(int region) const {
-    return profile_col_u_[region];
+  /** @brief The border of the profile fluids: column @p i's parts on the
+   * true dofs of the displacement and of the potential, and the dense
+   * block of all the coefficients. The row of a region's first
+   * coefficient is the linearised conservation of its mass: the
+   * column's pairing with @f$(u, \zeta)@f$ plus the block's row times
+   * the coefficients vanishes at a solution. */
+  const mfem::Vector& ProfileFluidColumnU(int i) const {
+    return profile_col_u_[i];
   }
-  const mfem::Vector& ProfileFluidColumnZeta(int region) const {
-    return profile_col_z_[region];
+  const mfem::Vector& ProfileFluidColumnZeta(int i) const {
+    return profile_col_z_[i];
   }
-  mfem::real_t ProfileFluidDiagonal(int region) const {
-    return profile_D_[region];
-  }
+  const mfem::DenseMatrix& ProfileFluidBlock() const { return profile_Db_; }
 
   /** @brief True when the displacement lives on the ball itself. */
   bool BallWide() const { return ball_wide_; }
@@ -1115,7 +1133,9 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   mfem::OperatorHandle profile_M_;
   std::unique_ptr<mfem::SumOperator> A_zeta_profile_;
   std::vector<mfem::Vector> profile_col_u_, profile_col_z_;
-  mfem::Vector profile_D_, profile_gamma_;
+  mfem::DenseMatrix profile_Db_;
+  mfem::Array<int> profile_offsets_;
+  mfem::Vector profile_gamma_;
   mfem::FiniteElementSpace* ext_buffer_fes_ = nullptr;
   mfem::OperatorHandle A_aug_;
   mfem::OperatorHandle A_aug_clean_;  // clean-A augmentation of the

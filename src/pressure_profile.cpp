@@ -8,6 +8,53 @@ namespace Calidore {
 
 using mfem::real_t;
 
+real_t PressureProfile::BulkModulus(real_t c) const {
+  const real_t rho = Density(c), d = DensityDerivative(c);
+  return d < 0.0 ? -rho * rho / d : std::numeric_limits<real_t>::infinity();
+}
+
+real_t PressureProfile::Stratification(real_t c) const {
+  const real_t rho = Density(c);
+  return -(DensityDerivative(c) + rho * rho / BulkModulus(c));
+}
+
+real_t PressureProfile::BullenExcess(real_t c) const {
+  const real_t rho = Density(c);
+  return rho > 0.0 ? Stratification(c) * BulkModulus(c) / (rho * rho) : 0.0;
+}
+
+void TabulatedProfile::SetBullenExcess(real_t excess) {
+  excess_.assign(c_.size(), excess);
+}
+
+void TabulatedProfile::SetBullenExcess(std::vector<real_t> excess) {
+  MFEM_VERIFY(excess.size() == c_.size(),
+              "TabulatedProfile::SetBullenExcess: one value for each level.");
+  excess_ = std::move(excess);
+}
+
+real_t TabulatedProfile::BulkModulus(real_t c) const {
+  const real_t neutral = PressureProfile::BulkModulus(c);
+  if (excess_.empty()) {
+    return neutral;
+  }
+  const int n = static_cast<int>(c_.size());
+  real_t excess;
+  if (c <= c_.front()) {
+    excess = excess_.front();
+  } else if (c >= c_.back()) {
+    excess = excess_.back();
+  } else {
+    const int i = std::clamp(
+        static_cast<int>(std::upper_bound(c_.begin(), c_.end(), c) -
+                         c_.begin()) - 1,
+        0, n - 2);
+    const real_t t = (c - c_[i]) / (c_[i + 1] - c_[i]);
+    excess = excess_[i] + t * (excess_[i + 1] - excess_[i]);
+  }
+  return (1.0 + excess) * neutral;
+}
+
 TabulatedProfile::TabulatedProfile(std::vector<real_t> levels,
                                    std::vector<real_t> density)
     : c_(std::move(levels)), rho_(std::move(density)) {

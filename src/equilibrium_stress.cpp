@@ -33,18 +33,30 @@ void ToSubMesh(const GridFunction& on_ball, GridFunction& on_sub) {
   SubMesh::Transfer(on_ball, on_sub);
 }
 
-// The pressure of a profile as a field, or one.
-class PressureCoefficient : public Coefficient {
+// Minus the pressure of a profile as a field (or minus one), or its
+// density, at the level: the potential with an applied one added.
+class LevelCoefficient : public Coefficient {
  public:
-  PressureCoefficient(const PressureProfile* profile, const GridFunction& zeta)
-      : profile_(profile), zeta_(&zeta) {}
+  LevelCoefficient(const PressureProfile* profile, const GridFunction& zeta,
+                   Coefficient* applied, bool density = false)
+      : profile_(profile), zeta_(&zeta), applied_(applied), density_(density) {}
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
-    return profile_ ? -profile_->Pressure(zeta_->GetValue(T, ip)) : -1.0;
+    if (!profile_) {
+      return -1.0;
+    }
+    real_t c = zeta_->GetValue(T, ip);
+    if (applied_) {
+      c += applied_->Eval(T, ip);
+      T.SetIntPoint(&ip);
+    }
+    return density_ ? profile_->Density(c) : -profile_->Pressure(c);
   }
 
  private:
   const PressureProfile* profile_;
   const GridFunction* zeta_;
+  Coefficient* applied_;
+  bool density_;
 };
 
 // -q 1 + 2 mu e(v) at a point, or with the deviator of e(v).
@@ -110,7 +122,13 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
                                     const Operator& continuation,
                                     const GridFunction& potential, real_t G,
                                     const std::vector<ProfileRegion>& fluids,
-                                    const IntegrationRule* rule) {
+                                    const IntegrationRule* rule,
+                                    const AppliedPotential* applied) {
+  MFEM_VERIFY(!applied || (applied->value && applied->gradient &&
+                           applied->solid_density),
+              "AssembleReferenceLoad: an applied potential needs its value, "
+              "its gradient and the solid's density.");
+  Coefficient* psi = applied ? applied->value : nullptr;
   MFEM_VERIFY(continuation.Height() == fes_complement.GetTrueVSize() &&
                   continuation.Width() == fes_u.GetTrueVSize(),
               "AssembleReferenceLoad: the continuation must map the "
@@ -149,6 +167,17 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
   auto on_body = detail::MakeLinearForm(&fes_u);
   on_body->AddDomainIntegrator(
       new DomainLFDeformationGradientIntegrator(maxwell_b, rule));
+  // The applied potential's force on the solid.
+  std::unique_ptr<ScalarVectorProductCoefficient> solid_force;
+  if (applied) {
+    solid_force = std::make_unique<ScalarVectorProductCoefficient>(
+        *applied->solid_density, *applied->gradient);
+    auto* integrator = new VectorDomainLFIntegrator(*solid_force);
+    if (rule) {
+      integrator->SetIntRule(rule);
+    }
+    on_body->AddDomainIntegrator(integrator);
+  }
   on_body->Assemble();
   ToTrue(fes_u, *on_body, result.load);
 
@@ -156,7 +185,8 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
   const int num_attributes =
       complement->attributes.Size() ? complement->attributes.Max() : 0;
   std::vector<Array<int>> markers(fluids.size());
-  std::vector<std::unique_ptr<PressureCoefficient>> pressures, units;
+  std::vector<std::unique_ptr<LevelCoefficient>> pressures, units, densities;
+  std::vector<std::unique_ptr<ScalarVectorProductCoefficient>> forces;
   std::vector<std::unique_ptr<ScalarMatrixProductCoefficient>> stresses,
       unit_stresses;
   IdentityMatrixCoefficient identity(dim);
@@ -173,13 +203,26 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
         markers[k][a - 1] = 1;
       }
     }
-    pressures.push_back(
-        std::make_unique<PressureCoefficient>(fluids[k].profile, *zeta_c));
+    pressures.push_back(std::make_unique<LevelCoefficient>(
+        fluids[k].profile, *zeta_c, psi));
     stresses.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
         *pressures.back(), identity));
     on_complement->AddDomainIntegrator(
         new DomainLFDeformationGradientIntegrator(*stresses.back(), rule),
         markers[k]);
+    // The applied potential's force on the fluid, through the
+    // continuation.
+    if (applied) {
+      densities.push_back(std::make_unique<LevelCoefficient>(
+          fluids[k].profile, *zeta_c, psi, true));
+      forces.push_back(std::make_unique<ScalarVectorProductCoefficient>(
+          *densities.back(), *applied->gradient));
+      auto* integrator = new VectorDomainLFIntegrator(*forces.back());
+      if (rule) {
+        integrator->SetIntRule(rule);
+      }
+      on_complement->AddDomainIntegrator(integrator, markers[k]);
+    }
   }
   on_complement->Assemble();
   ToTrue(fes_complement, *on_complement, on_true);
@@ -187,7 +230,8 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
   result.load += folded;
 
   for (size_t k = 0; k < fluids.size(); k++) {
-    units.push_back(std::make_unique<PressureCoefficient>(nullptr, *zeta_c));
+    units.push_back(
+        std::make_unique<LevelCoefficient>(nullptr, *zeta_c, nullptr));
     unit_stresses.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
         *units.back(), identity));
     auto unit = detail::MakeLinearForm(&fes_complement);
@@ -205,7 +249,7 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
 ReferenceEquilibriumStress::ReferenceEquilibriumStress(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p,
     const ReferenceLoad& load, const Vector* data, Coefficient* weight,
-    bool deviatoric)
+    bool deviatoric, const std::vector<Array<int>>* components)
     : MatrixCoefficient(fes_u.GetMesh()->SpaceDimension()),
       fes_u_(&fes_u),
       weight_(weight),
@@ -214,19 +258,43 @@ ReferenceEquilibriumStress::ReferenceEquilibriumStress(
   MFEM_VERIFY(!data || data->Size() == regions,
               "ReferenceEquilibriumStress: one datum for each region.");
   const int dim = fes_u.GetMesh()->SpaceDimension();
-  solver_ = std::make_unique<StokesSaddleSolver>(fes_u, fes_p, weight, nullptr,
-                                                 nullptr, nullptr, deviatoric);
+  solver_ = std::make_unique<StokesSaddleSolver>(
+      fes_u, fes_p, weight, nullptr, nullptr, nullptr, deviatoric, components);
 
-  // The net force and torque of the discrete reference.
+  // The net force and torque on each component in the discrete
+  // reference.
   const int modes = dim == 2 ? 3 : 6;
-  rigid_load_.SetSize(modes);
-  for (int m = 0; m < modes; m++) {
-    VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
-    auto field = detail::MakeGridFunction(&fes_u);
-    field->ProjectCoefficient(mode);
-    Vector on_true;
-    field->GetTrueDofs(on_true);
-    rigid_load_(m) = Dot(load.load, on_true);
+  const int parts = components ? static_cast<int>(components->size()) : 1;
+  rigid_load_.SetSize(modes * parts);
+  {
+    Mesh* mesh = fes_u.GetMesh();
+    Array<int> vdofs;
+    for (int c = 0; c < parts; c++) {
+      std::vector<char> mine(fes_u.GetVSize(), components ? 0 : 1);
+      if (components) {
+        for (int e = 0; e < mesh->GetNE(); e++) {
+          if ((*components)[c].Find(mesh->GetAttribute(e)) >= 0) {
+            fes_u.GetElementVDofs(e, vdofs);
+            for (const int v : vdofs) {
+              mine[v >= 0 ? v : -1 - v] = 1;
+            }
+          }
+        }
+      }
+      for (int m = 0; m < modes; m++) {
+        VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
+        auto field = detail::MakeGridFunction(&fes_u);
+        field->ProjectCoefficient(mode);
+        for (int v = 0; v < field->Size(); v++) {
+          if (!mine[v]) {
+            (*field)(v) = 0.0;
+          }
+        }
+        Vector on_true;
+        field->GetTrueDofs(on_true);
+        rigid_load_(c * modes + m) = Dot(load.load, on_true);
+      }
+    }
   }
 
   // The flows of the load and of unit pressure on each wall.

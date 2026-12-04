@@ -3281,6 +3281,26 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::OnFlavorRelease(
   }
 }
 
+namespace {
+
+// A function of a profile fluid's level, as a field: zero outside the
+// fluid's elements.
+class ProfileLevelCoefficient : public Coefficient {
+ public:
+  ProfileLevelCoefficient(const ProfileFluidState& state,
+                          std::function<real_t(real_t)> f)
+      : state_(state), f_(std::move(f)) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    return state_.Holds(T) ? f_(state_.Level(T, ip)) : 0.0;
+  }
+
+ private:
+  ProfileFluidState state_;
+  std::function<real_t(real_t)> f_;
+};
+
+}  // namespace
+
 void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileMarkers() {
   const int attributes = fes_zeta_->GetMesh()->attributes.Max();
   profile_markers_.assign(profile_fluids_.size(), Array<int>());
@@ -3367,57 +3387,186 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   A_zeta_profile_ = std::make_unique<SumOperator>(
       A_zeta_, 1.0, profile_M_.Ptr(), 1.0, false, false);
 
-  // Each region's border: K_u gamma = -int rho^ tr H_V folded by E^T,
-  // K_zeta gamma = -int rho^' eta, K_gamma gamma = int rho^'.
+  // Each region's border. gamma is a polynomial in the level, in
+  // Legendre polynomials b_k on the region's range of levels; with
+  // varpi_k = rho^ b_k the columns are K_u gamma_k = -int varpi_k div V
+  // (folded by E^T) and K_zeta gamma_k = -int (d varpi_k / dc) eta, and
+  // the block is -int [varpi_k varpi_l / kappa^ + d_a varpi_k d_a
+  // varpi_l / beta], d_a varpi = rho^ b' - beta b. For a neutral region
+  // there is b_0 = 1 alone and the block is int rho^'.
   FiniteElementSpace* complement = ext_buffer_fes_;
 #ifdef MFEM_USE_MPI
   if (pext_buffer_fes_) {
     complement = pext_buffer_fes_;
   }
 #endif
-  profile_col_u_.assign(regions, Vector());
-  profile_col_z_.assign(regions, Vector());
-  profile_D_.SetSize(regions);
-  for (int k = 0; k < regions; k++) {
-    ProfileFluidStressCoefficient density(
-        dim_, profile_states_c_[k],
-        ProfileFluidStressCoefficient::Kind::Density);
-    auto on_complement = detail::MakeLinearForm(complement);
-    on_complement->AddDomainIntegrator(
-        new DomainLFDeformationGradientIntegrator(density, gravity_rule_));
-    on_complement->Assemble();
-    Vector on_true;
-    ToTrueDofs(*complement, *on_complement, on_true);
-    profile_col_u_[k].SetSize(fes_->GetTrueVSize());
-#ifdef MFEM_USE_MPI
-    if (pext_E_) {
-      pext_E_->MultTranspose(on_true, profile_col_u_[k]);
-    } else
-#endif
-    {
-      ext_E_->MultTranspose(on_true, profile_col_u_[k]);
-    }
-    profile_col_u_[k].Neg();
+  profile_offsets_.SetSize(regions + 1);
+  profile_offsets_[0] = 0;
+  for (int r = 0; r < regions; r++) {
+    MFEM_VERIFY(profile_fluids_[r].degree >= 0,
+                "SetProfileFluid: a region's degree is not negative.");
+    profile_offsets_[r + 1] =
+        profile_offsets_[r] + profile_fluids_[r].degree + 1;
+  }
+  const int total = profile_offsets_[regions];
+  profile_col_u_.assign(total, Vector());
+  profile_col_z_.assign(total, Vector());
+  profile_Db_.SetSize(total);
+  profile_Db_ = 0.0;
 
-    auto on_ball = detail::MakeLinearForm(fes_zeta_);
-    auto* integrator = new DomainLFIntegrator(*profile_dmass_[k]);
-    if (gravity_rule_) {
-      integrator->SetIntRule(gravity_rule_);
-    }
-    on_ball->AddDomainIntegrator(integrator);
-    on_ball->Assemble();
-    real_t integral = on_ball->Sum();
+  Mesh* ball = fes_zeta_->GetMesh();
+  const IntegrationRule* rule = gravity_rule_;
+  for (int r = 0; r < regions; r++) {
+    const PressureProfile* profile = profile_fluids_[r].profile;
+    const int n = profile_fluids_[r].degree + 1, off = profile_offsets_[r];
+
+    // The region's range of levels and its least stratification, over
+    // the points of the rule.
+    real_t lo = std::numeric_limits<real_t>::infinity(), hi = -lo;
+    real_t least_excess = lo;
+    auto over_region = [&](auto&& at_point) {
+      for (int e = 0; e < ball->GetNE(); e++) {
+        if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+          continue;
+        }
+        auto* T = ball->GetElementTransformation(e);
+        const IntegrationRule& ir =
+            rule ? *rule
+                 : IntRules.Get(T->GetGeometryType(),
+                                2 * fes_zeta_->GetMaxElementOrder() + 2);
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+          const IntegrationPoint& ip = ir.IntPoint(q);
+          T->SetIntPoint(&ip);
+          at_point(zeta0_->GetValue(*T, ip), ip.weight * T->Weight());
+        }
+      }
+    };
+    over_region([&](real_t c, real_t) {
+      lo = std::min(lo, c);
+      hi = std::max(hi, c);
+      least_excess = std::min(least_excess, profile->BullenExcess(c));
+    });
 #ifdef MFEM_USE_MPI
     if (pfes_zeta_) {
-      MPI_Allreduce(MPI_IN_PLACE, &integral, 1, MPITypeMap<real_t>::mpi_type,
-                    MPI_SUM, pfes_zeta_->GetComm());
+      const MPI_Comm comm = pfes_zeta_->GetComm();
+      real_t mins[2] = {lo, least_excess};
+      MPI_Allreduce(MPI_IN_PLACE, mins, 2, MPITypeMap<real_t>::mpi_type,
+                    MPI_MIN, comm);
+      MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_MAX, comm);
+      lo = mins[0];
+      least_excess = mins[1];
     }
 #endif
-    profile_D_[k] = integral;
-    ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[k]);
-    profile_col_z_[k].Neg();
+    MFEM_VERIFY(hi > lo, "SetProfileFluid: region " << r << " is empty.");
+    MFEM_VERIFY(n == 1 || least_excess > 1e-6,
+                "SetProfileFluid: region "
+                    << r << " is given a degree above zero, but the excess "
+                    << "of its Bullen parameter falls to " << least_excess
+                    << ": its border would be singular. Give it as neutral "
+                    << "(degree 0).");
+
+    // b_k and b_k' at a level.
+    auto basis = [lo, hi, n](real_t c, Vector& b, Vector& db) {
+      const real_t t = 2.0 * (c - lo) / (hi - lo) - 1.0;
+      b.SetSize(n);
+      db.SetSize(n);
+      b(0) = 1.0;
+      db(0) = 0.0;
+      if (n > 1) {
+        b(1) = t;
+        db(1) = 1.0;
+      }
+      for (int k = 2; k < n; k++) {
+        b(k) = ((2 * k - 1) * t * b(k - 1) - (k - 1) * b(k - 2)) / k;
+        db(k) = db(k - 2) + (2 * k - 1) * b(k - 1);
+      }
+      db *= 2.0 / (hi - lo);
+    };
+
+    for (int k = 0; k < n; k++) {
+      // varpi_k and its derivative in the level, as fields.
+      auto varpi = [profile, basis, k](real_t c) {
+        Vector b, db;
+        basis(c, b, db);
+        return profile->Density(c) * b(k);
+      };
+      auto dvarpi = [profile, basis, k](real_t c) {
+        Vector b, db;
+        basis(c, b, db);
+        return profile->DensityDerivative(c) * b(k) +
+               profile->Density(c) * db(k);
+      };
+      ProfileLevelCoefficient varpi_c(profile_states_c_[r], varpi);
+      IdentityMatrixCoefficient identity(dim_);
+      ScalarMatrixProductCoefficient stress(varpi_c, identity);
+      auto on_complement = detail::MakeLinearForm(complement);
+      on_complement->AddDomainIntegrator(
+          new DomainLFDeformationGradientIntegrator(stress, rule));
+      on_complement->Assemble();
+      Vector on_true;
+      ToTrueDofs(*complement, *on_complement, on_true);
+      Vector& col_u = profile_col_u_[off + k];
+      col_u.SetSize(fes_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+      if (pext_E_) {
+        pext_E_->MultTranspose(on_true, col_u);
+      } else
+#endif
+      {
+        ext_E_->MultTranspose(on_true, col_u);
+      }
+      col_u.Neg();
+
+      ProfileLevelCoefficient dvarpi_c(profile_states_ball_[r], dvarpi);
+      auto on_ball = detail::MakeLinearForm(fes_zeta_);
+      auto* integrator = new DomainLFIntegrator(dvarpi_c);
+      if (rule) {
+        integrator->SetIntRule(rule);
+      }
+      on_ball->AddDomainIntegrator(integrator);
+      on_ball->Assemble();
+      ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[off + k]);
+      profile_col_z_[off + k].Neg();
+    }
+
+    // The block.
+    DenseMatrix block(n);
+    block = 0.0;
+    Vector b, db;
+    over_region([&](real_t c, real_t w) {
+      const real_t rho = profile->Density(c);
+      if (n == 1) {
+        block(0, 0) += w * profile->DensityDerivative(c);
+        return;
+      }
+      const real_t kappa = profile->BulkModulus(c);
+      const real_t beta = profile->Stratification(c);
+      basis(c, b, db);
+      for (int k = 0; k < n; k++) {
+        const real_t dak = rho * db(k) - beta * b(k);
+        for (int l = 0; l <= k; l++) {
+          const real_t dal = rho * db(l) - beta * b(l);
+          block(k, l) -=
+              w * (rho * rho * b(k) * b(l) / kappa + dak * dal / beta);
+        }
+      }
+    });
+#ifdef MFEM_USE_MPI
+    if (pfes_zeta_) {
+      MPI_Allreduce(MPI_IN_PLACE, block.Data(), n * n,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                    pfes_zeta_->GetComm());
+    }
+#endif
+    for (int k = 0; k < n; k++) {
+      for (int l = 0; l <= k; l++) {
+        profile_Db_(off + k, off + l) = profile_Db_(off + l, off + k) =
+            block(k, l);
+      }
+    }
   }
-  profile_gamma_.SetSize(regions);
+  profile_gamma_.SetSize(total);
   profile_gamma_ = 0.0;
   profile_enabled_ = true;
   MarkOperatorDirty();
@@ -3801,7 +3950,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   for (const auto& L : level_) {
     nl += L.size;
   }
-  const int np = profile_enabled_ ? static_cast<int>(profile_fluids_.size()) : 0;
+  const int np = profile_enabled_ ? profile_Db_.Height() : 0;
   const int nb = nb0 + nl + np;
   bool ok = SolveUnbordered(B, X);
   if (!border_elim_) {
@@ -3889,11 +4038,14 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     }
   }
 
-  // The profile fluids: for each region the column (K_u gamma,
-  // K_zeta gamma) and the entry K_gamma gamma; the row carries no data.
+  // The profile fluids: for each coefficient of each region's gamma the
+  // column (K_u gamma, K_zeta gamma), and the block K_gamma gamma; the
+  // rows carry no data.
   for (int k = 0; k < np; k++) {
     columns[nb0 + nl + k] = {profile_col_u_[k], profile_col_z_[k]};
-    Db(nb0 + nl + k, nb0 + nl + k) = profile_D_[k];
+    for (int l = 0; l < np; l++) {
+      Db(nb0 + nl + k, nb0 + nl + l) = profile_Db_(k, l);
+    }
   }
 
   BorderedElimination::State xs = {X, Zeta_true_};

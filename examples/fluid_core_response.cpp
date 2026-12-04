@@ -55,6 +55,11 @@ Options (defaults in brackets):
   -amax, -na   its largest amplitude, as its largest deviatoric stress
         [1], and the number of amplitudes on each side of zero [4].
   -s    size of the load [0.02].
+  -ns   the number of stratifications of the core, from an excess of the
+        Bullen parameter of 1e-3 to 1, at which the response is tabulated
+        (fluid_core_response_stratification.csv) [0: none].
+  -deg  the degree of the polynomial in the level that the change of a
+        stratified core's Bernoulli function is [5].
 ******************************************************************************/
 
 #include <cmath>
@@ -97,6 +102,13 @@ class AdiabatProfile : public PressureProfile {
  public:
   AdiabatProfile(real_t rho_w, real_t c_w, real_t kappa_w, real_t b)
       : rho_(rho_w), c_(c_w), kappa_(kappa_w), b_(b) {}
+  // The fluid's own bulk modulus: (1 + excess) times the one its density
+  // profile implies. Zero is a neutral fluid; above it the fluid is
+  // stably stratified, its Bullen parameter 1 + excess.
+  void SetBullenExcess(real_t excess) { excess_ = excess; }
+  real_t BulkModulus(real_t c) const override {
+    return (1.0 + excess_) * PressureProfile::BulkModulus(c);
+  }
   real_t Pressure0(real_t c) const override {
     const real_t y = Y(c);
     return y <= 0.0 ? -kappa_ / b_
@@ -116,7 +128,7 @@ class AdiabatProfile : public PressureProfile {
   real_t Y(real_t c) const {
     return 1.0 - (b_ - 1.0) * rho_ * (c - c_) / kappa_;
   }
-  real_t rho_, c_, kappa_, b_;
+  real_t rho_, c_, kappa_, b_, excess_ = 0.0;
 };
 
 real_t Degree2(const Vector& x) {
@@ -138,6 +150,7 @@ int main(int argc, char* argv[]) {
          lambda_value = 5.0;
   real_t rho_w = 2.0, c_w = 0.0, kappa_w = 12.0, b_w = 3.5;
   real_t lid = 0.25, alpha_max = 1.0, load_size = 0.02;
+  int stratifications = 0, gamma_degree = 5;
 
   OptionsParser args(argc, argv);
   args.AddOption(&mesh_file, "-m", "--mesh", "Mesh file.");
@@ -162,6 +175,12 @@ int main(int argc, char* argv[]) {
   args.AddOption(&amplitudes, "-na", "--amplitudes",
                  "Amplitudes on each side of zero.");
   args.AddOption(&load_size, "-s", "--load", "Size of the load.");
+  args.AddOption(&stratifications, "-ns", "--stratifications",
+                 "Stratifications of the core to tabulate the response "
+                 "against (0: none).");
+  args.AddOption(&gamma_degree, "-deg", "--gamma-degree",
+                 "Degree of the polynomial in the level that the change of "
+                 "a stratified core's Bernoulli function is.");
   args.Parse();
   if (!args.Good()) {
     if (Root()) {
@@ -300,12 +319,14 @@ int main(int argc, char* argv[]) {
     form.Assemble();
   }
 
+  int core_degree = 0;
   auto respond = [&](real_t alpha, real_t out[5], FieldType* keep = nullptr) {
     MatrixSumCoefficient T(T_star, T0, 1.0, alpha / largest);
     ReferentialElasticRheology rheology(dim, Xi, T, identity);
     LinearQuasiStaticReferentialSelfGravitatingProblem problem(
         &fes_u, &fes_zeta, rheology, rho_body, G, dtn_degree, &zeta0_c);
-    problem.SetProfileFluid(fes_c, *E, {{core, &profile}});
+    problem.SetProfileFluid(fes_c, *E,
+                            {ProfileRegion{core, &profile, core_degree}});
     problem.SetSurfaceLoad(sigma, surface);
     problem.SetRelTol(1e-10);
     problem.AssembleForce(0.0);
@@ -417,6 +438,55 @@ int main(int argc, char* argv[]) {
         cout << "  " << row[k];
       }
       cout << "\n";
+    }
+  }
+
+  // The response against the core's stratification, with the
+  // minimum-deviatoric stress: the same density everywhere, the fluid's
+  // bulk modulus raised above the one its density profile implies. A
+  // neutral core gives way to the wall by moving along its one adiabat;
+  // a stratified one must also lift denser fluid, and resists.
+  if (stratifications > 0) {
+    examples::CsvTable strat(
+        "fluid_core_response_stratification.csv",
+        {"bullen_excess", "surface_mean", "surface_degree2", "wall_mean",
+         "wall_degree2"});
+    strat.Meta("title", string("Response of a body with a fluid core against "
+                               "the core's stratification (") +
+                            (dim == 2 ? "disc" : "ball") + ")")
+        .Meta("x", "bullen_excess")
+        .Meta("xlabel", "excess of the core's Bullen parameter over one")
+        .Meta("logx", "true")
+        .Meta("y", "surface_degree2,wall_degree2|surface_mean,wall_mean")
+        .Meta("ylabel", "degree-2 radial displacement, relative|mean radial "
+                        "displacement, relative")
+        .Meta("note", "relative to the neutral core's response");
+    if (Root()) {
+      cout << "\n  Bullen excess   surface: mean, degree 2      wall: mean, "
+           << "degree 2   (relative to the neutral core)\n";
+    }
+    core_degree = gamma_degree;
+    for (int i = 0; i < stratifications; i++) {
+      // From 1e-3 to 1, evenly in the logarithm.
+      const real_t excess =
+          stratifications == 1
+              ? 0.1
+              : pow(10.0, -3.0 + 3.0 * i / (stratifications - 1));
+      profile.SetBullenExcess(excess);
+      real_t out[5];
+      respond(0.0, out);
+      vector<double> row{excess};
+      for (int k = 0; k < 4; k++) {
+        row.push_back(out[k] / reference[k]);
+      }
+      strat.Row(row);
+      if (Root()) {
+        cout << "  " << excess;
+        for (int k = 1; k <= 4; k++) {
+          cout << "  " << row[k];
+        }
+        cout << "\n";
+      }
     }
   }
   return 0;

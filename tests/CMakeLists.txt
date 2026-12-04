@@ -172,6 +172,12 @@ if(USE_MPI)
     target_link_libraries(TestReferencePotentialPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestRadialContinuationPar TestRadialContinuationPar.cpp)
     target_link_libraries(TestRadialContinuationPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestHarmonicContinuationPar TestHarmonicContinuationPar.cpp)
+    target_link_libraries(TestHarmonicContinuationPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestInnerCoreStatePar TestInnerCoreStatePar.cpp)
+    target_link_libraries(TestInnerCoreStatePar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestRotatingReferenceStatePar TestRotatingReferenceStatePar.cpp)
+    target_link_libraries(TestRotatingReferenceStatePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferentialProfileFluidPar TestReferentialProfileFluidPar.cpp)
     target_link_libraries(TestReferentialProfileFluidPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferenceEquilibriumStressPar TestReferenceEquilibriumStressPar.cpp)
@@ -335,6 +341,15 @@ if(USE_MPI)
         add_test(NAME TestRadialContinuationPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestRadialContinuationPar>)
+        add_test(NAME TestHarmonicContinuationPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestHarmonicContinuationPar>)
+        add_test(NAME TestInnerCoreStatePar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestInnerCoreStatePar>)
+        add_test(NAME TestRotatingReferenceStatePar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestRotatingReferenceStatePar>)
         add_test(NAME TestReferentialProfileFluidPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestReferentialProfileFluidPar>)
@@ -580,6 +595,18 @@ gtest_discover_tests(TestReferencePotential)
 add_executable(TestRadialContinuation TestRadialContinuation.cpp)
 target_link_libraries(TestRadialContinuation PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestRadialContinuation)
+
+add_executable(TestHarmonicContinuation TestHarmonicContinuation.cpp)
+target_link_libraries(TestHarmonicContinuation PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestHarmonicContinuation)
+
+add_executable(TestInnerCoreState TestInnerCoreState.cpp)
+target_link_libraries(TestInnerCoreState PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestInnerCoreState)
+
+add_executable(TestRotatingReferenceState TestRotatingReferenceState.cpp)
+target_link_libraries(TestRotatingReferenceState PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestRotatingReferenceState)
 
 add_executable(TestFluidForms TestFluidForms.cpp)
 target_link_libraries(TestFluidForms PRIVATE Calidore gtest_main)

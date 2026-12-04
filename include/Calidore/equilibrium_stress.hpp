@@ -97,6 +97,26 @@ class MaxwellStressCoefficient : public mfem::MatrixCoefficient {
   mfem::Vector g_;
 };
 
+/**
+ * @brief An applied potential @f$\psi@f$ of the reference state, the
+ * centrifugal potential of a rotating body: it is added to the
+ * gravitational potential where a density meets it. The fluid's level
+ * is then @f$\zeta + \psi@f$ (ReferencePotential::SetAppliedPotential())
+ * and the loads gain the force @f$\rho\nabla\psi@f$ on the solid and on
+ * the fluid,
+ * @f[
+ *   L[\mathbf v] \mathrel{+}= \int_S\rho\,\nabla\psi\cdot\mathbf v\,dV
+ *   + \int_\Omega\hat\rho(\zeta + \psi)\,\nabla\psi\cdot\mathbf V\,dX .
+ * @f]
+ * Nothing is owned.
+ */
+struct AppliedPotential {
+  mfem::Coefficient* value = nullptr;
+  mfem::VectorCoefficient* gradient = nullptr;
+  /// The solid's density, on the solid's mesh.
+  mfem::Coefficient* solid_density = nullptr;
+};
+
 /** @brief The loads of the reference state on the solid, as dual
  * vectors on the true dofs of its displacement space. */
 struct ReferenceLoad {
@@ -122,6 +142,7 @@ struct ReferenceLoad {
  * empty.
  * @param rule The one rule of the forms; null takes order 2p + 2 of the
  * mesh's geometry.
+ * @param applied An applied potential (AppliedPotential), or null.
  *
  * The meshes are taken as they are (the identity configuration): a body
  * whose shape is in the mesh's nodes. Serial or parallel by the spaces.
@@ -130,7 +151,8 @@ ReferenceLoad AssembleReferenceLoad(
     mfem::FiniteElementSpace& fes_u, mfem::FiniteElementSpace& fes_complement,
     const mfem::Operator& continuation, const mfem::GridFunction& potential,
     mfem::real_t G, const std::vector<ProfileRegion>& fluids,
-    const mfem::IntegrationRule* rule = nullptr);
+    const mfem::IntegrationRule* rule = nullptr,
+    const AppliedPotential* applied = nullptr);
 
 /**
  * @brief The minimum-deviatoric stress in balance with a ReferenceLoad,
@@ -155,13 +177,23 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
    * (StokesSaddleSolver): the stress is then @f$-q\,\mathbf 1 +
    * 2\mu\operatorname{dev}\mathbf e(\mathbf v)@f$ and StressNorm() is
    * the norm of its deviator exactly.
+   * @param components The connected components of a solid that is not
+   * connected (a mantle, and an inner core in the fluid between), each
+   * by its domain attributes; null is one component. Each must be in
+   * balance by itself: for a component immersed in a fluid that is the
+   * principle of Archimedes and its counterpart for the torque, a
+   * condition on where the component is, which the loads either meet or
+   * do not. RigidLoad() reports each component's; the stress is found
+   * outside the rigid motions of each.
    */
   ReferenceEquilibriumStress(mfem::FiniteElementSpace& fes_u,
                              mfem::FiniteElementSpace& fes_p,
                              const ReferenceLoad& load,
                              const mfem::Vector* data = nullptr,
                              mfem::Coefficient* weight = nullptr,
-                             bool deviatoric = false);
+                             bool deviatoric = false,
+                             const std::vector<mfem::Array<int>>* components =
+                                 nullptr);
   ~ReferenceEquilibriumStress();
 
   void Eval(mfem::DenseMatrix& T0, mfem::ElementTransformation& T,
@@ -187,8 +219,11 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
   /** @brief The second derivative of the norm in the data. */
   const mfem::DenseMatrix& DatumHessian() const { return hessian_; }
   /** @brief The load's pairing with each rigid motion (translations,
-   * then rotations about the origin): the net force and torque of the
-   * discrete reference, which no stress balances. */
+   * then rotations about the origin) of each component in turn: the net
+   * force and torque on it in the discrete reference, which no stress
+   * balances. For the whole body these are a discretisation error. For
+   * a component in a fluid they are also its weight less the weight of
+   * the fluid it displaces, and vanish only where it floats. */
   const mfem::Vector& RigidLoad() const { return rigid_load_; }
 
   /** @brief The Stokes velocity and pressure at the data in use. */

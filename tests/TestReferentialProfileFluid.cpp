@@ -87,9 +87,13 @@ struct Case {
     surface = SurfaceMarker(body);
   }
 
-  // The existing closure: the potential glue and the level border.
-  Solution Glue(Coefficient& sigma) {
-    FunctionCoefficient rho_f(CoreDensity), kappa_f(NeutralModulus);
+  // The existing closure: the potential glue and the level border. The
+  // core's bulk modulus is (1 + delta) times the neutral one.
+  Solution Glue(Coefficient& sigma, double delta = 0.0) {
+    FunctionCoefficient rho_f(CoreDensity);
+    FunctionCoefficient kappa_f([delta](const Vector& x) {
+      return (1.0 + delta) * NeutralModulus(x);
+    });
     FluidRegion core;
     core.attributes = Array<int>({1});
     core.density = &rho_f;
@@ -162,9 +166,15 @@ struct Case {
   // pressure with the datum that makes the fluid's pressure at the wall
   // the mantle's; or, with `computed_stress`, the equilibrium stress of
   // the discrete reference with its own optimal datum.
+  // With `delta` the profile is stably stratified, its Bullen parameter
+  // that much above one, and gamma a polynomial of `degree` in the level.
   Solution Profile(Coefficient& sigma, bool rigid_cavity = false,
-                   bool computed_stress = false, double* datum_error = nullptr) {
+                   bool computed_stress = false, double* datum_error = nullptr,
+                   double delta = 0.0, int degree = 0) {
     TabulatedProfile profile = ModelProfile();
+    if (delta > 0.0) {
+      profile.SetBullenExcess(delta);
+    }
     const double wall_level = profile.HighestLevel();
     GridFunction zeta0 = ReferenceField(profile);
     GridFunctionCoefficient zeta0_c(&zeta0);
@@ -200,7 +210,7 @@ struct Case {
     LinearQuasiStaticReferentialSelfGravitatingProblem problem(
         &fes_u, &fes_zeta, computed_stress ? *rheology : bg.Rheology(),
         bg.Density(), kG, kDtNDegree, &zeta0_c);
-    problem.SetProfileFluid(fes_c, *E, {{core, &profile}});
+    problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, degree}});
     problem.SetSurfaceLoad(sigma, surface);
     problem.SetRelTol(1e-11);
     problem.AssembleForce(0.0);
@@ -208,13 +218,18 @@ struct Case {
     Solution s;
     s.u = problem.Displacement();
     s.zeta = problem.PotentialOnBody();
-    s.gamma = problem.ProfileFluidShifts()(0);
-    // The linearised conservation of the fluid's mass: the border's row.
-    s.conservation =
-        (problem.ProfileFluidColumnU(0) * problem.Displacement() +
-         problem.ProfileFluidColumnZeta(0) * problem.Potential() +
-         problem.ProfileFluidDiagonal(0) * s.gamma) /
-        (std::abs(problem.ProfileFluidDiagonal(0) * s.gamma) + 1e-300);
+    const Vector& gamma = problem.ProfileFluidShifts();
+    s.gamma = gamma(0);
+    // The linearised conservation of the fluid's mass: the border's
+    // first row.
+    double row = problem.ProfileFluidColumnU(0) * problem.Displacement() +
+                 problem.ProfileFluidColumnZeta(0) * problem.Potential();
+    double scale = 0.0;
+    for (int l = 0; l < gamma.Size(); l++) {
+      row += problem.ProfileFluidBlock()(0, l) * gamma(l);
+      scale += std::abs(problem.ProfileFluidBlock()(0, l) * gamma(l));
+    }
+    s.conservation = row / (scale + 1e-300);
     return s;
   }
 };
@@ -304,4 +319,37 @@ TEST(ReferentialProfileFluid, ReferenceLoadIsTheClassesResidual) {
       AssembleReferenceLoad(c.fes_u, c.fes_c, *E, zeta0, kG, {}, rule);
   r_u -= load.load;
   EXPECT_LT(r_u.Norml2(), 1e-10 * load.load.Norml2());
+}
+
+// A stably stratified core, its Bullen parameter 1.5: the change of the
+// fluid's Bernoulli function is then a function of the level, a
+// polynomial here, where the level border has its own unknowns on a grid
+// of levels.
+TEST(ReferentialProfileFluid, StratifiedAgreesWithTheLevelBorder) {
+  ConstantCoefficient sigma(0.02);
+  const double delta = 0.5;
+  Case c(2);
+  const Solution glue = c.Glue(sigma, delta);
+  const Solution neutral = c.Profile(sigma);
+  const Solution four = c.Profile(sigma, false, false, nullptr, delta, 4);
+  const Solution six = c.Profile(sigma, false, false, nullptr, delta, 6);
+  // Measured, order 2: 1.5e-3 and 5.1e-5 against the level border (2.3e-3
+  // and 3.9e-4 at order 1; 1.2e-3 and 5.8e-5 under a load with a degree-2
+  // part); 3e-7 between the degrees.
+  EXPECT_LT(RelDiff(six.u, glue.u), 4e-3);
+  EXPECT_LT(RelDiff(six.zeta, glue.zeta), 2e-4);
+  EXPECT_LT(RelDiff(four.u, six.u), 1e-5);
+  EXPECT_LT(std::abs(six.conservation), 1e-8);
+  // The stratification is felt: the same profile taken as neutral is
+  // 12 per cent away.
+  EXPECT_GT(RelDiff(neutral.u, six.u), 0.05);
+}
+
+TEST(ReferentialProfileFluidDeathTest, NeutralRegionWithADegreeIsRefused) {
+  // A polynomial gamma on a region with no stratification: the border's
+  // block has no inverse of beta.
+  ConstantCoefficient sigma(0.02);
+  Case c(1);
+  EXPECT_DEATH(c.Profile(sigma, false, false, nullptr, 0.0, 3),
+               "Give it as neutral");
 }

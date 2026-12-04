@@ -22,6 +22,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        poisson.cpp
                                        fluid_forms.cpp
                                        equilibrium_stress.cpp
+                                       harmonic_continuation.cpp
                                        pressure_profile.cpp
                                        reference_potential.cpp
                                        spherical_harmonics.cpp
