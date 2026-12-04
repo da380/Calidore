@@ -13,6 +13,7 @@
 #include "Calidore/fluid_forms.hpp"
 #include "Calidore/gradient_coupling.hpp"
 #include "Calidore/harmonic_continuation.hpp"
+#include "Calidore/hydrostatic_figure.hpp"
 #include "Calidore/index.hpp"
 #include "Calidore/lininteg.hpp"
 #include "Calidore/manifest.hpp"

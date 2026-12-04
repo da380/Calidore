@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <functional>
+#include <memory>
 #include <vector>
 
 #include "mfem.hpp"
@@ -202,6 +204,73 @@ class TabulatedProfile : public PressureProfile {
 
   std::vector<mfem::real_t> c_, rho_, d_, I_, excess_;
   mfem::real_t b_[2] = {4.0, 4.0};
+};
+
+/**
+ * @brief The profile of a fluid given by its inventory: its density as a
+ * function of the volume of fluid beneath it.
+ *
+ * This is the closure in which what is known of the fluid is not its
+ * density at each level but how much of it there is at each density: a
+ * decreasing function @f$R@f$ on @f$[0, |\Omega|]@f$, with
+ * @f$\hat\rho = R\circ V@f$ and @f$V(c)@f$ the volume of the region
+ * below the level @f$c@f$. It fixes the fluid's mass and the
+ * distribution of its volume over density, is exact for an
+ * incompressible fluid labelled by its density, and is the natural one
+ * when a reference model gives the density against the mean radius.
+ * The profile in level is then slaved to the levels' geometry, and is
+ * found with the potential (SolveAtFixedInventory()).
+ *
+ * The object holds the inventory and the profile in level made from it
+ * for the levels last given (SetLevels()). Until levels are given it is
+ * the uniform fluid of the inventory's mean density, which serves a
+ * first solve.
+ *
+ * The bulk modulus is the neutral one of the profile held. The
+ * equilibrium state does not read it; the response of an incompressible
+ * fluid would.
+ */
+class InventoryProfile : public PressureProfile {
+ public:
+  /** @param volume Volumes beneath, increasing from zero to the region's
+   * volume.
+   * @param density The density at each: decreasing. */
+  InventoryProfile(std::vector<mfem::real_t> volume,
+                   std::vector<mfem::real_t> density);
+
+  /** @brief The inventory of a ball (or disc) of the radius given whose
+   * density is a function of the radius, tabulated evenly in the volume
+   * beneath. */
+  static InventoryProfile OfRadialDensity(
+      int dim, mfem::real_t radius,
+      const std::function<mfem::real_t(mfem::real_t)>& density,
+      int table = 2000);
+
+  /** @brief @f$R@f$ at a volume beneath, held at its ends beyond them. */
+  mfem::real_t DensityAtVolume(mfem::real_t volume) const;
+  /** @brief The region's volume and the fluid's mass, by the table. */
+  mfem::real_t Volume() const { return volume_.back(); }
+  mfem::real_t Mass() const { return mass_; }
+
+  /** @brief Makes the profile in level: the density at each level is
+   * @f$R@f$ at the volume beneath it.
+   * @param levels Increasing.
+   * @param volume_below The volume of the region below each. */
+  void SetLevels(const std::vector<mfem::real_t>& levels,
+                 const std::vector<mfem::real_t>& volume_below);
+  bool HasLevels() const { return static_cast<bool>(by_level_); }
+  /** @brief The profile in level held; SetLevels() first. */
+  const TabulatedProfile& ByLevel() const { return *by_level_; }
+
+  mfem::real_t Pressure0(mfem::real_t c) const override;
+  mfem::real_t Density(mfem::real_t c) const override;
+  mfem::real_t DensityDerivative(mfem::real_t c) const override;
+  mfem::real_t BulkModulus(mfem::real_t c) const override;
+
+ private:
+  std::vector<mfem::real_t> volume_, density_, slope_;
+  mfem::real_t mass_ = 0.0;
+  std::unique_ptr<TabulatedProfile> by_level_;
 };
 
 }  // namespace Calidore

@@ -1,9 +1,11 @@
 #include "Calidore/equilibrium_potential.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
 #include "Calidore/bilininteg.hpp"
+#include "Calidore/detail/anderson.hpp"
 #include "Calidore/detail/fem_factory.hpp"
 #include "Calidore/mesh.hpp"
 
@@ -145,16 +147,8 @@ EquilibriumPotential::EquilibriumPotential(FiniteElementSpace& fes,
   k_->Assemble();
   k_->FormSystemMatrix(empty, K_);
 
-  // The preconditioner of every linear solve: the Laplace form with a
-  // little mass, which is definite where the tangent's own (negative)
-  // mass term is not.
-  eps_ = std::make_unique<ConstantCoefficient>(0.01);
-  ks_ = detail::MakeBilinearForm(&fes);
-  ks_->AddDomainIntegrator(new DiffusionIntegrator());
-  ks_->AddDomainIntegrator(new MassIntegrator(*eps_));
-  ks_->Assemble();
-  ks_->FormSystemMatrix(empty, Ks_);
-  prec_ = detail::MakePreconditioner(Ks_);
+  // The preconditioner of every linear solve is made at the first, when
+  // the options are known (AssemblePreconditioner()).
 
 #ifdef MFEM_USE_MPI
   if (pfes_) {
@@ -332,16 +326,20 @@ void EquilibriumPotential::AssembleTangent() {
       LevelFieldCoefficient::Kind::DensityDerivative, *zeta_, *rho_solid_,
       by_attribute_, map_, nullptr, applied_);
   scaled_ = std::make_unique<ProductCoefficient>(four_pi_G_, *drho_);
+  // Only the fluid's term changes with the potential: it alone is
+  // assembled, over the fluid's elements, and added to the Laplacian and
+  // the DtN operator, which were assembled once. (Assembling the whole
+  // tangent at every Newton step was more than half the solve's time:
+  // 26 s of 46 at 1.7 million unknowns.)
   j_ = detail::MakeBilinearForm(fes_);
-  j_->AddDomainIntegrator(NewDiffusion());
   auto* mass = new MassIntegrator(*scaled_);
   mass->SetIntRule(Rule());
   j_->AddDomainIntegrator(mass, fluid_marker_);
   j_->Assemble();
   Array<int> empty;
   j_->FormSystemMatrix(empty, J_);
-  tangent_ = std::make_unique<SumOperator>(J_.Ptr(), 1.0, dtn_op_, 1.0, false,
-                                           false);
+  tangent_ = std::make_unique<SumOperator>(laplace_.get(), 1.0, J_.Ptr(), 1.0,
+                                           false, false);
 }
 
 void EquilibriumPotential::TangentMult(const Vector& x, Vector& y) {
@@ -352,6 +350,9 @@ void EquilibriumPotential::TangentMult(const Vector& x, Vector& y) {
 
 int EquilibriumPotential::SolveLinear(const Operator& A, const Vector& b,
                                     Vector& x) const {
+  if (!prec_) {
+    AssemblePreconditioner();
+  }
   std::unique_ptr<CGSolver> cg;
 #ifdef MFEM_USE_MPI
   if (pfes_) {
@@ -383,6 +384,55 @@ int EquilibriumPotential::SolveLinear(const Operator& A, const Vector& b,
     x.Add(-Dot(outer_, x) / outer_length_, ones_);
   }
   return cg->GetConverged() ? cg->GetNumIterations() : -1;
+}
+
+// The preconditioner of every linear solve: the Laplace form with a
+// little mass, or with the outer sphere's mass over its radius, or both;
+// definite where the tangent's own (negative) mass term is not.
+void EquilibriumPotential::AssemblePreconditioner() const {
+  Array<int> empty;
+  eps_ = std::make_unique<ConstantCoefficient>(options_.preconditioner_mass);
+  ks_ = detail::MakeBilinearForm(fes_);
+  ks_->AddDomainIntegrator(new DiffusionIntegrator());
+  if (options_.preconditioner_mass != 0.0) {
+    ks_->AddDomainIntegrator(new MassIntegrator(*eps_));
+  }
+  if (options_.preconditioner_boundary != 0.0) {
+    // The outer sphere is the mesh's whole boundary; its radius from the
+    // DtN operator's own measure of it.
+    Vector lo, hi;
+    Mesh* mesh = fes_->GetMesh();
+#ifdef MFEM_USE_MPI
+    if (auto* pmesh = dynamic_cast<ParMesh*>(mesh)) {
+      pmesh->GetBoundingBox(lo, hi);
+    } else {
+      mesh->GetBoundingBox(lo, hi);
+    }
+#else
+    mesh->GetBoundingBox(lo, hi);
+#endif
+    const real_t radius = 0.5 * (hi(0) - lo(0));
+    robin_ = std::make_unique<ConstantCoefficient>(
+        options_.preconditioner_boundary / radius);
+    ks_->AddBoundaryIntegrator(new BoundaryMassIntegrator(*robin_));
+  }
+  MFEM_VERIFY(options_.preconditioner_mass != 0.0 ||
+                  options_.preconditioner_boundary != 0.0,
+              "EquilibriumPotential: the preconditioner needs its mass term "
+              "or its boundary term.");
+  ks_->Assemble();
+  ks_->FormSystemMatrix(empty, Ks_);
+  prec_ = detail::MakePreconditioner(Ks_);
+#ifdef MFEM_USE_MPI
+  if (auto* amg = dynamic_cast<HypreBoomerAMG*>(prec_.get())) {
+    if (options_.multigrid_strength >= 0.0) {
+      amg->SetStrengthThresh(options_.multigrid_strength);
+    }
+    if (options_.multigrid_aggressive_levels >= 0) {
+      amg->SetAggressiveCoarsening(options_.multigrid_aggressive_levels);
+    }
+  }
+#endif
 }
 
 bool EquilibriumPotential::Solve() {
@@ -504,6 +554,86 @@ ProfileRegionReport EquilibriumPotential::Examine(int region) const {
   return report;
 }
 
+void EquilibriumPotential::VolumeBelow(int region,
+                                       const std::vector<real_t>& levels,
+                                       real_t width,
+                                       std::vector<real_t>& volume) const {
+  MFEM_VERIFY(region >= 0 && region < static_cast<int>(regions_.size()),
+              "EquilibriumPotential::VolumeBelow: no such region.");
+  MFEM_VERIFY(width > 0.0, "EquilibriumPotential::VolumeBelow: a positive "
+                           "width.");
+  const auto& attributes = regions_[region].attributes;
+  auto* mesh = fes_->GetMesh();
+  const IntegrationRule& rule = *Rule();
+  const int n = static_cast<int>(levels.size());
+  for (int i = 0; i + 1 < n; i++) {
+    MFEM_VERIFY(levels[i + 1] >= levels[i],
+                "EquilibriumPotential::VolumeBelow: the levels in order.");
+  }
+  // sums: each level's share of the points within the width of it;
+  // whole: the weight of the points wholly below each level, kept as
+  // differences and summed at the end.
+  Vector sums(n), whole(n + 1);
+  sums = 0.0;
+  whole = 0.0;
+  // The step: zero below -1, one above 1, two parabolas between.
+  const auto step = [](real_t t) {
+    if (t <= -1.0) {
+      return real_t(0);
+    }
+    if (t >= 1.0) {
+      return real_t(1);
+    }
+    return t <= 0.0 ? 0.5 * (1.0 + t) * (1.0 + t)
+                    : 1.0 - 0.5 * (1.0 - t) * (1.0 - t);
+  };
+  for (int e = 0; e < mesh->GetNE(); e++) {
+    if (attributes.Find(mesh->GetAttribute(e)) < 0) {
+      continue;
+    }
+    auto* T = mesh->GetElementTransformation(e);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      real_t w = ip.weight * T->Weight();
+      if (map_) {
+        w *= map_->Jacobian(*T, ip);
+      }
+      real_t c = zeta_->GetValue(*T, ip);
+      if (applied_) {
+        c += applied_->Eval(*T, ip);
+        T->SetIntPoint(&ip);
+      }
+      // The levels within the width of the point's, and those above.
+      const int first = static_cast<int>(
+          std::upper_bound(levels.begin(), levels.end(), c - width) -
+          levels.begin());
+      const int beyond = static_cast<int>(
+          std::lower_bound(levels.begin(), levels.end(), c + width) -
+          levels.begin());
+      for (int i = first; i < beyond; i++) {
+        sums(i) += w * step((levels[i] - c) / width);
+      }
+      whole(beyond) += w;
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    const MPI_Comm comm = pfes_->GetComm();
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), n,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, whole.GetData(), n + 1,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
+  }
+#endif
+  volume.resize(n);
+  real_t below = 0.0;
+  for (int i = 0; i < n; i++) {
+    below += whole(i);
+    volume[i] = sums(i) + below;
+  }
+}
+
 real_t EquilibriumPotential::TotalMass() const {
   LevelFieldCoefficient rho(LevelFieldCoefficient::Kind::Density, *zeta_,
                             *rho_solid_, by_attribute_, map_, nullptr, applied_);
@@ -620,6 +750,84 @@ FixedMassReport SolveAtFixedMass(EquilibriumPotential& potential,
     }
   }
   return finish(a, false);
+}
+
+FixedInventoryReport SolveAtFixedInventory(
+    EquilibriumPotential& potential,
+    const std::vector<InventoryProfile*>& profiles,
+    const FixedInventoryOptions& options) {
+  const int n = static_cast<int>(profiles.size());
+  MFEM_VERIFY(options.intervals >= 8,
+              "SolveAtFixedInventory: at least eight intervals.");
+  FixedInventoryReport report;
+  report.mass_errors.SetSize(n);
+  report.mass_errors = 0.0;
+
+  // The map G: from a potential, the profiles in level that its levels
+  // and the inventories give, and the potential of those profiles. Each
+  // region's table runs from one interval below its lowest level to one
+  // above its highest, with the hypsometry smoothed over an interval, so
+  // that the table's ends are the empty region and the whole of it.
+  std::vector<real_t> levels(options.intervals + 1), volume;
+  auto work = detail::MakeGridFunction(
+      const_cast<FiniteElementSpace*>(potential.Potential().FESpace()));
+  auto apply = [&](const Vector& x, Vector& g) {
+    work->SetFromTrueDofs(x);
+    potential.SetStart(*work);
+    for (int k = 0; k < n; k++) {
+      const ProfileRegionReport region = potential.Examine(k);
+      const real_t width = (region.highest_level - region.lowest_level) /
+                           (options.intervals - 2);
+      MFEM_VERIFY(width > 0.0, "SolveAtFixedInventory: region "
+                                   << k << " has one level; give a start "
+                                           "that is not a constant.");
+      for (int i = 0; i <= options.intervals; i++) {
+        levels[i] = region.lowest_level + (i - 1) * width;
+      }
+      potential.VolumeBelow(k, levels, width, volume);
+      // The inventory's own volume at the top, whatever the mesh's.
+      const real_t scale = profiles[k]->Volume() / volume.back();
+      for (auto& v : volume) {
+        v *= scale;
+      }
+      profiles[k]->SetLevels(levels, volume);
+    }
+    report.iterations++;
+    if (!potential.Solve()) {
+      return false;
+    }
+    potential.Potential().GetTrueDofs(g);
+    const auto& regions = potential.Report().regions;
+    for (int k = 0; k < n; k++) {
+      report.mass_errors(k) = regions[k].mass / profiles[k]->Mass() - 1.0;
+    }
+    return true;
+  };
+
+  // The fixed point of G by Anderson's mixing: the plain iteration
+  // converges linearly and slowly (a factor of 0.8 on the canned disc:
+  // with the profile frozen in level, a solve resists the shift of the
+  // region's levels that the next profile then allows).
+  detail::AndersonMixer mixer(
+      options.anderson_depth,
+      [&](const Vector& a, const Vector& b) { return potential.Dot(a, b); });
+  Vector x, g, f;
+  potential.Potential().GetTrueDofs(x);
+  for (int it = 0; it < options.max_iterations; it++) {
+    if (!apply(x, g)) {
+      return report;
+    }
+    f = g;
+    f -= x;
+    report.changes.push_back(std::sqrt(potential.Dot(f, f)) /
+                             std::sqrt(potential.Dot(g, g)));
+    if (report.changes.back() <= options.rel_tol) {
+      report.converged = true;
+      return report;
+    }
+    mixer.Next(x, g);
+  }
+  return report;
 }
 
 }  // namespace Calidore

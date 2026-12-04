@@ -255,6 +255,35 @@ void ProjectRigidMode(mfem::GridFunction& field, int mode,
                       Diffeomorphism* map = nullptr);
 
 /**
+ * @brief How StokesSaddleSolver preconditions its velocity block, the
+ * viscous form @f$\int 2\mu\,\mathbf e(\mathbf u):\mathbf e(\mathbf v)@f$:
+ * a vector problem, and with the traction condition a singular one (the
+ * rigid motions). In parallel the preconditioner is algebraic multigrid,
+ * and these are the settings that the elastic problems of a free body
+ * take for the same kind of block (LinearQuasiStaticProblemBase).
+ */
+struct StokesPreconditionerOptions {
+  /// Unknown-based multigrid for systems (detail::SetSystemsAMGOptions):
+  /// the three components are coarsened as three unknowns, not as one
+  /// scalar field. Without it the iterations double with each halving of
+  /// the mesh (364, 697, 1555 at order 2 on the canned Earth ball and its
+  /// two refinements); with it they do not grow (98, 98, 110).
+  bool systems = true;
+  /// Build the multigrid on the block plus a small multiple of the
+  /// velocity's mass matrix, which is definite, in place of the singular
+  /// block itself; the Krylov method still solves with the block. The
+  /// elastic problems need it; here, where the rigid motions are
+  /// projected out of the preconditioner's input, it changed nothing in
+  /// the runs above.
+  bool mass_shift = false;
+  /// One sweep of Gauss-Seidel on the coarsest level in place of a
+  /// direct solve, which a singular coarse matrix makes indefinite. As
+  /// the mass shift: needed by the elastic problems, without effect in
+  /// the runs above.
+  bool coarse_sweep = false;
+};
+
+/**
  * @brief The assembled minimum-deviatoric Stokes saddle, kept alive so
  * that repeated solves pay assembly and preconditioner setup once. No
  * operator here depends on the density — only the load does — so an
@@ -304,7 +333,8 @@ class StokesSaddleSolver {
       const mfem::Array<int>* essential_bdr = nullptr,
       const std::vector<mfem::Array<int>>* rigid_bdr = nullptr,
       bool deviatoric = false,
-      const std::vector<mfem::Array<int>>* components = nullptr);
+      const std::vector<mfem::Array<int>>* components = nullptr,
+      const StokesPreconditionerOptions& preconditioner = {});
   ~StokesSaddleSolver();
 
   /** @brief The number of rigid border unknowns (groups times modes). */

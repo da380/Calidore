@@ -97,6 +97,20 @@ struct EquilibriumPotentialOptions {
   /// Of the conjugate gradients of each Newton step.
   mfem::real_t linear_rel_tol = 1e-12;
   int linear_max = 10000;
+  /// The preconditioner of those is multigrid (in parallel) on the
+  /// Laplace form with two terms added, either of which makes it
+  /// definite: this multiple of the mass matrix, and this multiple of
+  /// the outer sphere's mass matrix over its radius. The second is the
+  /// DtN operator's own action on a potential that is constant on the
+  /// sphere, and with it the preconditioner knows of the exterior, which
+  /// the first does not. Read at the first solve.
+  mfem::real_t preconditioner_mass = 0.01;
+  mfem::real_t preconditioner_boundary = 0.0;
+  /// The multigrid's strength threshold and its levels of aggressive
+  /// coarsening; negative leaves each as mfem sets it (0.25 and one
+  /// level).
+  mfem::real_t multigrid_strength = -1.0;
+  int multigrid_aggressive_levels = -1;
   /// Two dimensions: the mean of the potential on the outer circle.
   mfem::real_t boundary_mean = 0.0;
   /// Accept a solution in which the density of a fluid region vanishes
@@ -206,6 +220,22 @@ class EquilibriumPotential {
 
   /** @brief What the potential held gives one region. */
   ProfileRegionReport Examine(int region) const;
+  /** @brief The volume of a region below each of the levels given, at
+   * the potential held: the hypsometry of its levels, smoothed.
+   *
+   * It is @f$\int_\Omega S((c - \zeta)/w)\,J\,dX@f$ with @f$S@f$ a
+   * step from zero to one over @f$[-1, 1]@f$ that is once
+   * differentiable (two parabolas): the volume below @f$c@f$ averaged
+   * over the levels within @p width of it. The plain count of the rule's
+   * points below a level is a staircase, whose derivative a profile
+   * built on it would inherit; this is smooth, by the rule's accuracy
+   * on a once-differentiable integrand, and differs from the volume
+   * below by the square of the width where the hypsometry is smooth.
+   *
+   * @param levels Any; with an applied potential they are levels of the
+   * sum. */
+  void VolumeBelow(int region, const std::vector<mfem::real_t>& levels,
+                   mfem::real_t width, std::vector<mfem::real_t>& volume) const;
   /** @brief The mass of the whole body at the potential held. */
   mfem::real_t TotalMass() const;
 
@@ -231,6 +261,7 @@ class EquilibriumPotential {
   void Load(mfem::Coefficient& c, mfem::Vector& on_true) const;
   mfem::real_t Integral(mfem::Coefficient& c) const;
   void AssembleTangent();
+  void AssemblePreconditioner() const;
   int SolveLinear(const mfem::Operator& A, const mfem::Vector& b,
                   mfem::Vector& x) const;
   void FixBoundaryMean();
@@ -253,10 +284,13 @@ class EquilibriumPotential {
   EquilibriumPotentialReport report_;
 
   std::unique_ptr<mfem::GridFunction> zeta_;
-  std::unique_ptr<mfem::BilinearForm> k_, ks_, j_;
-  mfem::OperatorHandle K_, Ks_, J_;
-  std::unique_ptr<mfem::ConstantCoefficient> eps_;
-  std::unique_ptr<mfem::Solver> prec_;
+  std::unique_ptr<mfem::BilinearForm> k_, j_;
+  mfem::OperatorHandle K_, J_;
+  // The preconditioner, made at the first linear solve.
+  mutable std::unique_ptr<mfem::BilinearForm> ks_;
+  mutable mfem::OperatorHandle Ks_;
+  mutable std::unique_ptr<mfem::ConstantCoefficient> eps_, robin_;
+  mutable std::unique_ptr<mfem::Solver> prec_;
   std::unique_ptr<PoissonDtNOperator> dtn_;
 #ifdef MFEM_USE_MPI
   std::unique_ptr<mfem::RAPOperator> rap_;
@@ -309,5 +343,53 @@ FixedMassReport SolveAtFixedMass(EquilibriumPotential& potential,
                                  const mfem::Vector& masses,
                                  mfem::real_t rel_tol = 1e-9,
                                  int max_solves = 40);
+
+/** @brief Options of SolveAtFixedInventory(). */
+struct FixedInventoryOptions {
+  /// Intervals of the table of each region's profile in level; the
+  /// hypsometry is smoothed over one of them.
+  int intervals = 200;
+  /// The iteration stops when the potential changes by less than this,
+  /// relative (norms of the true dofs).
+  mfem::real_t rel_tol = 1e-9;
+  int max_iterations = 50;
+  /// The iteration is accelerated by Anderson's mixing over this many
+  /// past steps.
+  int anderson_depth = 6;
+};
+
+/** @brief The record of SolveAtFixedInventory(). */
+struct FixedInventoryReport {
+  /// The potential's change met the tolerance, by solves that converged.
+  bool converged = false;
+  int iterations = 0;
+  /// The potential's relative change at each iteration.
+  std::vector<mfem::real_t> changes;
+  /// Each region's mass over its inventory's, less one: the smoothing of
+  /// the hypsometry and the table leave it small, not zero.
+  mfem::Vector mass_errors;
+};
+
+/**
+ * @brief The equilibrium potential with each fluid region given by its
+ * inventory (InventoryProfile): its density against the volume of fluid
+ * beneath, in place of its density against the level.
+ *
+ * The profile in level is slaved to the geometry of the levels, and the
+ * two are found together by iteration: from the potential held, the
+ * volume of each region below a table of levels across its range
+ * (EquilibriumPotential::VolumeBelow()); from that and the inventory the
+ * profile in level; from the profile a solve of the potential; until
+ * the potential stops changing. The plain iteration converges linearly
+ * and slowly, and is accelerated (FixedInventoryOptions).
+ *
+ * @param potential The problem, with a start given: its regions'
+ * profiles must be the ones given here, in the same order.
+ * @param profiles Each region's inventory; their levels are set.
+ */
+FixedInventoryReport SolveAtFixedInventory(
+    EquilibriumPotential& potential,
+    const std::vector<InventoryProfile*>& profiles,
+    const FixedInventoryOptions& options = {});
 
 }  // namespace Calidore

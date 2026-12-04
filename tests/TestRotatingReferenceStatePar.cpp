@@ -12,6 +12,7 @@
 
 #include <mpi.h>
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -169,11 +170,54 @@ std::pair<double, double> AtMass(MeshT& parent, real_t omega2, real_t mass) {
   return {report.shifts(0), report.mass_errors(0)};
 }
 
+// The rotating disc with its core given by its inventory
+// (SolveAtFixedInventory): iterations, the mass's error, and the size
+// of the potential.
+template <typename MeshT, typename SpaceT>
+std::array<double, 3> ByInventory(MeshT& parent, real_t omega2) {
+  const int dim = 2;
+  Array<int> core({1});
+  H1_FECollection fec(2, dim);
+  SpaceT fes_zeta(&parent, &fec);
+  InventoryProfile profile =
+      InventoryProfile::OfRadialDensity(dim, kRc, CoreDensity);
+  FunctionCoefficient psi([omega2](const Vector& x) {
+    return -0.5 * omega2 * (x(0) * x(0) + x(1) * x(1));
+  });
+  auto rho = MantleDensity();
+  EquilibriumPotential potential(fes_zeta, rho, {{core, &profile}}, kG,
+                                 DtNDegree(dim));
+  potential.SetAppliedPotential(psi);
+  Vector start(1);
+  start = 2.0;
+  potential.SetStartFromDensities(start);
+  const FixedInventoryReport report =
+      SolveAtFixedInventory(potential, {&profile});
+  MFEM_VERIFY(report.converged, "the potential at a given inventory");
+  Vector t;
+  potential.Potential().GetTrueDofs(t);
+  return {static_cast<double>(report.iterations), report.mass_errors(0),
+          std::sqrt(potential.Dot(t, t))};
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
+  {
+    Mesh smesh(CoreMeshFile(2).c_str(), 1, 1);
+    ParMesh pmesh(MPI_COMM_WORLD, smesh);
+    const auto par = ByInventory<ParMesh, ParFiniteElementSpace>(pmesh, 0.4);
+    const auto ser = ByInventory<Mesh, FiniteElementSpace>(smesh, 0.4);
+    Check(par[1], 1e-4, "rotating disc by its inventory: the mass's error");
+    Check(par[2] / ser[2] - 1.0, 1e-8,
+          "rotating disc by its inventory: the potential's size against "
+          "the serial problem's");
+    Check(par[0] - ser[0], 2.5,
+          "rotating disc by its inventory: the iterations against the "
+          "serial problem's");
+  }
   {
     Mesh smesh(CoreMeshFile(2).c_str(), 1, 1);
     ParMesh pmesh(MPI_COMM_WORLD, smesh);

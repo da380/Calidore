@@ -23,6 +23,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        fluid_forms.cpp
                                        equilibrium_stress.cpp
                                        harmonic_continuation.cpp
+                                       hydrostatic_figure.cpp
                                        pressure_profile.cpp
                                        equilibrium_potential.cpp
                                        spherical_harmonics.cpp

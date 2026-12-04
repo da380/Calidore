@@ -196,4 +196,106 @@ real_t TabulatedProfile::Beyond(real_t c, int e, int end, int which) const {
   }
 }
 
+InventoryProfile::InventoryProfile(std::vector<real_t> volume,
+                                   std::vector<real_t> density)
+    : volume_(std::move(volume)), density_(std::move(density)) {
+  const int n = static_cast<int>(volume_.size());
+  MFEM_VERIFY(n >= 3 && density_.size() == volume_.size(),
+              "InventoryProfile: at least three volumes, and a density for "
+              "each.");
+  MFEM_VERIFY(volume_.front() == 0.0,
+              "InventoryProfile: the volumes beneath start at zero.");
+  for (int i = 0; i + 1 < n; i++) {
+    MFEM_VERIFY(volume_[i + 1] > volume_[i],
+                "InventoryProfile: the volumes must increase strictly.");
+    MFEM_VERIFY(density_[i + 1] <= density_[i],
+                "InventoryProfile: the density must not increase with the "
+                "volume beneath: denser fluid lies lower.");
+  }
+  // Slopes for a C1 cubic through the table (three-point differences),
+  // and the mass by the cubic's integral.
+  slope_.resize(n);
+  for (int i = 1; i + 1 < n; i++) {
+    const real_t h0 = volume_[i] - volume_[i - 1],
+                 h1 = volume_[i + 1] - volume_[i];
+    slope_[i] = -h1 / (h0 * (h0 + h1)) * density_[i - 1] +
+                (h1 - h0) / (h0 * h1) * density_[i] +
+                h0 / (h1 * (h0 + h1)) * density_[i + 1];
+  }
+  slope_[0] = (density_[1] - density_[0]) / (volume_[1] - volume_[0]);
+  slope_[n - 1] = (density_[n - 1] - density_[n - 2]) /
+                  (volume_[n - 1] - volume_[n - 2]);
+  for (int i = 0; i + 1 < n; i++) {
+    const real_t h = volume_[i + 1] - volume_[i];
+    mass_ += h * (density_[i] + density_[i + 1]) / 2 +
+             h * h * (slope_[i] - slope_[i + 1]) / 12;
+  }
+}
+
+InventoryProfile InventoryProfile::OfRadialDensity(
+    int dim, real_t radius, const std::function<real_t(real_t)>& density,
+    int table) {
+  MFEM_VERIFY(dim == 2 || dim == 3, "InventoryProfile: two or three "
+                                    "dimensions.");
+  const real_t whole = dim == 2 ? M_PI * radius * radius
+                                : 4.0 * M_PI * radius * radius * radius / 3.0;
+  std::vector<real_t> volume(table + 1), rho(table + 1);
+  for (int i = 0; i <= table; i++) {
+    const real_t fraction = static_cast<real_t>(i) / table;
+    volume[i] = fraction * whole;
+    rho[i] = density(radius * std::pow(fraction, 1.0 / dim));
+  }
+  return InventoryProfile(std::move(volume), std::move(rho));
+}
+
+real_t InventoryProfile::DensityAtVolume(real_t v) const {
+  const int n = static_cast<int>(volume_.size());
+  if (v <= volume_.front()) {
+    return density_.front();
+  }
+  if (v >= volume_.back()) {
+    return density_.back();
+  }
+  const int i = std::clamp(
+      static_cast<int>(std::upper_bound(volume_.begin(), volume_.end(), v) -
+                       volume_.begin()) - 1,
+      0, n - 2);
+  const real_t h = volume_[i + 1] - volume_[i], t = (v - volume_[i]) / h;
+  const real_t t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * density_[i] +
+         (t3 - 2 * t2 + t) * h * slope_[i] +
+         (-2 * t3 + 3 * t2) * density_[i + 1] +
+         (t3 - t2) * h * slope_[i + 1];
+}
+
+void InventoryProfile::SetLevels(const std::vector<real_t>& levels,
+                                 const std::vector<real_t>& volume_below) {
+  MFEM_VERIFY(levels.size() == volume_below.size(),
+              "InventoryProfile::SetLevels: a volume for each level.");
+  std::vector<real_t> density(levels.size());
+  for (size_t i = 0; i < levels.size(); i++) {
+    density[i] = DensityAtVolume(volume_below[i]);
+  }
+  const real_t datum = Datum();
+  by_level_ = std::make_unique<TabulatedProfile>(levels, std::move(density));
+  SetDatum(datum);
+}
+
+real_t InventoryProfile::Pressure0(real_t c) const {
+  return by_level_ ? by_level_->Pressure0(c) : -(mass_ / Volume()) * c;
+}
+
+real_t InventoryProfile::Density(real_t c) const {
+  return by_level_ ? by_level_->Density(c) : mass_ / Volume();
+}
+
+real_t InventoryProfile::DensityDerivative(real_t c) const {
+  return by_level_ ? by_level_->DensityDerivative(c) : 0.0;
+}
+
+real_t InventoryProfile::BulkModulus(real_t c) const {
+  return by_level_ ? by_level_->BulkModulus(c)
+                   : std::numeric_limits<real_t>::infinity();
+}
+
 }  // namespace Calidore

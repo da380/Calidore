@@ -387,6 +387,12 @@ struct StokesSaddleSolver::Impl {
   std::unique_ptr<BilinearForm> a, mp;
   std::unique_ptr<MixedBilinearForm> g_form;
   OperatorHandle A, G, Mp;
+#ifdef MFEM_USE_MPI
+  // The mass-shifted velocity block the multigrid may be built on.
+  std::unique_ptr<ParBilinearForm> shift_form;
+  OperatorHandle M_shift;
+  std::unique_ptr<HypreParMatrix> A_shift;
+#endif
   std::unique_ptr<TransposeOperator> Gt;
   std::unique_ptr<BlockOperator> block_op;
   std::unique_ptr<Solver> prec_u, prec_p;
@@ -466,7 +472,8 @@ StokesSaddleSolver::StokesSaddleSolver(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p, Coefficient* mu,
     Diffeomorphism* map, const Array<int>* essential_bdr,
     const std::vector<Array<int>>* rigid_bdr, bool deviatoric,
-    const std::vector<Array<int>>* components)
+    const std::vector<Array<int>>* components,
+    const StokesPreconditionerOptions& preconditioner)
     : impl_(std::make_unique<Impl>()) {
   Impl& s = *impl_;
   s.fes_u = &fes_u;
@@ -566,7 +573,50 @@ StokesSaddleSolver::StokesSaddleSolver(
   s.mp->AddDomainIntegrator(new MassIntegrator(one));
   s.mp->Assemble();
   s.mp->FormSystemMatrix(empty, s.Mp);
-  s.prec_u = detail::MakePreconditioner(s.A);
+  s.prec_u.reset();
+#ifdef MFEM_USE_MPI
+  if (s.A.Type() == Operator::Hypre_ParCSR &&
+      (preconditioner.systems || preconditioner.mass_shift ||
+       preconditioner.coarse_sweep)) {
+    HypreParMatrix* block = s.A.As<HypreParMatrix>();
+    if (preconditioner.mass_shift) {
+      // A + eps M, eps as the elastic problems take it: the stiffness of
+      // the smoothest deformation that is not rigid, from the traces and
+      // the number of nodes.
+      auto* pfes_u = static_cast<ParFiniteElementSpace*>(&fes_u);
+      s.shift_form = std::make_unique<ParBilinearForm>(pfes_u);
+      s.shift_form->AddDomainIntegrator(new VectorMassIntegrator);
+      s.shift_form->Assemble();
+      s.shift_form->FormSystemMatrix(s.ess_tdofs, s.M_shift);
+      HypreParMatrix* mass = s.M_shift.As<HypreParMatrix>();
+      Vector dA, dM;
+      block->GetDiag(dA);
+      mass->GetDiag(dM);
+      real_t local[2] = {dA.Sum(), dM.Sum()}, global[2];
+      MPI_Allreduce(local, global, 2, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                    pfes_u->GetComm());
+      const real_t nodes =
+          static_cast<real_t>(pfes_u->GlobalTrueVSize()) / pfes_u->GetVDim();
+      const real_t eps =
+          1e-2 * global[0] / global[1] * std::pow(nodes, -2.0 / dim);
+      s.A_shift.reset(Add(1.0, *block, eps, *mass));
+      block = s.A_shift.get();
+    }
+    auto amg = std::make_unique<HypreBoomerAMG>(*block);
+    if (preconditioner.systems) {
+      detail::SetSystemsAMGOptions(*amg, fes_u);
+    }
+    if (preconditioner.coarse_sweep) {
+      HYPRE_BoomerAMGSetCycleRelaxType(*amg, 8, 3);
+    }
+    detail::SetDeviceAMGOptions(*amg, preconditioner.coarse_sweep);
+    amg->SetPrintLevel(0);
+    s.prec_u = std::move(amg);
+  }
+#endif
+  if (!s.prec_u) {
+    s.prec_u = detail::MakePreconditioner(s.A);
+  }
   s.prec_p = detail::MakePreconditioner(s.Mp);
   s.block_prec = std::make_unique<BlockDiagonalPreconditioner>(s.offsets);
   s.block_prec->SetDiagonalBlock(0, s.prec_u.get());

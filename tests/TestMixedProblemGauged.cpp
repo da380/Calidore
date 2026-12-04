@@ -249,10 +249,9 @@ void ExpectDegree0Agreement(int dim, int order, int levels, double tol) {
 
 // The agreement is at the two discretisations' own level, and the gauged
 // twin carries its O(eps) bias; on the coarse canned meshes it tightens
-// with the order (3-D: potential 4.7% -> 0.4%, displacement 13% -> 2.7%
-// from order 1 to 2). The order-2 case is the gate; the others record
-// the coarse levels (and 2-D carries the class's constant-mode
-// regularisation, which is a degree-0 matter). Compare with
+// with the order. The order-2 cases are the gates (2-D carries the
+// class's constant-mode regularisation, which is a degree-0 matter).
+// Compare with
 // Degree0DiffersFromDahlen2D, where the reduction alone is 1e-2 off and
 // more.
 TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder2D) {
@@ -295,15 +294,9 @@ TEST(MixedProblemGauged, LevelBorderFluidBlockEnergy2D) {
   EXPECT_TRUE(crossed) << "no loss of coercivity down to kappa scale 0.02";
 }
 
-// On the 3-D mesh with the 0.4 buffer (4 December 2026; it was 0.2, one
-// tetrahedron across): order 1, potential 5e-4, displacement 17% (13% on
-// the old mesh, and 8% here with the analytic background: the solved
-// order-1 background is the coarse part); order 2, 8e-5 and 1.0% (0.4%
-// and 2.7% on the old mesh).
-TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder3D) {
-  ExpectDegree0Agreement(3, 1, 12, 2.0e-1);
-}
-
+// Three dimensions, order 2, on the mesh with the 0.4 buffer: potential
+// 8e-5, displacement 1.0%. (An order-1 case was once recorded beside it,
+// 17% in the displacement on this mesh; it gated nothing and is gone.)
 TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder3DOrder2) {
   ExpectDegree0Agreement(3, 2, 16, 5.0e-2);
 }

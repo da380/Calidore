@@ -178,6 +178,8 @@ if(USE_MPI)
     target_link_libraries(TestInnerCoreStatePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestMappedReferenceStatePar TestMappedReferenceStatePar.cpp)
     target_link_libraries(TestMappedReferenceStatePar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestHydrostaticFigurePar TestHydrostaticFigurePar.cpp)
+    target_link_libraries(TestHydrostaticFigurePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestRotatingReferenceStatePar TestRotatingReferenceStatePar.cpp)
     target_link_libraries(TestRotatingReferenceStatePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferentialProfileFluidPar TestReferentialProfileFluidPar.cpp)
@@ -352,6 +354,9 @@ if(USE_MPI)
         add_test(NAME TestMappedReferenceStatePar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestMappedReferenceStatePar>)
+        add_test(NAME TestHydrostaticFigurePar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestHydrostaticFigurePar>)
         add_test(NAME TestRotatingReferenceStatePar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestRotatingReferenceStatePar>)
@@ -608,6 +613,14 @@ gtest_discover_tests(TestHarmonicContinuation)
 add_executable(TestFixedMass TestFixedMass.cpp)
 target_link_libraries(TestFixedMass PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestFixedMass)
+
+add_executable(TestFixedInventory TestFixedInventory.cpp)
+target_link_libraries(TestFixedInventory PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestFixedInventory)
+
+add_executable(TestHydrostaticFigure TestHydrostaticFigure.cpp)
+target_link_libraries(TestHydrostaticFigure PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestHydrostaticFigure)
 
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
