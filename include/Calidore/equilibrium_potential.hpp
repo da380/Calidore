@@ -39,7 +39,8 @@
  * surfaces of the geopotential. The density is then given by the level
  * of the sum, so a constant added to @f$\psi@f$ moves every level and
  * changes the fluid's mass: the same profile with and without the
- * applied potential is not the same fluid.
+ * applied potential is not the same fluid. SolveAtFixedMass() holds the
+ * fluid's mass instead, and is indifferent to the constant.
  *
  * **Two dimensions.** The constant is null for the DtN operator and the
  * level has no absolute origin. The mean of the potential on the outer
@@ -267,5 +268,46 @@ class EquilibriumPotential {
   mfem::Vector ones_, outer_;
   mfem::real_t outer_length_ = 0.0;
 };
+
+/** @brief The record of SolveAtFixedMass(). */
+struct FixedMassReport {
+  /// Every region's mass is its target's to the tolerance, by solves
+  /// that all converged.
+  bool converged = false;
+  /// Solves of the potential, the probes among them.
+  int solves = 0;
+  /// The shift found for each region.
+  mfem::Vector shifts;
+  /// Each region's mass over its target, less one.
+  mfem::Vector mass_errors;
+};
+
+/**
+ * @brief The equilibrium potential with the mass of each fluid region
+ * given, in place of the level of its profile.
+ *
+ * With the density by level the mass of a region is a result
+ * (EquilibriumPotential), and the profile's place in level is a datum:
+ * one that a constant added to the level changes, as the constant of an
+ * applied potential does. Here each region's profile is a
+ * ShiftedProfile and its shift is found so that the region holds the
+ * mass given: the state of a fluid of given equation of state and given
+ * mass. The shifts are found by a quasi-Newton iteration on the
+ * masses, each evaluation a solve of the potential from the last one
+ * (the first Jacobian by one probe for each region, then Broyden's
+ * update).
+ *
+ * @param potential The problem, with a start given or a solve done. Its
+ * regions' profiles must be the ones given here, in the same order.
+ * @param profiles Each region's profile; their shifts are changed.
+ * @param masses The mass of each region.
+ * @param rel_tol On each mass, relative.
+ * @param max_solves Of the potential.
+ */
+FixedMassReport SolveAtFixedMass(EquilibriumPotential& potential,
+                                 const std::vector<ShiftedProfile*>& profiles,
+                                 const mfem::Vector& masses,
+                                 mfem::real_t rel_tol = 1e-9,
+                                 int max_solves = 40);
 
 }  // namespace Calidore

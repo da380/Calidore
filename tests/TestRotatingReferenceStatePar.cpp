@@ -131,11 +131,61 @@ Numbers Run(MeshT& parent, int dim, real_t m) {
   return n;
 }
 
+// The rotating disc with its core's mass given (SolveAtFixedMass): the
+// shift found and the mass's error; with no mass given, the mass of the
+// disc at rest by level.
+template <typename MeshT, typename SpaceT>
+std::pair<double, double> AtMass(MeshT& parent, real_t omega2, real_t mass) {
+  const int dim = 2;
+  Array<int> core({1});
+  H1_FECollection fec(2, dim);
+  SpaceT fes_zeta(&parent, &fec);
+  const Radial still = Model(dim);
+  const TabulatedProfile base = ModelProfile(still);
+  ShiftedProfile profile(base);
+  FunctionCoefficient psi([omega2](const Vector& x) {
+    return -0.5 * omega2 * (x(0) * x(0) + x(1) * x(1));
+  });
+  auto rho = MantleDensity();
+  EquilibriumPotential potential(fes_zeta, rho, {{core, &profile}}, kG,
+                                 DtNDegree(dim));
+  if (mass > 0.0) {
+    potential.SetAppliedPotential(psi);
+  }
+  Vector start(1);
+  start = 2.0;
+  potential.SetStartFromDensities(start);
+  if (mass <= 0.0) {
+    const bool ok = potential.Solve();
+    MFEM_VERIFY(ok, "the potential at rest");
+    return {0.0, potential.Report().regions[0].mass};
+  }
+  Vector masses(1);
+  masses = mass;
+  const FixedMassReport report =
+      SolveAtFixedMass(potential, {&profile}, masses, 1e-10);
+  MFEM_VERIFY(report.converged, "the potential at a given mass");
+  return {report.shifts(0), report.mass_errors(0)};
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
+  {
+    Mesh smesh(CoreMeshFile(2).c_str(), 1, 1);
+    ParMesh pmesh(MPI_COMM_WORLD, smesh);
+    const double mass =
+        AtMass<ParMesh, ParFiniteElementSpace>(pmesh, 0.4, 0.0).second;
+    const auto par = AtMass<ParMesh, ParFiniteElementSpace>(pmesh, 0.4, mass);
+    const auto ser = AtMass<Mesh, FiniteElementSpace>(smesh, 0.4, mass);
+    Check(par.second, 1e-10,
+          "rotating disc at the mass at rest: the mass's error");
+    Check(par.first / ser.first - 1.0, 1e-7,
+          "rotating disc at the mass at rest: the shift against the serial "
+          "problem's");
+  }
   {
     Mesh smesh(CoreMeshFile(2).c_str(), 1, 1);
     ParMesh pmesh(MPI_COMM_WORLD, smesh);

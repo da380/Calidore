@@ -80,6 +80,47 @@ class UniformDensityProfile : public PressureProfile {
 };
 
 /**
+ * @brief A profile moved in level: @f$\Pi_a(c) = \Pi(c - a)@f$, the
+ * density @f$\hat\rho(c - a)@f$.
+ *
+ * Moving a profile in level leaves the relation between the pressure
+ * and the density as it was: it is the same fluid, with the one freedom
+ * a fluid of a given equation of state has in a given potential. A
+ * positive shift puts each density at a higher level, so that more of a
+ * region is filled with denser fluid. The shift is what a given mass
+ * fixes (SolveAtFixedMass()); with it a constant added to the level,
+ * that of an applied potential for one, changes nothing.
+ *
+ * The base profile is not owned and is read without its datum; this
+ * profile has its own.
+ */
+class ShiftedProfile : public PressureProfile {
+ public:
+  explicit ShiftedProfile(const PressureProfile& base, mfem::real_t shift = 0.0)
+      : base_(&base), shift_(shift) {}
+  void SetShift(mfem::real_t shift) { shift_ = shift; }
+  mfem::real_t Shift() const { return shift_; }
+  const PressureProfile& Base() const { return *base_; }
+
+  mfem::real_t Pressure0(mfem::real_t c) const override {
+    return base_->Pressure0(c - shift_);
+  }
+  mfem::real_t Density(mfem::real_t c) const override {
+    return base_->Density(c - shift_);
+  }
+  mfem::real_t DensityDerivative(mfem::real_t c) const override {
+    return base_->DensityDerivative(c - shift_);
+  }
+  mfem::real_t BulkModulus(mfem::real_t c) const override {
+    return base_->BulkModulus(c - shift_);
+  }
+
+ private:
+  const PressureProfile* base_;
+  mfem::real_t shift_;
+};
+
+/**
  * @brief A table of the density against the level.
  *
  * Within the table the density is the @f$C^1@f$ piecewise cubic (Hermite)

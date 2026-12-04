@@ -294,6 +294,8 @@ struct CaseOptions {
                                   // monolithically (MINRES) instead of
                                   // by the elimination (3-D only)
   int profile_border = 0;         // dahlen: profile-border degree (0: off)
+  int profile_fluid = -1;         // referential: the fluid by its pressure
+                                  // profile; the degree of gamma (-1: off)
   bool profile_unstable_neutral = false;  // treat unstable levels as neutral
   bool profile_survey = false;  // profile border: layers by the survey alone
   // dahlen: the pressure split on the gravitating solve (-up)
@@ -426,6 +428,15 @@ struct CaseOptions {
                    "this many nodes in Phi_0 per fluid region (0: off). "
                    "Turns degree 0 into the compressible fluid problem and "
                    "leaves the sphere's l >= 1 untouched.");
+    args.AddOption(&profile_fluid, "-profile-fluid", "--profile-fluid",
+                   "Method referential: the fluid core by its pressure "
+                   "profile (SetProfileFluid), on the discrete equilibrium "
+                   "potential of the profile (EquilibriumPotential), with "
+                   "the radial continuation. 0: a neutral core, one "
+                   "number; d > 0: a stratified core, gamma a polynomial "
+                   "of degree d in the level, the stratification the "
+                   "model file's (bullen_excess). -1: off. One fluid core "
+                   "inside a solid shell; identity mapping; no tidal leg.");
     args.AddOption(&profile_border, "-profile-border", "--profile-border",
                    "Method dahlen: close the reduction's free function with "
                    "the profile border, the dual form of the closure, with "
@@ -680,6 +691,18 @@ class Case {
                 "-level-border with -method referential: identity "
                 "equilibrium mapping only (the glue's mapped variant is "
                 "not built).");
+    const bool ref_profile =
+        method == "referential" && options.profile_fluid >= 0;
+    ref_profile_ = ref_profile;
+    MFEM_VERIFY(options.profile_fluid < 0 || method == "referential",
+                "-profile-fluid is built on the referential class "
+                "(-method referential).");
+    MFEM_VERIFY(!ref_profile || (options.level_border == 0 &&
+                                 options.map_amplitude == 0.0 &&
+                                 options.map_shift == 0.0 &&
+                                 options.gauge_prec_eps == 0.0),
+                "-profile-fluid: not with -level-border, a mapping or a "
+                "gauge knob.");
     MFEM_VERIFY(!options.level_monolithic || method == "dahlen",
                 "-level-mono is the mixed class's route (-method dahlen).");
     MFEM_VERIFY(options.profile_border == 0 || method == "dahlen",
@@ -768,7 +791,7 @@ class Case {
     }
     Array<int> u_attributes(solid_attributes);
     if (method == "gauged" || method == "maxwell" ||
-        (method == "referential" && !ref_eliminated)) {
+        (method == "referential" && !ref_eliminated && !ref_profile)) {
       u_attributes.Append(fluid_attributes);
       u_attributes.Sort();
     }
@@ -789,6 +812,11 @@ class Case {
     const auto has_model = manifest.Model().has_value();
     if (eulerian && has_model) {
       model_file_.emplace(LoadModelFile(manifest));
+    }
+    if (ref_profile && options.profile_fluid > 0) {
+      MFEM_VERIFY(has_model, "-profile-fluid with a degree: the case holds "
+                             "no model file to state the stratification.");
+      profile_model_file_.emplace(LoadModelFile(manifest));
     }
     if (eulerian && root && !(options.model_fields && has_model)) {
       std::cout << "Constitutive coefficients from the exported fields"
@@ -1277,7 +1305,7 @@ class Case {
     // The eliminated-fluid referential path refuses SetTidalLoad (the
     // fluid mass term's tidal load is not folded through the glue).
     return method != "slip" && method != "slip_broken" &&
-           !(method == "referential" && !fluids.empty());
+           !(method == "referential" && !fluids.empty()) && !ref_profile_;
   }
   bool SupportsProfiles() const { return eulerian; }
 
@@ -1514,6 +1542,7 @@ class Case {
        // referential methods gauge it; maxwell relaxes it; the slip pair
        // lets it slip
        << (method == "dahlen"       ? "dahlen"
+           : ref_profile_           ? "profile"
            : method == "maxwell"    ? "maxwell"
            : method == "slip" || method == "slip_broken" ? "slip"
                                                          : "gauged")
@@ -1537,6 +1566,14 @@ class Case {
        << (options_.profile_border > 0
                ? ",\n  \"profile_border\": " +
                      std::to_string(options_.profile_border)
+               : std::string())
+       << (ref_profile_
+               ? ",\n  \"profile_fluid\": " +
+                     std::to_string(options_.profile_fluid) +
+                     ",\n  \"profile_fluid_mass_error\": " +
+                     Num(profile_mass_error_) +
+                     ",\n  \"profile_fluid_potential_iterations\": " +
+                     std::to_string(profile_newton_)
                : std::string())
        << (options_.map_amplitude != 0.0
                ? ",\n  \"map_amplitude\": " + Num(options_.map_amplitude) +
@@ -1622,11 +1659,126 @@ class Case {
     return g;
   }
 
+  // The fluid core by its pressure profile (-profile-fluid): the profile
+  // from the case's radial model (its density against its level), with
+  // the datum that makes the fluid's pressure at the wall the model's
+  // p0 there; and the discrete equilibrium potential of that profile on
+  // the mesh, which is the background the problem is linearised about.
+  void BuildProfileFluid(const CaseOptions& options) {
+    const bool root = Mpi::Root();
+    MFEM_VERIFY(dim == 3, "-profile-fluid: three dimensions.");
+    const int first = manifest.Interfaces().front().attribute;
+    MFEM_VERIFY(fluid_attributes.Size() == 1 &&
+                    manifest.FluidSolidInterfaces(fluid_attributes[0])
+                            .size() == 1,
+                "-profile-fluid supports one fluid core inside a solid "
+                "shell (the radial continuation is one-sided).");
+    const auto& itf = manifest.Interfaces()
+        [manifest.FluidSolidInterfaces(fluid_attributes[0])[0] - first];
+    profile_wall_ = itf.radius;
+    const RadialProfiles radial(
+        (manifest.Path().parent_path() / "radial_profiles.txt").string());
+    const auto bounds = radial.Boundaries();
+    MFEM_VERIFY(bounds.front() == 0.0 &&
+                    std::abs(bounds[1] - profile_wall_) <
+                        1e-10 * profile_wall_,
+                "-profile-fluid: the fluid must be the innermost layer.");
+    // The potential, zero at infinity: -G M / R at the surface, then
+    // inwards by Simpson's rule on the gravity, layer by layer.
+    const auto g = [&](real_t r) {
+      return r > 0.0 ? G * radial.EnclosedMass(r) / (r * r) : 0.0;
+    };
+    const auto integral = [&](real_t a, real_t b, int n) {
+      real_t sum = 0.0;
+      const real_t h = (b - a) / n;
+      for (int i = 0; i < n; i++) {
+        const real_t x = a + i * h;
+        sum += h / 6.0 * (g(x) + 4.0 * g(x + 0.5 * h) + g(x + h));
+      }
+      return sum;
+    };
+    real_t phi_wall = -G * radial.EnclosedMass(bounds.back()) / bounds.back();
+    for (int k = static_cast<int>(bounds.size()) - 1; k > 1; k--) {
+      phi_wall -= integral(bounds[k - 1], bounds[k], 200);
+    }
+    const int table = 400;
+    std::vector<real_t> radii(table + 1), levels(table + 1),
+        densities(table + 1);
+    for (int i = 0; i <= table; i++) {
+      radii[i] =
+          profile_wall_ * std::sqrt(static_cast<real_t>(i) / table);
+      densities[i] = radial.Eval("rho", radii[i]);
+    }
+    radii[table] = profile_wall_;
+    levels[table] = phi_wall;
+    for (int i = table; i > 0; i--) {
+      levels[i - 1] = levels[i] - integral(radii[i - 1], radii[i], 4);
+    }
+    profile_ = std::make_unique<TabulatedProfile>(levels, densities);
+    if (options.profile_fluid > 0) {
+      const int layer = fluid_attributes[0] - 1;
+      MFEM_VERIFY(profile_model_file_->HasField(layer, kStratification),
+                  "-profile-fluid with a degree: the fluid layer states no "
+                  "stratification (the field bullen_excess of the model "
+                  "file).");
+      const auto excess =
+          profile_model_file_->FieldOn(layer, kStratification).AsScalar();
+      std::vector<real_t> values(table + 1);
+      for (int i = 0; i <= table; i++) {
+        values[i] = excess.Value(
+            std::min(radii[i], profile_wall_ * (1.0 - 1e-12)), 0.0, 0.0);
+      }
+      profile_->SetBullenExcess(values);
+    }
+    profile_->SetDatum(radial.Eval("p0", profile_wall_) -
+                       profile_->Pressure0(phi_wall));
+
+    const auto t_potential = Clock::now();
+    EquilibriumPotential reference(
+        *fes_phi, *rho_parent_c_,
+        {ProfileRegion{fluid_attributes, profile_.get()}}, G,
+        options.dtn_degree);
+    // From the model's own potential.
+    FunctionCoefficient start([&, this](const Vector& x) {
+      const real_t r = x.Norml2();
+      if (r >= bounds.back()) {
+        return -G * radial.EnclosedMass(bounds.back()) / r;
+      }
+      if (r <= profile_wall_) {
+        const real_t t = r / profile_wall_;
+        const real_t s = t * t * table;
+        const int i = std::min(static_cast<int>(s), table - 1);
+        return levels[i] + (s - i) * (levels[i + 1] - levels[i]);
+      }
+      return phi_wall + integral(profile_wall_, r, 8);
+    });
+    reference.SetStart(start);
+    const bool converged = reference.Solve();
+    MFEM_VERIFY(converged, "-profile-fluid: the equilibrium potential did "
+                           "not converge.");
+    profile_zeta0_ = std::make_unique<ParGridFunction>(fes_phi.get());
+    *profile_zeta0_ = reference.Potential();
+    profile_zeta0_c_ =
+        std::make_unique<GridFunctionCoefficient>(profile_zeta0_.get());
+    const real_t model_mass = radial.EnclosedMass(profile_wall_);
+    profile_mass_error_ =
+        reference.Report().regions[0].mass / model_mass - 1.0;
+    profile_newton_ = static_cast<int>(reference.Report().residuals.size());
+    if (root) {
+      std::cout << "Profile fluid: the equilibrium potential in "
+                << Seconds(t_potential) << " s, " << profile_newton_
+                << " residuals; the core's mass against the model's "
+                << profile_mass_error_ << "; the datum "
+                << profile_->Datum() << "\n";
+    }
+  }
+
   // The welded referential and the two slipping methods: bare moduli
   // from the hydrostatic pressure p0, S_e = -p0 I, phi_e = id.
   void BuildReferential(const CaseOptions& options) {
     const bool ref_eliminated =
         method == "referential" && options.level_border > 0;
+    const bool ref_profile = ref_profile_;
     const bool root = Mpi::Root();
     MFEM_VERIFY(p0,
                 "The referential methods need the p0 field: re-make the "
@@ -1853,16 +2005,51 @@ class Case {
         dim, *C_final, *S_final, *phi_e);
 
     if (!slip) {
+      if (ref_profile) {
+        BuildProfileFluid(options);
+      }
       const auto t_problem = Clock::now();
       ref_problem = std::make_unique<LinearQuasiStaticReferentialSelfGravitatingProblem>(
           fes_u.get(), fes_phi.get(), *ref_rheology_, *rho_use, G,
-          options.dtn_degree, nullptr, ref_eliminated
-                                           ? fluids
-                                           : std::vector<FluidRegion>{});
+          options.dtn_degree, ref_profile ? profile_zeta0_c_.get() : nullptr,
+          ref_eliminated ? fluids : std::vector<FluidRegion>{});
       if (root) {
         std::cout << "Referential setup: the problem " << Seconds(t_problem)
                   << " s\n";
       }
+      if (ref_profile) {
+        // The continuation over the core and the buffer together, and
+        // the fluid's terms: in place of the vacuum extension.
+        const auto t_extension = Clock::now();
+        Array<int> complement_attributes(fluid_attributes);
+        complement_attributes.Append(buffer_attributes);
+        complement_attributes.Sort();
+        complement_sub_ = std::make_unique<ParSubMesh>(
+            ParSubMesh::CreateFromDomain(*parent, complement_attributes));
+        VerifySharedEntities(*complement_sub_, "the fluid and the buffer");
+        fes_complement_ = std::make_unique<ParFiniteElementSpace>(
+            complement_sub_.get(), fec_.get(), dim);
+        Ecomplement_ = NewRadialContinuation(*fes_u, *fes_complement_,
+                                             fluid_attributes, profile_wall_,
+                                             radius, r_out);
+        const auto extension_seconds = Seconds(t_extension);
+        const auto t_forms = Clock::now();
+        ref_problem->SetProfileFluid(
+            *fes_complement_, *Ecomplement_,
+            {ProfileRegion{fluid_attributes, profile_.get(),
+                           options.profile_fluid}});
+        if (root) {
+          std::cout << "Referential setup: the continuation "
+                    << extension_seconds << " s, the profile fluid's forms "
+                    << Seconds(t_forms) << " s\n"
+                    << "Referential, the fluid by its pressure profile: "
+                    << (options.profile_fluid == 0
+                            ? std::string("neutral, one number")
+                            : "stratified, gamma of degree " +
+                                  std::to_string(options.profile_fluid))
+                    << ".\n";
+        }
+      } else {
       const auto t_extension = Clock::now();
       Evac_ = NewRadialVacuumExtension(*fes_u, *fes_buffer_, radius, r_out);
       const auto extension_seconds = Seconds(t_extension);
@@ -1872,6 +2059,7 @@ class Case {
         std::cout << "Referential setup: the vacuum extension "
                   << extension_seconds << " s, its forms "
                   << Seconds(t_forms) << " s\n";
+      }
       }
       ref_problem->SetPreconditionerPMultigrid(options.pmg);
       if (options.prec_full == 0.0) {
@@ -1907,7 +2095,7 @@ class Case {
                        "with the wall seam, closed by the level border ("
                     << options.level_border << " nodes per region).\n";
         }
-      } else if (fluid_attributes.Size() > 0) {
+      } else if (fluid_attributes.Size() > 0 && !ref_profile) {
         gauge_marker_.SetSize(solid->attributes.Max());
         gauge_marker_ = 0;
         for (const int a : fluid_attributes) {
@@ -1939,7 +2127,7 @@ class Case {
           }
         }
       }
-      if (root) {
+      if (root && !ref_profile) {
         if (method == "maxwell") {
           std::cout << "Referential (welded), Maxwell-relaxed fluid: "
                        "beta0 "
@@ -2185,6 +2373,17 @@ class Case {
   // level border); their coefficients are the members above.
   std::vector<FluidRegion> fluids;
   std::unique_ptr<HypreParMatrix> Evac_, Ef_;
+  // The fluid by its pressure profile (-profile-fluid).
+  bool ref_profile_ = false;
+  real_t profile_wall_ = 0.0, profile_mass_error_ = 0.0;
+  int profile_newton_ = 0;
+  std::optional<planetmodel::ModelFile> profile_model_file_;
+  std::unique_ptr<TabulatedProfile> profile_;
+  std::unique_ptr<ParGridFunction> profile_zeta0_;
+  std::unique_ptr<GridFunctionCoefficient> profile_zeta0_c_;
+  std::unique_ptr<ParSubMesh> complement_sub_;
+  std::unique_ptr<ParFiniteElementSpace> fes_complement_;
+  std::unique_ptr<HypreParMatrix> Ecomplement_;
 
   // The standalone load-potential solve (SetupLoadPotential).
   std::unique_ptr<PoissonDtNOperator> load_dtn_;

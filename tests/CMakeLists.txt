@@ -605,6 +605,10 @@ add_executable(TestHarmonicContinuation TestHarmonicContinuation.cpp)
 target_link_libraries(TestHarmonicContinuation PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestHarmonicContinuation)
 
+add_executable(TestFixedMass TestFixedMass.cpp)
+target_link_libraries(TestFixedMass PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestFixedMass)
+
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestMappedReferenceState)

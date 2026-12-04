@@ -523,4 +523,103 @@ std::unique_ptr<Coefficient> EquilibriumPotential::DensityDerivativeCoefficient(
       by_attribute_, map_, nullptr, applied_);
 }
 
+FixedMassReport SolveAtFixedMass(EquilibriumPotential& potential,
+                                 const std::vector<ShiftedProfile*>& profiles,
+                                 const Vector& masses, real_t rel_tol,
+                                 int max_solves) {
+  const int n = static_cast<int>(profiles.size());
+  MFEM_VERIFY(masses.Size() == n,
+              "SolveAtFixedMass: one mass for each region's profile.");
+  FixedMassReport report;
+  report.shifts.SetSize(n);
+  report.mass_errors.SetSize(n);
+
+  // F(a) = M(a) / M - 1 at the shifts a; false when the solve failed.
+  Vector F(n), ranges(n);
+  auto evaluate = [&](const Vector& a) {
+    for (int k = 0; k < n; k++) {
+      profiles[k]->SetShift(a(k));
+    }
+    report.solves++;
+    if (!potential.Solve()) {
+      return false;
+    }
+    const auto& regions = potential.Report().regions;
+    MFEM_VERIFY(static_cast<int>(regions.size()) == n,
+                "SolveAtFixedMass: one profile for each region of the "
+                "potential.");
+    for (int k = 0; k < n; k++) {
+      F(k) = regions[k].mass / masses(k) - 1.0;
+      ranges(k) = regions[k].highest_level - regions[k].lowest_level;
+    }
+    return true;
+  };
+  auto finish = [&](const Vector& a, bool converged) {
+    report.shifts = a;
+    report.mass_errors = F;
+    report.converged = converged;
+    return report;
+  };
+
+  Vector a(n);
+  for (int k = 0; k < n; k++) {
+    a(k) = profiles[k]->Shift();
+  }
+  if (!evaluate(a)) {
+    return finish(a, false);
+  }
+  if (F.Normlinf() <= rel_tol) {
+    return finish(a, true);
+  }
+
+  // The Jacobian by a probe of each shift, a thousandth of the range of
+  // the region's levels.
+  DenseMatrix B(n);
+  {
+    const Vector F0(F), ranges0(ranges);
+    for (int k = 0; k < n; k++) {
+      Vector probe(a);
+      const real_t step = 1e-3 * ranges0(k);
+      probe(k) += step;
+      if (!evaluate(probe)) {
+        return finish(a, false);
+      }
+      for (int i = 0; i < n; i++) {
+        B(i, k) = (F(i) - F0(i)) / step;
+      }
+    }
+    F = F0;
+  }
+
+  Vector step(n), F_old(n), y(n), Bs(n);
+  while (report.solves < max_solves) {
+    DenseMatrix copy(B);
+    DenseMatrixInverse inverse(copy);
+    inverse.Mult(F, step);
+    step.Neg();
+    F_old = F;
+    Vector trial(a);
+    trial += step;
+    if (!evaluate(trial)) {
+      return finish(a, false);
+    }
+    a = trial;
+    if (F.Normlinf() <= rel_tol) {
+      return finish(a, true);
+    }
+    // Broyden: B += (y - B s) s^T / (s . s).
+    y = F;
+    y -= F_old;
+    B.Mult(step, Bs);
+    y -= Bs;
+    const real_t ss = step * step;
+    for (int i = 0; i < n; i++) {
+      for (int j = 0; j < n; j++) {
+        B(i, j) += y(i) * step(j) / ss;
+      }
+    }
+  }
+  return finish(a, false);
+}
+
 }  // namespace Calidore
