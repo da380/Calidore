@@ -2,7 +2,8 @@
   What the tests of the pressure profile and the reference potential
   share: a radial model on the canned ball with a fluid core
   (data/spherical_fluid_core_buffer_{2d,3d}.mesh: attributes 1 the core,
-  2 the mantle, 3 the buffer; radii r_c, 1 and 1.2), its radial
+  2 the mantle, 3 the buffer; radii r_c, 1 and 1.2, or 1.6 in 3-D), its
+  radial
   integration, and a mapping of the ball onto itself.
 
   The model: G = 1, a core of density rho_c (1 - a r^2) under a uniform
@@ -29,7 +30,11 @@ using namespace Calidore;
 constexpr real_t kG = 1.0;
 constexpr real_t kRc = 3483.0 / 6371.0;
 constexpr real_t kR = 1.0;
-constexpr real_t kB = 1.2;
+constexpr real_t kB = 1.2;  // the outer circle of the 2-D mesh
+
+// The outer radius of the canned mesh: its buffer is 0.2 in 2-D and 0.6
+// in 3-D (meshes/aspherical_body.py).
+inline real_t OuterRadius(int dim) { return dim == 2 ? kB : 1.6; }
 constexpr real_t kRhoC = 2.5;
 constexpr real_t kA = 0.6;
 constexpr real_t kRhoM = 1.0;

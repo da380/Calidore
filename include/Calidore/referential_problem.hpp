@@ -38,22 +38,38 @@ namespace Calidore {
  * @f$u_{\mathrm{ext}}|_{\partial B} = u|_{\partial B}@f$ holds to
  * round-off. Interior buffer nodes at radius @f$r@f$ take the tapered
  * radial interpolation @f$t(r)\,u(x_s)@f$ with
- * @f$t = ((r_{\mathrm{out}} - r)/(r_{\mathrm{out}} - r_b))^p@f$,
- * @f$p@f$ = @p taper_power (default 2) — for @f$p > 1@f$ both @f$t@f$ and
- * @f$t'@f$ vanish at the outer (DtN) sphere, keeping @f$a = 1@f$ there —
- * and @f$x_s@f$ the radial projection onto the body
+ * @f$t = ((r_{\mathrm{out}} - r)/(r_{\mathrm{out}} - r_b))^p\,
+ * (r/r_b)^q@f$, @f$p@f$ = @p taper_power (default 1) and @f$q@f$ =
+ * @p radial_power (default 0), and @f$x_s@f$ the radial projection onto
+ * the body
  * surface (pulled inside by @p pullback for robust point location; the
  * interior rule is a gauge choice, so the pull-back is harmless). Any
  * other smooth extension is an equally valid gauge: agreement of
  * observables between two @f$E@f$s is a gauge-invariance test.
+ *
+ * The taper is a gauge in the continuum and a matter of accuracy on a
+ * mesh. The referential potential in the buffer carries
+ * @f$\mathbf U\cdot\nabla\Phi_0@f$, the taper times the background
+ * gravity, which falls as @f$r^{-(d-1)}@f$; a buffer that is one element
+ * across, as a thin one is however fine the mesh on the surface, must
+ * represent that product. With @f$p = 2@f$ (once the default) its third
+ * derivative is about @f$12/T^2@f$ for a buffer of thickness @f$T@f$, and
+ * the load Love numbers of a homogeneous ball at order 2 carried an error
+ * of 1e-2 that the mesh did not reduce; with @f$p = 1@f$, 1e-3. With
+ * @f$p = 1@f$ and @f$q = d - 1@f$ the product is linear in the radius.
+ * For @f$p > 1@f$ the slope @f$t'@f$ vanishes at the outer (DtN) sphere
+ * as well, and the pulled-back Laplacian is the plain one there
+ * (@f$a = 1@f$): the linear problems do not need it, their natural flux
+ * at the sphere being the physical one for any taper that vanishes
+ * there.
  *
  * Both spaces must share the body space's FiniteElementCollection object
  * and live on SubMeshes of one parent. Serial.
  */
 std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
     mfem::FiniteElementSpace& body_fes, mfem::FiniteElementSpace& buffer_fes,
-    mfem::real_t r_body, mfem::real_t r_outer, mfem::real_t taper_power = 2.0,
-    mfem::real_t pullback = 0.999);
+    mfem::real_t r_body, mfem::real_t r_outer, mfem::real_t taper_power = 1.0,
+    mfem::real_t pullback = 0.999, mfem::real_t radial_power = 0.0);
 
 #ifdef MFEM_USE_MPI
 /**
@@ -67,8 +83,8 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
 std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
     mfem::ParFiniteElementSpace& body_fes,
     mfem::ParFiniteElementSpace& buffer_fes, mfem::real_t r_body,
-    mfem::real_t r_outer, mfem::real_t taper_power = 2.0,
-    mfem::real_t pullback = 0.999);
+    mfem::real_t r_outer, mfem::real_t taper_power = 1.0,
+    mfem::real_t pullback = 0.999, mfem::real_t radial_power = 0.0);
 #endif
 
 /**
@@ -118,8 +134,16 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialFluidExtension(
 
 /** @brief Options of NewRadialContinuation(). */
 struct RadialContinuationOptions {
-  /// The power of both tapers.
-  mfem::real_t taper_power = 2.0;
+  /// The power of the buffer's taper, as NewRadialVacuumExtension()'s.
+  mfem::real_t taper_power = 1.0;
+  /// The buffer's taper times this power of the radius over the body's,
+  /// as NewRadialVacuumExtension()'s: the space dimension less one
+  /// matches the background gravity's fall across the buffer.
+  mfem::real_t radial_power = 0.0;
+  /// The power of the cavity's taper, as NewRadialFluidExtension()'s: it
+  /// vanishes at the centre, where a power below two leaves the
+  /// continued field with a kink.
+  mfem::real_t cavity_taper_power = 2.0;
   /// As NewRadialVacuumExtension()'s, for the buffer.
   mfem::real_t pullback = 0.999;
   /// As NewRadialFluidExtension()'s, for the cavity.

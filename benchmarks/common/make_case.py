@@ -308,8 +308,11 @@ def main() -> None:
     p.add_argument("--thin", type=float, default=4.0,
                    help="largest element size on an interface over the "
                         "thickness of the layers it bounds")
-    p.add_argument("--buffer", type=float, default=0.2,
-                   help="thickness of the buffer shell over the radius")
+    p.add_argument("--buffer", type=float, default=0.4,
+                   help="thickness of the buffer shell over the radius "
+                        "(default %(default)s: at 0.2 the tetrahedra of "
+                        "the shell are one layer at these element sizes, "
+                        "which costs the referential methods accuracy)")
     p.add_argument("--order", type=int, default=2, help="geometry order")
     p.add_argument("--refine-rings", default="",
                    help="comma list of colatitudes (radians, about +z): "

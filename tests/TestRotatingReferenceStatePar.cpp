@@ -81,7 +81,8 @@ Numbers Run(MeshT& parent, int dim, real_t m) {
   potential.SetStartFromDensities(start);
   const bool ok = potential.Solve();
   MFEM_VERIFY(ok, "the reference potential");
-  auto E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR, kB);
+  auto E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR,
+                              OuterRadius(dim));
   AppliedPotential applied{&psi, &grad_psi, &rho_body};
   auto load = AssembleReferenceLoad(fes_u, fes_c, *E, potential.Potential(),
                                     kG, {{core, &profile}}, nullptr,

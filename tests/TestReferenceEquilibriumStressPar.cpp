@@ -100,7 +100,8 @@ Numbers Run(MeshT& parent, int dim, const Radial& model,
   potential.SetStartFromDensities(start);
   const bool ok = potential.Solve();
   MFEM_VERIFY(ok, "the reference potential");
-  auto E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR, kB);
+  auto E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR,
+                              OuterRadius(dim));
   auto load = AssembleReferenceLoad(fes_u, fes_c, *E, potential.Potential(),
                                     kG, {{core, &profile}});
   ReferenceEquilibriumStress stress(fes_u, fes_p, load);

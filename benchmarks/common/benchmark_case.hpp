@@ -294,6 +294,9 @@ struct CaseOptions {
                                   // monolithically (MINRES) instead of
                                   // by the elimination (3-D only)
   int profile_border = 0;         // dahlen: profile-border degree (0: off)
+  real_t taper_power = 1.0;       // referential: the buffer's taper
+  real_t taper_radial = 0.0;      // its power of the radius
+  real_t cavity_taper = 2.0;      // -profile-fluid: the core's taper
   int profile_fluid = -1;         // referential: the fluid by its pressure
                                   // profile; the degree of gamma (-1: off)
   bool profile_unstable_neutral = false;  // treat unstable levels as neutral
@@ -428,6 +431,18 @@ struct CaseOptions {
                    "this many nodes in Phi_0 per fluid region (0: off). "
                    "Turns degree 0 into the compressible fluid problem and "
                    "leaves the sphere's l >= 1 untouched.");
+    args.AddOption(&taper_power, "-taper", "--taper-power",
+                   "The referential methods: the power of the radial taper "
+                   "of the displacement's continuation across the buffer. "
+                   "The continued displacement falls from the surface's to "
+                   "zero at the outer sphere as that power of the distance "
+                   "to it.");
+    args.AddOption(&taper_radial, "-taper-radial", "--taper-radial",
+                   "The buffer's taper times this power of the radius over "
+                   "the body's (2 matches the background gravity's fall).");
+    args.AddOption(&cavity_taper, "-cavity-taper", "--cavity-taper",
+                   "With -profile-fluid: the power of the taper of the "
+                   "continuation into the core.");
     args.AddOption(&profile_fluid, "-profile-fluid", "--profile-fluid",
                    "Method referential: the fluid core by its pressure "
                    "profile (SetProfileFluid), on the discrete equilibrium "
@@ -2029,9 +2044,13 @@ class Case {
         VerifySharedEntities(*complement_sub_, "the fluid and the buffer");
         fes_complement_ = std::make_unique<ParFiniteElementSpace>(
             complement_sub_.get(), fec_.get(), dim);
+        RadialContinuationOptions continuation;
+        continuation.taper_power = options.taper_power;
+        continuation.radial_power = options.taper_radial;
+        continuation.cavity_taper_power = options.cavity_taper;
         Ecomplement_ = NewRadialContinuation(*fes_u, *fes_complement_,
                                              fluid_attributes, profile_wall_,
-                                             radius, r_out);
+                                             radius, r_out, continuation);
         const auto extension_seconds = Seconds(t_extension);
         const auto t_forms = Clock::now();
         ref_problem->SetProfileFluid(
@@ -2051,7 +2070,9 @@ class Case {
         }
       } else {
       const auto t_extension = Clock::now();
-      Evac_ = NewRadialVacuumExtension(*fes_u, *fes_buffer_, radius, r_out);
+      Evac_ = NewRadialVacuumExtension(*fes_u, *fes_buffer_, radius, r_out,
+                                       options.taper_power, 0.999,
+                                       options.taper_radial);
       const auto extension_seconds = Seconds(t_extension);
       const auto t_forms = Clock::now();
       ref_problem->SetPrescribedVacuumExtension(*fes_buffer_, *Evac_);

@@ -239,8 +239,11 @@ def main() -> None:
                         "the tides, one solve each (love_benchmark "
                         "-combined); the results carry the suffix "
                         "_combined")
-    p.add_argument("--buffer", type=float, default=0.2,
-                   help="thickness of the buffer shell over the radius")
+    p.add_argument("--buffer", type=float, default=0.4,
+                   help="thickness of the buffer shell over the radius "
+                        "(default %(default)s: at 0.2 the tetrahedra of "
+                        "the shell are one layer at these element sizes, "
+                        "which costs the referential methods accuracy)")
     p.add_argument("--angular", type=float, default=0.3,
                    help="largest element size on an interface over its radius")
     p.add_argument("--thin", type=float, default=4.0,

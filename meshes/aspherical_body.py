@@ -16,7 +16,9 @@ Variants (--dim 2|3):
 
   default         the body alone. Domain attribute 1, boundary 1 (the
                   surface). Files aspherical_{2d,3d}.mesh.
-  --buffer        a buffer shell appended out to radius 1.2, the
+  --buffer        a buffer shell appended out to radius 1.2 (2-D) or 1.6
+                  (3-D, where a 0.2 shell would be one tetrahedron
+                  across), the
                   displacement tapered quadratically to zero across it so
                   the outer boundary stays a sphere (as the DtN and
                   multipole conditions need); the surface is declared a
@@ -53,7 +55,13 @@ from common import CMB, build_mfem, parser, sizes
 
 EPS = 0.05     # amplitude of the shape, relative to the radius
 BETA = 0.5     # elliptical part relative to the oblate part
-BUFFER = 0.2   # thickness of the buffer shell relative to the body's radius
+# Thickness of the buffer shell relative to the body's radius, by
+# dimension. In 3-D it is between two and three times the element size on
+# its spheres (0.225 or 0.25 here): the tetrahedra of a thinner shell are
+# one layer, each touching both spheres, and the classes that continue the
+# displacement across the buffer want more than one element there
+# (layered_earth.py, whose finer meshes take 0.4).
+BUFFER = {2: 0.2, 3: 0.6}
 RC = CMB       # radius of the fluid core (--fluid-core), in body radii
 
 SIZING = {2: (0.1, 0.2, 1.0), 3: (0.25, 0.5, 2.5)}
@@ -70,9 +78,9 @@ def shape(r, theta, phi, eps=None, beta=None):
     return eps * r * (p2 + beta * np.sin(theta) ** 2 * np.cos(2.0 * phi))
 
 
-def tapered_shape(r, theta, phi, eps=None, beta=None):
+def tapered_shape(r, theta, phi, eps=None, beta=None, buffer=0.2):
     """The same shape inside the body, tapered to zero across the buffer."""
-    taper = np.clip((1.0 + BUFFER - r) / BUFFER, 0.0, 1.0) ** 2
+    taper = np.clip((1.0 + buffer - r) / buffer, 0.0, 1.0) ** 2
     return shape(np.minimum(r, 1.0), theta, phi, eps, beta) * taper
 
 
@@ -84,7 +92,7 @@ def build(dim: int, buffer: bool, args) -> None:
         return shape(r, theta, phi, eps, beta)
 
     def my_tapered(r, theta, phi):
-        return tapered_shape(r, theta, phi, eps, beta)
+        return tapered_shape(r, theta, phi, eps, beta, BUFFER[dim])
 
     body = Geometry(Skeleton([0.0, 1.0]),
                     layer_names=["body"], interface_names=["surface"])
@@ -94,9 +102,10 @@ def build(dim: int, buffer: bool, args) -> None:
             CallableDisplacement(my_tapered, knots=[1.0],
                                  name="tapered shape"))
         spec = MeshSpec(geometry, sizing, dimension=dim, order=2,
-                        shells=[Shell(ratio=BUFFER, name="buffer")],
+                        shells=[Shell(ratio=BUFFER[dim], name="buffer")],
                         outer_boundary="spherical",
-                        meta={"eps": eps, "beta": beta, "buffer": BUFFER})
+                        meta={"eps": eps, "beta": beta,
+                              "buffer": BUFFER[dim]})
         name = f"aspherical_buffer_{dim}d{suffix}"
     else:
         geometry = body.stretched(CallableDisplacement(my_shape,
@@ -118,7 +127,7 @@ def build_fluid_core(dim: int, spherical: bool, args) -> None:
     sizing = UniformInterfaces(*sizes(args, *SIZING_FLUID_CORE[dim]))
 
     def my_tapered(r, theta, phi):
-        return tapered_shape(r, theta, phi, eps, beta)
+        return tapered_shape(r, theta, phi, eps, beta, BUFFER[dim])
 
     body = Geometry(Skeleton([0.0, rc, 1.0]),
                     layer_names=["core", "mantle"],
@@ -128,9 +137,9 @@ def build_fluid_core(dim: int, spherical: bool, args) -> None:
             CallableDisplacement(my_tapered, knots=[1.0],
                                  name="tapered shape"))
     spec = MeshSpec(body, sizing, dimension=dim, order=2,
-                    shells=[Shell(ratio=BUFFER, name="buffer")],
+                    shells=[Shell(ratio=BUFFER[dim], name="buffer")],
                     outer_boundary="spherical",
-                    meta={"eps": eps, "beta": beta, "buffer": BUFFER,
+                    meta={"eps": eps, "beta": beta, "buffer": BUFFER[dim],
                           "r_c": rc, "fluid_layers": [1]})
     kind = "spherical" if spherical else "aspherical"
     name = f"{kind}_fluid_core_buffer_{dim}d{args.name}"
@@ -145,7 +154,7 @@ def main() -> None:
                    help="2 for a disc, 3 for a ball (default %(default)s)")
     p.add_argument("--buffer", action="store_true",
                    help="BOOLEAN switch (default off): add a buffer shell "
-                        "reaching to radius 1.2, with the shape tapered "
+                        "reaching to radius 1.2 (1.6 in 3-D), with the shape tapered "
                         "off across it. Unlike layered_earth.py, "
                         "where --buffer is the shell's thickness")
     p.add_argument("--fluid-core", action="store_true",

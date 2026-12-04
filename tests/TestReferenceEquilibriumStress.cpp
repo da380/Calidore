@@ -95,7 +95,8 @@ struct Earth {
     start = 2.0;
     potential->SetStartFromDensities(start);
     EXPECT_TRUE(potential->Solve());
-    E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR, kB);
+    E = NewRadialContinuation(fes_u, fes_c, core, kRc, kR,
+                              OuterRadius(dim));
     load = AssembleReferenceLoad(fes_u, fes_c, *E, potential->Potential(), kG,
                                  {{core, &profile}});
   }

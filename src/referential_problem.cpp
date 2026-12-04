@@ -174,7 +174,8 @@ SlipGravityInterfaceBlocks NewSlipGravityInterfaceMatrix(
 
 std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
     FiniteElementSpace& body_fes, FiniteElementSpace& buffer_fes,
-    real_t r_body, real_t r_outer, real_t taper_power, real_t pullback) {
+    real_t r_body, real_t r_outer, real_t taper_power, real_t pullback,
+    real_t radial_power) {
   MFEM_VERIFY(body_fes.FEColl() == buffer_fes.FEColl() &&
                   body_fes.GetVDim() == buffer_fes.GetVDim(),
               "NewRadialVacuumExtension: the spaces must share a "
@@ -323,6 +324,9 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
       real_t t = (r_outer - r) / (r_outer - r_body);
       t = std::min(real_t(1), std::max(real_t(0), t));
       t = std::pow(t, taper_power);
+      if (radial_power != 0.0) {
+        t *= std::pow(r / r_body, radial_power);
+      }
       if (t == 0.0) {
         continue;
       }
@@ -864,7 +868,8 @@ ParSlipGravityInterfaceBlocks NewSlipGravityInterfaceMatrix(
 
 std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
     ParFiniteElementSpace& body_fes, ParFiniteElementSpace& buffer_fes,
-    real_t r_body, real_t r_outer, real_t taper_power, real_t pullback) {
+    real_t r_body, real_t r_outer, real_t taper_power, real_t pullback,
+    real_t radial_power) {
   MFEM_VERIFY(body_fes.FEColl() == buffer_fes.FEColl() &&
                   body_fes.GetVDim() == buffer_fes.GetVDim(),
               "NewRadialVacuumExtension: the spaces must share a "
@@ -941,6 +946,9 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
     real_t t = (r_outer - r) / (r_outer - r_body);
     t = std::min(real_t(1), std::max(real_t(0), t));
     t = std::pow(t, taper_power);
+    if (radial_power != 0.0) {
+      t *= std::pow(r / r_body, radial_power);
+    }
     if (t == 0.0) {
       continue;
     }
@@ -1181,10 +1189,11 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialContinuation(
   FiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
   auto E_cavity =
       NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
-                              options.taper_power, options.pushout);
+                              options.cavity_taper_power, options.pushout);
   auto E_buffer =
       NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
-                               options.taper_power, options.pullback);
+                               options.taper_power, options.pullback,
+                               options.radial_power);
 
   FiniteElementSpace parent_fes(const_cast<Mesh*>(&parent), fec, vdim,
                                 body_fes.GetOrdering());
@@ -1298,10 +1307,11 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
   ParFiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
   auto E_cavity =
       NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
-                              options.taper_power, options.pushout);
+                              options.cavity_taper_power, options.pushout);
   auto E_buffer =
       NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
-                               options.taper_power, options.pullback);
+                               options.taper_power, options.pullback,
+                               options.radial_power);
 
   ParFiniteElementSpace parent_fes(const_cast<ParMesh*>(&parent), fec, vdim,
                                    body_fes.GetOrdering());

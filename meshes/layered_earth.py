@@ -9,8 +9,14 @@ disc (2-D) or a ball (3-D):
   --layers 2   fluid core, mantle
   --layers 3   solid inner core, fluid outer core, mantle
 
-A buffer shell of relative thickness --buffer (default 0.2, so reaching
-to 1.2) sits outside the surface. Domain attributes count the layers from
+A buffer shell of relative thickness --buffer sits outside the surface:
+by default 0.2 in 2-D (reaching to 1.2) and 0.4 in 3-D (to 1.4), three
+times the element size on its spheres. The tetrahedra of a 0.2 shell at
+these sizes are one layer, each touching both spheres, and the classes
+that continue the displacement across the buffer want more than one
+element there; the triangles of the 2-D shell are several across
+already. A finer mesh (--scale) can take a thinner buffer by the same
+rule. Domain attributes count the layers from
 the centre, with the buffer last; boundary attributes count the
 interfaces from the centre (ICB, CMB, surface, outer). The examples
 recognise the layering from the number of domain attributes. Order-2
@@ -81,8 +87,9 @@ from planetmodel.mesh3d import (MeshSpec, Shell, UniformInterfaces,
 from common import (SIZING, SURFACE, build_mfem, geometry, hat_knots, parser,
                     radial_hat, report, sizes)
 
-BUFFER = 0.2       # default --buffer; the taper caps the safe flattening at
-                   # about buffer / 2 (the smoothstep's peak slope)
+BUFFER = {2: 0.2, 3: 0.4}  # default --buffer by dimension; the taper caps
+                           # the safe flattening at about buffer / 2 (the
+                           # smoothstep's peak slope)
 
 FLATTENING = 0.1   # default --flattening
 AMPLITUDE = 0.05   # default --amplitude of the CMB topography
@@ -158,7 +165,8 @@ def build(shape: str, layers: int, dim: int, args) -> None:
     """Build one mesh: `shape` is "none" or one of ASPHERICAL."""
     words = {2: "fluidcore", 3: "innercore"}
     sizing = UniformInterfaces(*sizes(args, *SIZING[dim]))
-    shell = Shell(ratio=args.buffer, name="buffer")
+    buffer = BUFFER[dim] if args.buffer is None else args.buffer
+    shell = Shell(ratio=buffer, name="buffer")
     if shape == "none":
         name = f"earth_{words[layers]}_{dim}d{args.name}"
         spec = MeshSpec(geometry(layers), sizing, dimension=dim, order=2,
@@ -168,7 +176,7 @@ def build(shape: str, layers: int, dim: int, args) -> None:
         return
 
     if shape == "flat":
-        displacement = flattened_shape(dim, args.flattening, args.buffer)
+        displacement = flattened_shape(dim, args.flattening, buffer)
         meta = {"flattening": args.flattening}
     elif shape == "cmbtopo":
         displacement = cmb_shape(layers, dim, args.amplitude, args.degree)
@@ -176,7 +184,7 @@ def build(shape: str, layers: int, dim: int, args) -> None:
     else:
         displacement = bump_shape(layers, dim, args.amplitude, args.width)
         meta = {"amplitude": args.amplitude, "width": args.width}
-    meta["buffer"] = args.buffer
+    meta["buffer"] = buffer
     meta["fluid_layers"] = [2] if layers == 3 else [1]
 
     name = f"earth_{words[layers]}_{shape}_{dim}d{args.name}"
@@ -219,12 +227,13 @@ def main() -> None:
     p.add_argument("--width", type=float, default=WIDTH,
                    help="angular width of the CMB bump, in radians "
                         "(default %(default)s)")
-    p.add_argument("--buffer", type=float, default=BUFFER,
+    p.add_argument("--buffer", type=float, default=None,
                    help="buffer-shell THICKNESS in units of the surface "
                         "radius (the shell reaches to 1 + this); the "
                         "flattening taper needs about 2 f of room "
-                        "(default %(default)s). Unlike aspherical_body.py, "
-                        "where --buffer is a yes/no switch")
+                        "(default 0.2 in 2-D, 0.4 in 3-D). Unlike "
+                        "aspherical_body.py, where --buffer is a yes/no "
+                        "switch")
     p.add_argument("--name", default="",
                    help="suffix appended to the file names, for parameter "
                         "sweeps (default: none)")

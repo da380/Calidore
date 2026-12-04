@@ -63,8 +63,9 @@ void Shape(const Vector& x, Vector& xi) {
   if (dim == 3) {
     q = 0.5 * q + 0.5 * (2.0 * x(2) * x(2) - x(0) * x(0) - x(1) * x(1));
   }
-  const real_t s = (1.2 - r) / 0.2;
-  const real_t t = r <= 1.0 ? 1.0 : (r >= 1.2 ? 0.0 : s * s);
+  const real_t outer = OuterRadius(dim);
+  const real_t s = (outer - r) / (outer - 1.0);
+  const real_t t = r <= 1.0 ? 1.0 : (r >= outer ? 0.0 : s * s);
   xi = x;
   xi *= 1.0 + kEps * t * q;
 }

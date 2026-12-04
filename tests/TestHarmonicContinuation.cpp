@@ -255,7 +255,8 @@ TEST(HarmonicContinuation, TheContinuationIsAGauge) {
   real_t datum_difference[2], pressure_difference[2];
   for (int refinements = 0; refinements < 2; refinements++) {
     Body b(2, false, refinements);
-    auto radial = NewRadialContinuation(b.fes_u, b.fes_c, b.core, kRc, kR, kB);
+    auto radial = NewRadialContinuation(b.fes_u, b.fes_c, b.core, kRc, kR,
+                              OuterRadius(b.dim));
     HarmonicContinuation harmonic(b.fes_u, b.fes_c);
     State a(b, *radial), h(b, harmonic);
     EXPECT_LT(h.Imbalance(b), 1e-6);

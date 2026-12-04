@@ -50,7 +50,9 @@ void Check(double value, double bound, const std::string& label) {
 }
 
 constexpr double kG = 1.0, kRho = 1.0, kLambda = 5.0, kMu = 5.0;
-constexpr double kRc = 3483.0 / 6371.0, kROut = 1.2;
+constexpr double kRc = 3483.0 / 6371.0;
+// The canned mesh's outer radius: its buffer is 0.2 in 2-D, 0.6 in 3-D.
+inline double ROut(int dim) { return dim == 2 ? 1.2 : 1.6; }
 
 std::string MeshFile(int dim) {
   return dim == 2 ? "../data/spherical_fluid_core_buffer_2d.mesh"
@@ -108,7 +110,7 @@ struct Shell {
         fes_c(&complement, &fec, dim_),
         Xi(dim_, lambda, mu),
         law(dim_, Xi) {
-    E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, kROut,
+    E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, ROut(dim),
                               options);
     surface.SetSize(parent.bdr_attributes.Max());
     surface = 0;
@@ -173,8 +175,7 @@ void RunBuilder(int dim) {
                        if (r < kRc * (1.0 - 1e-9)) {
                          t = (r / kRc) * (r / kRc);
                        } else if (r > 1.0 + 1e-9) {
-                         t = (kROut - r) / (kROut - 1.0);
-                         t *= t;
+                         t = (ROut(dim) - r) / (ROut(dim) - 1.0);
                        }
                        expected.Set(t, c);
                        return true;
@@ -205,7 +206,7 @@ void RunBuilder(int dim) {
   int k = 0;
   for (Shell* shell : {&s, &rigid}) {
     auto sE = NewRadialContinuation(sfes_u, sfes_c, cavity_attr, kRc, 1.0,
-                                    kROut, k == 0 ? RadialContinuationOptions()
+                                    ROut(dim), k == 0 ? RadialContinuationOptions()
                                                   : rigid_options);
     sE->Mult(su, sU);
     ParGridFunction W(&shell->fes_c);
@@ -264,7 +265,7 @@ void RunShell(int dim) {
   SubMesh scomp = SubMesh::CreateFromDomain(smesh, complement_attr);
   FiniteElementSpace sfes_u(&sbody, &s.fec, dim), sfes_zeta(&smesh, &s.fec),
       sfes_c(&scomp, &s.fec, dim);
-  auto sE = NewRadialContinuation(sfes_u, sfes_c, cavity_attr, kRc, 1.0, kROut);
+  auto sE = NewRadialContinuation(sfes_u, sfes_c, cavity_attr, kRc, 1.0, ROut(dim));
   NonlinearSelfGravitatingProblem sp(&sfes_u, &sfes_zeta, &sfes_c, *sE, s.law,
                                      s.rho, kG, 16);
   sp.SetSurfaceLoad(sigma, body_surface);

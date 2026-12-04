@@ -11,7 +11,7 @@
 
   The mesh is the canned ball with a core and a buffer
   (data/spherical_fluid_core_buffer_{2d,3d}.mesh: attributes 1 the core,
-  2 the mantle, 3 the buffer; radii r_c, 1 and 1.2). The body is the
+  2 the mantle, 3 the buffer; radii r_c, 1 and 1.2, or 1.6 in 3-D). The body is the
   mantle, a shell; the core is an empty cavity, the fluid region with no
   fluid. The shell has no reference stress, and the classes' residual is
   incremental, so that the reference is the solution without load
@@ -36,7 +36,9 @@ namespace {
 using namespace nonlinear_test;
 
 constexpr double kG = 1.0, kRho = 1.0, kLambda = 5.0, kMu = 5.0;
-constexpr double kRc = 3483.0 / 6371.0, kROut = 1.2;
+constexpr double kRc = 3483.0 / 6371.0;
+// The canned mesh's outer radius: its buffer is 0.2 in 2-D, 0.6 in 3-D.
+inline double ROut(int dim) { return dim == 2 ? 1.2 : 1.6; }
 
 struct Shell {
   Mesh parent;
@@ -73,7 +75,7 @@ struct Shell {
         fes_c(&complement, &fec, dim_),
         Xi(dim_, lambda, mu),
         law(dim_, Xi) {
-    E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, kROut,
+    E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, ROut(dim),
                               options);
     // The body's boundary: attribute 1 the wall, 2 the surface.
     surface.SetSize(body.bdr_attributes.Max());
@@ -167,8 +169,9 @@ TEST_P(RadialContinuationDim, TraceAndTapers) {
       t = (r / kRc) * (r / kRc);
       in_cavity++;
     } else if (r > 1.0 + 1e-9) {
-      t = (kROut - r) / (kROut - 1.0);
-      t *= t;
+      // Linear across the buffer; quadratic in the cavity, where it
+      // vanishes at the centre.
+      t = (ROut(dim) - r) / (ROut(dim) - 1.0);
       in_buffer++;
     }
     for (int d = 0; d < dim; d++) {
@@ -372,14 +375,16 @@ TEST(ShellWithCavity, UniformLoadAgainstTheRadialSolution) {
 
 // The continuation is a gauge: the degree-2 part of the surface's
 // displacement under a degree-2 load in the linear problem (the first
-// iteration from the reference), with taper powers 2 and 3.
+// iteration from the reference), with the tapers' powers 1 and 2 in the
+// buffer and 2 and 3 in the cavity.
 TEST(ShellWithCavity, TwoContinuationsAgree) {
   double difference[2];
   for (int refinements = 0; refinements < 2; refinements++) {
     double observable[2];
     for (int k = 0; k < 2; k++) {
       RadialContinuationOptions options;
-      options.taper_power = 2.0 + k;
+      options.taper_power = 1.0 + k;
+      options.cavity_taper_power = 2.0 + k;
       Shell s(2, 2, refinements, options);
       FunctionCoefficient sigma([](const Vector& x) {
         return 0.05 * (1.0 + 0.5 * Degree2Load(x));

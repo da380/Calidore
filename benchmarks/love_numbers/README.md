@@ -75,6 +75,20 @@ The suffix names the variant: `_<method>` for a method other than
 mapped run, `_schur` for the Schur solver, `_combined` for combined
 solves.
 
+## The buffer
+
+The buffer shell is 0.4 of the radius by default (`--buffer`). At 0.2
+the mesher makes it one layer of tetrahedra, each touching both spheres,
+at every element size down to 0.14. The Eulerian methods do not mind:
+their potential is smooth across it. The referential methods continue
+the displacement across the buffer with a taper, and their potential
+there carries the taper times the background gravity; with one
+quadratic element across and the quadratic taper that was once the
+default, the load Love numbers of every referential method had an
+error of 1e-2 that the mesh did not reduce. The taper is now linear
+(`-taper`; `-taper-radial 2` matches it to gravity as well). A case
+made before the change keeps its buffer: `--remake` remakes it.
+
 ## The methods
 
 `--method` sweeps the formulations over the same case, one results file
