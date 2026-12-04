@@ -102,7 +102,7 @@ class UniformDensityProfile : public PressureProfile {
  * and the density is zero where @f$y \le 0@f$: the continuation above
  * the table ends at a free surface of the fluid at a finite level. A
  * potential whose levels in the region are all above it leaves the
- * region empty (see ReferencePotential). The parameter @f$b@f$ at each
+ * region empty (see EquilibriumPotential). The parameter @f$b@f$ at each
  * end is the one that fits @f$\hat\rho'@f$ over the last fiftieth of the
  * table, kept within @f$[1.01, 10]@f$, unless given by
  * SetContinuation(). Where @f$\hat\rho'_e \ge 0@f$ the density is

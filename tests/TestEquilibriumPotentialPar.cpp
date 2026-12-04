@@ -1,10 +1,10 @@
 /*
   Parallel tests of the equilibrium potential of a body with a
-  hydrostatic fluid region given by profile (ReferencePotential). Run
+  hydrostatic fluid region given by profile (EquilibriumPotential). Run
   with 1, 2 and 4 ranks; a standalone MPI program that exits with status
   1 if any check fails.
 
-  Mirrors the serial gates of TestReferencePotential on the canned ball
+  Mirrors the serial gates of TestEquilibriumPotential on the canned ball
   with a fluid core, in two and three dimensions: the derivatives by
   differences, the model recovered from its own profile, the same
   profile under another mantle against the radial integration, the
@@ -22,13 +22,13 @@
 #include <memory>
 #include <string>
 
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "mfem.hpp"
 #include "Calidore.hpp"
 
 using namespace mfem;
 using namespace Calidore;
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 namespace {
 
@@ -63,7 +63,7 @@ real_t GlobalDot(const Vector& a, const Vector& b) {
 
 // The energy's difference against the residual and the residual's
 // against the tangent, at the potential held.
-void CheckDerivatives(ReferencePotential& problem, ParFiniteElementSpace& fes,
+void CheckDerivatives(EquilibriumPotential& problem, ParFiniteElementSpace& fes,
                       const std::string& label) {
   FunctionCoefficient wf(
       [](const Vector& x) { return std::exp(0.7 * x(0) + 0.3 * x(1)); });
@@ -118,7 +118,7 @@ void RunCase(int dim) {
   // The model from its own profile, and the serial problem's.
   real_t serial_mass = 0.0, serial_energy = 0.0;
   {
-    ReferencePotential serial(sfes, rho, {{core, &profile}}, kG,
+    EquilibriumPotential serial(sfes, rho, {{core, &profile}}, kG,
                               DtNDegree(dim));
     serial.SetStartFromDensities(OneDensity(2.0));
     const bool ok = serial.Solve();
@@ -127,7 +127,7 @@ void RunCase(int dim) {
     serial_energy = serial.Energy();
   }
   {
-    ReferencePotential problem(fes, rho, {{core, &profile}}, kG,
+    EquilibriumPotential problem(fes, rho, {{core, &profile}}, kG,
                                DtNDegree(dim));
     FunctionCoefficient away([&model](const Vector& x) {
       return model.Potential(x.Norml2()) +
@@ -168,7 +168,7 @@ void RunCase(int dim) {
                  rho_other};
     other.Solve(model.phi[0]);
     auto rho_o = MantleDensity(rho_other);
-    ReferencePotential problem(fes, rho_o, {{core, &profile}}, kG,
+    EquilibriumPotential problem(fes, rho_o, {{core, &profile}}, kG,
                                DtNDegree(dim));
     problem.SetStartFromDensities(OneDensity(2.0));
     const bool ok = problem.Solve();
@@ -187,7 +187,7 @@ void RunCase(int dim) {
     auto relabel = RelabelMap(dim, 0.05);
     JacobianCoefficient J(relabel);
     ProductCoefficient rho_ref(J, rho);
-    ReferencePotential problem(fes, rho_ref, {{core, &profile}}, kG,
+    EquilibriumPotential problem(fes, rho_ref, {{core, &profile}}, kG,
                                DtNDegree(dim), &relabel);
     problem.SetStartFromDensities(OneDensity(2.0));
     const bool ok = problem.Solve();
@@ -204,7 +204,7 @@ void RunCase(int dim) {
     stiff.SetContinuation(profile.ContinuationLower(), 6.0);
     const real_t mantle_alone =
         -2.0 * M_PI * kG * kRhoM * (kR * kR - kRc * kRc);
-    ReferencePotential problem(fes, rho, {{core, &stiff}}, kG, DtNDegree(dim));
+    EquilibriumPotential problem(fes, rho, {{core, &stiff}}, kG, DtNDegree(dim));
     ConstantCoefficient zero(0.0);
     problem.SetStart(zero);
     const bool refused = !problem.Solve();

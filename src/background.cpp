@@ -451,6 +451,17 @@ std::function<void(const Vector&, Vector&)> RigidMode(int dim, int mode) {
   };
 }
 
+void ProjectRigidMode(GridFunction& field, int mode, Diffeomorphism* map) {
+  const int dim = field.FESpace()->GetMesh()->SpaceDimension();
+  if (map && mode >= dim) {
+    MappedRotation rotation(*map, dim == 2 ? 2 : mode - dim);
+    field.ProjectCoefficient(rotation);
+  } else {
+    VectorFunctionCoefficient rigid(dim, RigidMode(dim, mode));
+    field.ProjectCoefficient(rigid);
+  }
+}
+
 StokesSaddleSolver::StokesSaddleSolver(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p, Coefficient* mu,
     Diffeomorphism* map, const Array<int>* essential_bdr,
@@ -577,9 +588,9 @@ StokesSaddleSolver::StokesSaddleSolver(
 #else
   s.projector = std::make_unique<NullSpaceProjector>();
 #endif
-  MFEM_VERIFY(!components || (!any_clamped && !map),
+  MFEM_VERIFY(!components || !any_clamped,
               "StokesSaddleSolver: the components of a solid are for the "
-              "traction condition at the identity mapping.");
+              "traction condition.");
   if (!any_clamped && components) {
     // Each component's own rigid motions: the motion on its nodes,
     // nothing on the others'.
@@ -598,8 +609,7 @@ StokesSaddleSolver::StokesSaddleSolver(
         }
       }
       for (int m = 0; m < (dim == 2 ? 3 : 6); m++) {
-        VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
-        field->ProjectCoefficient(mode);
+        ProjectRigidMode(*field, m, map);
         for (int v = 0; v < field->Size(); v++) {
           if (!mine[v]) {
             (*field)(v) = 0.0;

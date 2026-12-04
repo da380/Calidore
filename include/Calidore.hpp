@@ -27,7 +27,7 @@
 #include "Calidore/quasi_static_problem.hpp"
 #include "Calidore/relaxation_law.hpp"
 #include "Calidore/rheology.hpp"
-#include "Calidore/reference_potential.hpp"
+#include "Calidore/equilibrium_potential.hpp"
 #include "Calidore/referential_problem.hpp"
 #include "Calidore/mixed_problem.hpp"
 #include "Calidore/nonlinear_problem.hpp"

@@ -5,7 +5,7 @@ A mantle around a fluid core given by its pressure profile, taken from
 its density and shape to the response to a surface load:
 
 1.  **The equilibrium state**, as in fluid_reference_state: the
-    potential (ReferencePotential), the loads of the reference state
+    potential (EquilibriumPotential), the loads of the reference state
     (AssembleReferenceLoad) with the mantle's displacement continued
     through the core and the buffer (NewRadialContinuation), the
     mantle's minimum-deviatoric equilibrium stress and the datum of the
@@ -224,7 +224,7 @@ int main(int argc, char* argv[]) {
   density_values(1) = rho_mantle;
   PWConstCoefficient rho_solid(density_values);
   AdiabatProfile profile(rho_w, c_w, kappa_w, b_w);
-  ReferencePotential potential(fes_zeta, rho_solid, {{core, &profile}}, G,
+  EquilibriumPotential potential(fes_zeta, rho_solid, {{core, &profile}}, G,
                                dtn_degree);
   Vector start(1);
   start = rho_w;

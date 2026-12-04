@@ -17,13 +17,13 @@
 #include <memory>
 #include <string>
 
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "mfem.hpp"
 #include "Calidore.hpp"
 
 using namespace mfem;
 using namespace Calidore;
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 namespace {
 
@@ -71,7 +71,7 @@ Numbers Run(MeshT& parent, int dim, real_t m) {
   auto rho = MantleDensity();
   ConstantCoefficient rho_body(kRhoM);
 
-  ReferencePotential potential(fes_zeta, rho, {{core, &profile}}, kG,
+  EquilibriumPotential potential(fes_zeta, rho, {{core, &profile}}, kG,
                                DtNDegree(dim));
   if (m != 0.0) {
     potential.SetAppliedPotential(psi);

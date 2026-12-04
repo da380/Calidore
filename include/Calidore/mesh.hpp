@@ -297,6 +297,18 @@ mfem::Vector MeshCentroid(mfem::ParMesh* mesh, int order = 1);
 #endif
 
 /**
+ * @brief The centroid of a part of the boundary, as a surface: the
+ * integral of the position over the marked boundary elements, over
+ * their area. For a sphere it is the sphere's centre, to the accuracy
+ * of the boundary's own geometry and whatever lies inside it.
+ *
+ * @param mesh The mesh; a ParMesh gives the global centroid.
+ * @param bdr_marker Boundary attributes to include (1) or exclude (0).
+ */
+mfem::Vector BoundaryCentroid(mfem::Mesh* mesh,
+                              const mfem::Array<int>& bdr_marker);
+
+/**
  * @brief The value of a scalar field at a point of its mesh, given by
  * its physical coordinates.
  *
@@ -339,13 +351,15 @@ int LocatePoints(mfem::Mesh& mesh, const mfem::DenseMatrix& points,
  *
  * This helper struct encapsulates properties and methods relevant to meshes
  * that are known to have an external boundary that lies on a spherical surface.
- * The centre is taken as the centroid of the whole mesh, and the external
- * boundary must be a sphere about it; this is checked with MFEM_VERIFY.
+ * The centre is taken as the centroid of the external boundary as a
+ * surface (BoundaryCentroid()), so that it does not depend on where the
+ * mesh's interior nodes are, and the external boundary must be a sphere
+ * about it; this is checked with MFEM_VERIFY.
  */
 struct SphericalMeshHelper {
   /** @brief The radius of the spherical external boundary. */
   mfem::real_t bdr_radius_;
-  /** @brief The centre of the spherical boundary: the mesh centroid. */
+  /** @brief The centre of the spherical boundary: its centroid. */
   mfem::Vector x0_;
   /** @brief Marker array identifying the external boundary attributes. */
   mfem::Array<int> bdr_marker_;

@@ -1,4 +1,4 @@
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "TestCommon.hpp"
 
 /*
@@ -33,7 +33,7 @@
 
 namespace {
 
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 // The pressure of the model's mantle, zero at the surface: the integral
 // of rho g outward, from the radial integration.
@@ -64,7 +64,7 @@ struct Earth {
   Radial model;
   TabulatedProfile profile;
   std::unique_ptr<SparseMatrix> E;
-  std::unique_ptr<ReferencePotential> potential;
+  std::unique_ptr<EquilibriumPotential> potential;
   ReferenceLoad load;
 
   static Mesh Load(int dim, int refinements) {
@@ -88,7 +88,7 @@ struct Earth {
         fes_p(&body, &fec_p),
         model(Model(dim_)),
         profile(ModelProfile(model)) {
-    potential = std::make_unique<ReferencePotential>(
+    potential = std::make_unique<EquilibriumPotential>(
         fes_zeta, rho_solid, std::vector<ProfileRegion>{{core, &profile}}, kG,
         DtNDegree(dim));
     Vector start(1);
@@ -425,7 +425,7 @@ TEST(ReferenceStress, HomogeneousBallWithoutFluid) {
   values = 0.0;
   values(0) = 1.0;
   PWConstCoefficient rho(values);
-  ReferencePotential potential(fes_zeta, rho, {}, kG, 16);
+  EquilibriumPotential potential(fes_zeta, rho, {}, kG, 16);
   ConstantCoefficient zero(0.0);
   potential.SetStart(zero);
   ASSERT_TRUE(potential.Solve());

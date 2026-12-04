@@ -396,29 +396,70 @@ mfem::Vector MeshCentroid(mfem::ParMesh* mesh, int order) {
 }
 #endif
 
+mfem::Vector BoundaryCentroid(mfem::Mesh* mesh,
+                              const mfem::Array<int>& bdr_marker) {
+  using namespace mfem;
+  const int dim = mesh->SpaceDimension();
+  // The area, then the first moments.
+  Vector sums(dim + 1);
+  sums = 0.0;
+  Vector x;
+  for (int be = 0; be < mesh->GetNBE(); be++) {
+    const int attribute = mesh->GetBdrAttribute(be);
+    if (attribute > bdr_marker.Size() || !bdr_marker[attribute - 1]) {
+      continue;
+    }
+    ElementTransformation* T = mesh->GetBdrElementTransformation(be);
+    const IntegrationRule& rule =
+        IntRules.Get(T->GetGeometryType(), 2 * T->OrderW() + 3);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      const real_t w = ip.weight * T->Weight();
+      T->Transform(ip, x);
+      sums(0) += w;
+      for (int i = 0; i < dim; i++) {
+        sums(1 + i) += w * x(i);
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pmesh = dynamic_cast<ParMesh*>(mesh)) {
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), dim + 1,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pmesh->GetComm());
+  }
+#endif
+  MFEM_VERIFY(sums(0) > 0.0, "BoundaryCentroid: no boundary is marked.");
+  Vector x0(dim);
+  for (int i = 0; i < dim; i++) {
+    x0(i) = sums(1 + i) / sums(0);
+  }
+  return x0;
+}
+
 void SphericalMeshHelper::SetBoundaryMarker(mfem::Mesh* mesh) {
-  x0_ = MeshCentroid(mesh);
   bdr_marker_ = ExternalBoundaryMarker(mesh);
+  x0_ = BoundaryCentroid(mesh, bdr_marker_);
   mfem::real_t dev = 0;
   auto [found, same, radius] =
       SphericalBoundaryRadius(mesh, bdr_marker_, x0_, &dev);
   MFEM_VERIFY(found == 1 && same == 1,
               "SphericalMeshHelper: the external boundary is not a single "
-              "sphere about the mesh centroid (relative radius spread "
+              "sphere about its centroid (relative radius spread "
                   << dev << ", tolerance " << kSphericalBoundaryRTol << ")");
   bdr_radius_ = radius;
 }
 
 #ifdef MFEM_USE_MPI
 void SphericalMeshHelper::SetBoundaryMarker(mfem::ParMesh* mesh) {
-  x0_ = MeshCentroid(mesh);
   bdr_marker_ = ExternalBoundaryMarker(mesh);
+  x0_ = BoundaryCentroid(mesh, bdr_marker_);
   mfem::real_t dev = 0;
   auto [found, same, radius] =
       SphericalBoundaryRadius(mesh, bdr_marker_, x0_, &dev);
   MFEM_VERIFY(found == 1 && same == 1,
               "SphericalMeshHelper: the external boundary is not a single "
-              "sphere about the mesh centroid (relative radius spread "
+              "sphere about its centroid (relative radius spread "
                   << dev << ", tolerance " << kSphericalBoundaryRTol << ")");
   bdr_radius_ = radius;
 }

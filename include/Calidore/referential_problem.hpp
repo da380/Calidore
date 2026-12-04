@@ -23,7 +23,7 @@
 #include "Calidore/null_space.hpp"
 #include "Calidore/poisson.hpp"
 #include "Calidore/quasi_static_problem.hpp"
-#include "Calidore/reference_potential.hpp"
+#include "Calidore/equilibrium_potential.hpp"
 #include "Calidore/rheology.hpp"
 #include "Calidore/submesh.hpp"
 
@@ -777,7 +777,7 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * degree above zero, and should be given as neutral.
    *
    * The background potential of the problem must be the discrete
-   * equilibrium potential of the same fluids (ReferencePotential, given
+   * equilibrium potential of the same fluids (EquilibriumPotential, given
    * to the constructor as its background on the same space): the fluid's
    * density is read from the profile at its level. Each profile's datum
    * must be the pressure's (ReferenceEquilibriumStress): the geometric

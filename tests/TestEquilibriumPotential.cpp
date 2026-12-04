@@ -1,10 +1,10 @@
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "TestCommon.hpp"
 
 /*
   Gates for the pressure profile (PressureProfile) and the equilibrium
   potential of a body with a hydrostatic fluid region given by profile
-  (ReferencePotential), on the canned ball with a fluid core in two and
+  (EquilibriumPotential), on the canned ball with a fluid core in two and
   three dimensions.
 
   The model is a core of density rho_c (1 - a r^2) under a uniform
@@ -24,15 +24,14 @@
     the mantle alone with no fluid, which is a solution, and refuses it.
   - A mapping of the ball onto itself returns the model at the image
     point; and with the mapping interpolated on the mesh's nodes the
-    problem is the one on the moved mesh, but for the centre of the DtN
-    operator.
+    problem is the one on the moved mesh.
   - Hexahedra: a fluid ball on the cubed sphere.
   - A solve with no start is refused.
 */
 
 namespace {
 
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 struct CoreBall {
   int dim;
@@ -68,7 +67,7 @@ Vector OneDensity(real_t rho) {
 // The energy's difference against the residual and the residual's
 // against the tangent, at the potential held, in directions that are
 // not symmetric.
-void CheckDerivatives(ReferencePotential& problem, FiniteElementSpace& fes,
+void CheckDerivatives(EquilibriumPotential& problem, FiniteElementSpace& fes,
                       real_t tol) {
   FunctionCoefficient wf(
       [](const Vector& x) { return std::exp(0.7 * x(0) + 0.3 * x(1)); });
@@ -178,21 +177,21 @@ TEST(PressureProfile, UniformAndDatum) {
   EXPECT_NEAR(profile.Pressure0(0.3), -2.0 * 1.3, 1e-14);
 }
 
-class ReferencePotentialDim : public ::testing::TestWithParam<int> {};
+class EquilibriumPotentialDim : public ::testing::TestWithParam<int> {};
 
-TEST_P(ReferencePotentialDim, DerivativesAgree) {
+TEST_P(EquilibriumPotentialDim, DerivativesAgree) {
   CoreBall s(GetParam());
-  ReferencePotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
                              DtNDegree(s.dim));
   auto away = AwayFrom(s.model);
   problem.SetStart(away);
   CheckDerivatives(problem, s.fes, 1e-7);
 }
 
-TEST_P(ReferencePotentialDim, RecoversModel) {
+TEST_P(EquilibriumPotentialDim, RecoversModel) {
   CoreBall s(GetParam());
   const int dim = s.dim;
-  ReferencePotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
                              DtNDegree(dim));
   // From the potential of a uniform core of roughly the mean density.
   problem.SetStartFromDensities(OneDensity(2.0));
@@ -240,7 +239,7 @@ TEST_P(ReferencePotentialDim, RecoversModel) {
   EXPECT_NEAR(problem.Report().regions[0].mass / mass, 1.0, 1e-10);
 }
 
-TEST_P(ReferencePotentialDim, OtherMantle) {
+TEST_P(EquilibriumPotentialDim, OtherMantle) {
   // The same profile under a denser mantle: the core is pressed to
   // levels below the table.
   const real_t rho_other = 1.5;
@@ -251,7 +250,7 @@ TEST_P(ReferencePotentialDim, OtherMantle) {
   other.Solve(s.model.phi[0]);
   ASSERT_LT(other.phi[0], s.profile.LowestLevel());
 
-  ReferencePotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
                              DtNDegree(dim));
   problem.SetStartFromDensities(OneDensity(2.0));
   ASSERT_TRUE(problem.Solve());
@@ -262,13 +261,13 @@ TEST_P(ReferencePotentialDim, OtherMantle) {
   EXPECT_LT(core.lowest_level, s.profile.LowestLevel());
 }
 
-TEST_P(ReferencePotentialDim, UniformCoreIsLinear) {
+TEST_P(EquilibriumPotentialDim, UniformCoreIsLinear) {
   CoreBall s(GetParam());
   const int dim = s.dim;
   UniformDensityProfile uniform(2.0);
   Radial flat{dim, [](real_t, real_t) { return 2.0; }, kRhoM};
   flat.Solve(-1.0);
-  ReferencePotential problem(s.fes, s.rho, s.Regions(uniform), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(uniform), kG,
                              DtNDegree(dim));
   ConstantCoefficient zero(0.0);
   problem.SetStart(zero);
@@ -284,13 +283,13 @@ TEST_P(ReferencePotentialDim, UniformCoreIsLinear) {
   EXPECT_EQ(problem.Report().corrections.size(), 1u);
 }
 
-TEST_P(ReferencePotentialDim, Relabelled) {
+TEST_P(EquilibriumPotentialDim, Relabelled) {
   CoreBall s(GetParam());
   const int dim = s.dim;
   auto relabel = RelabelMap(dim, 0.05);
   JacobianCoefficient J(relabel);
   ProductCoefficient rho_ref(J, s.rho);
-  ReferencePotential problem(s.fes, rho_ref, s.Regions(s.profile), kG,
+  EquilibriumPotential problem(s.fes, rho_ref, s.Regions(s.profile), kG,
                              DtNDegree(dim), &relabel);
   auto away = AwayFrom(s.model);
   problem.SetStart(away);
@@ -309,7 +308,7 @@ TEST_P(ReferencePotentialDim, Relabelled) {
   EXPECT_NEAR(problem.Report().regions[0].volume / volume, 1.0, 2e-3);
 }
 
-TEST(ReferencePotential, EmptyRegionIsRefused) {
+TEST(EquilibriumPotential, EmptyRegionIsRefused) {
   // With a continuation that ends below the level the mantle alone
   // gives the cavity, the mantle's potential with no fluid is a second
   // solution, and it is what a zero start finds.
@@ -319,7 +318,7 @@ TEST(ReferencePotential, EmptyRegionIsRefused) {
   const real_t mantle_alone = -2.0 * M_PI * kG * kRhoM * (kR * kR - kRc * kRc);
   ASSERT_LT(profile.SurfaceLevel(), mantle_alone);
 
-  ReferencePotential problem(s.fes, s.rho, s.Regions(profile), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(profile), kG,
                              DtNDegree(3));
   ConstantCoefficient zero(0.0);
   problem.SetStart(zero);
@@ -352,14 +351,13 @@ TEST(ReferencePotential, EmptyRegionIsRefused) {
               2e-3);
 }
 
-TEST_P(ReferencePotentialDim, MovedMeshIsInterpolatedMapping) {
+TEST_P(EquilibriumPotentialDim, MovedMeshIsInterpolatedMapping) {
   // The mapping interpolated on the mesh's nodes, against the mesh with
   // its nodes moved. Every form assembled over the elements is the same
-  // in the two, being on one rule, and the core's mass agrees to
-  // rounding. The DtN operator is not quite the same: its centre is the
-  // centroid of the whole mesh, which moves with the interior's nodes
-  // (by 1e-7 of the radius on the canned 3-D mesh), and the potentials
-  // differ by that operator's change, 6e-9 in 3-D.
+  // in the two, being on one rule, and so is the DtN operator, whose
+  // centre is the outer boundary's own (it was once the centroid of the
+  // whole mesh, which moves with the interior's nodes, and the
+  // potentials then differed by 6e-9 in 3-D).
   const int dim = GetParam();
   CoreBall s(dim);
   auto relabel = RelabelMap(dim, 0.05);
@@ -367,7 +365,7 @@ TEST_P(ReferencePotentialDim, MovedMeshIsInterpolatedMapping) {
   Mesh moved(s.mesh);
   moved.Transform(relabel);
   FiniteElementSpace fes_moved(&moved, &s.fec);
-  ReferencePotential built(fes_moved, s.rho, s.Regions(s.profile), kG,
+  EquilibriumPotential built(fes_moved, s.rho, s.Regions(s.profile), kG,
                            DtNDegree(dim));
   built.SetStartFromDensities(OneDensity(2.0));
   ASSERT_TRUE(built.Solve());
@@ -385,19 +383,19 @@ TEST_P(ReferencePotentialDim, MovedMeshIsInterpolatedMapping) {
   GridFunctionDiffeomorphism nodal(h);
   JacobianCoefficient J(nodal);
   ProductCoefficient rho_ref(J, s.rho);
-  ReferencePotential mapped(s.fes, rho_ref, s.Regions(s.profile), kG,
+  EquilibriumPotential mapped(s.fes, rho_ref, s.Regions(s.profile), kG,
                             DtNDegree(dim), &nodal);
   mapped.SetStartFromDensities(OneDensity(2.0));
   ASSERT_TRUE(mapped.Solve());
 
   Vector d(built.Potential());
   d -= mapped.Potential();
-  EXPECT_LT(d.Norml2() / built.Potential().Norml2(), dim == 2 ? 1e-11 : 1e-7);
+  EXPECT_LT(d.Norml2() / built.Potential().Norml2(), 1e-11);
   EXPECT_NEAR(built.Report().regions[0].mass / mapped.Report().regions[0].mass,
               1.0, 1e-11);
 }
 
-TEST(ReferencePotential, Hexahedra) {
+TEST(EquilibriumPotential, Hexahedra) {
   // The cubed-sphere ball (80 hexahedra, the body to radius 1 in a
   // buffer to 2) with the whole ball the fluid region: a test of the
   // forms and the rule on hexahedra, at order 3. The ball's density is
@@ -426,7 +424,7 @@ TEST(ReferencePotential, Hexahedra) {
   TabulatedProfile profile(levels, densities);
   ConstantCoefficient no_solid(0.0);
   Array<int> ball({1});
-  ReferencePotential problem(fes, no_solid, {{ball, &profile}}, kG, 8);
+  EquilibriumPotential problem(fes, no_solid, {{ball, &profile}}, kG, 8);
 
   FunctionCoefficient away([&](const Vector& x) {
     return potential(x.Norml2()) +
@@ -453,12 +451,12 @@ TEST(ReferencePotential, Hexahedra) {
               1e-12);
 }
 
-TEST(ReferencePotentialDeathTest, NoStartIsRefused) {
+TEST(EquilibriumPotentialDeathTest, NoStartIsRefused) {
   // The solve has no default start.
   CoreBall s(2);
-  ReferencePotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
+  EquilibriumPotential problem(s.fes, s.rho, s.Regions(s.profile), kG,
                              DtNDegree(2));
   EXPECT_DEATH((void)problem.Solve(), "no start");
 }
 
-INSTANTIATE_TEST_SUITE_P(Dims, ReferencePotentialDim, ::testing::Values(2, 3));
+INSTANTIATE_TEST_SUITE_P(Dims, EquilibriumPotentialDim, ::testing::Values(2, 3));

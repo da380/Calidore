@@ -134,8 +134,17 @@ class SolidDensity : public Coefficient {
   real_t rho_inner_;
 };
 
-// The inner core moved by `shift` along x, the fluid's nodes following
-// by a taper to nothing at the outer wall.
+// The inner core moved by `shift` along x, the fluid following by a
+// taper to nothing at the outer wall: where a point goes.
+inline void MoveInnerCore(real_t shift, const Vector& x, Vector& y) {
+  const real_t r = x.Norml2();
+  real_t t = r <= kRi ? 1.0 : (r >= kRc ? 0.0 : (kRc - r) / (kRc - kRi));
+  t = t * t * (3.0 - 2.0 * t);
+  y = x;
+  y(0) += shift * t;
+}
+
+// The mesh, with the inner core moved by `shift` in its nodes.
 inline Mesh LoadMesh(int dim, int refinements, real_t shift) {
   Mesh mesh(dim == 2 ? "../data/earth_innercore_2d.msh"
                      : "../data/earth_innercore_3d.msh",
@@ -146,11 +155,7 @@ inline Mesh LoadMesh(int dim, int refinements, real_t shift) {
   if (shift != 0.0) {
     mesh.EnsureNodes();
     VectorFunctionCoefficient move(dim, [=](const Vector& x, Vector& y) {
-      const real_t r = x.Norml2();
-      real_t t = r <= kRi ? 1.0 : (r >= kRc ? 0.0 : (kRc - r) / (kRc - kRi));
-      t = t * t * (3.0 - 2.0 * t);
-      y = x;
-      y(0) += shift * t;
+      MoveInnerCore(shift, x, y);
     });
     mesh.Transform(move);
   }

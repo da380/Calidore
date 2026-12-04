@@ -113,7 +113,7 @@ Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
   mantle = 0.0;
   mantle(1) = kRho;
   PWConstCoefficient rho_solid(mantle);
-  ReferencePotential reference(fes_zeta, rho_solid, {{core, &profile}}, kG,
+  EquilibriumPotential reference(fes_zeta, rho_solid, {{core, &profile}}, kG,
                                kDtNDegree);
   Vector start(1);
   start = 1.15;

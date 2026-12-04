@@ -1,8 +1,11 @@
 #include "Calidore/equilibrium_stress.hpp"
 
+#include <algorithm>
 #include <cmath>
 
+#include "Calidore/bilininteg.hpp"
 #include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/elastic_tensor.hpp"
 #include "Calidore/fluid_forms.hpp"
 #include "Calidore/lininteg.hpp"
 
@@ -38,8 +41,10 @@ void ToSubMesh(const GridFunction& on_ball, GridFunction& on_sub) {
 class LevelCoefficient : public Coefficient {
  public:
   LevelCoefficient(const PressureProfile* profile, const GridFunction& zeta,
-                   Coefficient* applied, bool density = false)
-      : profile_(profile), zeta_(&zeta), applied_(applied), density_(density) {}
+                   Coefficient* applied, bool density = false,
+                   Diffeomorphism* map = nullptr)
+      : profile_(profile), zeta_(&zeta), applied_(applied), density_(density),
+        map_(map) {}
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
     if (!profile_) {
       return -1.0;
@@ -49,7 +54,11 @@ class LevelCoefficient : public Coefficient {
       c += applied_->Eval(T, ip);
       T.SetIntPoint(&ip);
     }
-    return density_ ? profile_->Density(c) : -profile_->Pressure(c);
+    if (!density_) {
+      return -profile_->Pressure(c);
+    }
+    // The density per unit volume of the mesh.
+    return profile_->Density(c) * (map_ ? map_->Jacobian(T, ip) : 1.0);
   }
 
  private:
@@ -57,11 +66,39 @@ class LevelCoefficient : public Coefficient {
   const GridFunction* zeta_;
   Coefficient* applied_;
   bool density_;
+  Diffeomorphism* map_;
 };
 
-// -q 1 + 2 mu e(v) at a point, or with the deviator of e(v).
+// J (S o xi) F^{-T} of a stress given at the image of the mesh's point:
+// what pairs with the gradient on the mesh.
+class PiolaCoefficient : public MatrixCoefficient {
+ public:
+  PiolaCoefficient(MatrixCoefficient& S, Diffeomorphism& map)
+      : MatrixCoefficient(S.GetHeight()), S_(&S), map_(&map) {}
+  void Eval(DenseMatrix& K, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    S_->Eval(value_, T, ip);
+    T.SetIntPoint(&ip);
+    map_->EvalGradient(F_, T, ip);
+    const int dim = F_.Height();
+    Fi_.SetSize(dim);
+    CalcInverse(F_, Fi_);
+    K.SetSize(dim);
+    MultABt(value_, Fi_, K);
+    K *= F_.Det();
+  }
+
+ private:
+  MatrixCoefficient* S_;
+  Diffeomorphism* map_;
+  DenseMatrix value_, F_, Fi_;
+};
+
+// -q 1 + 2 mu e(v) at a point, or with the deviator of e(v). With a
+// mapping the strain rate is the mapped body's, sym(grad v F^{-1}), and
+// the value is the pull-back J F^{-1} T F^{-T}.
 void StokesStress(const GridFunction& v, const GridFunction& q,
-                  Coefficient* weight, bool deviatoric,
+                  Coefficient* weight, bool deviatoric, Diffeomorphism* map,
                   ElementTransformation& T, const IntegrationPoint& ip,
                   DenseMatrix& grad, DenseMatrix& stress) {
   T.SetIntPoint(&ip);
@@ -69,6 +106,16 @@ void StokesStress(const GridFunction& v, const GridFunction& q,
   const real_t two_mu = 2.0 * (weight ? weight->Eval(T, ip) : 0.5);
   const real_t pressure = q.GetValue(T, ip);
   const int dim = grad.Height();
+  DenseMatrix F, Fi;
+  if (map) {
+    T.SetIntPoint(&ip);
+    map->EvalGradient(F, T, ip);
+    Fi.SetSize(dim);
+    CalcInverse(F, Fi);
+    DenseMatrix physical(dim);
+    Mult(grad, Fi, physical);
+    grad = physical;
+  }
   // In the deviatoric form the strain rate's trace is no part of the
   // stress.
   const real_t trace = deviatoric ? two_mu * grad.Trace() / dim : 0.0;
@@ -79,18 +126,25 @@ void StokesStress(const GridFunction& v, const GridFunction& q,
                      (i == k ? pressure + trace : 0.0);
     }
   }
+  if (map) {
+    DenseMatrix half(dim);
+    Mult(Fi, stress, half);
+    MultABt(half, Fi, stress);
+    stress *= F.Det();
+  }
 }
 
 // The stress of a pair of Stokes fields, as a coefficient.
 class StokesStressCoefficient : public MatrixCoefficient {
  public:
   StokesStressCoefficient(const GridFunction& v, const GridFunction& q,
-                          Coefficient* weight, bool deviatoric)
+                          Coefficient* weight, bool deviatoric,
+                          Diffeomorphism* map)
       : MatrixCoefficient(v.FESpace()->GetMesh()->SpaceDimension()),
-        v_(&v), q_(&q), weight_(weight), deviatoric_(deviatoric) {}
+        v_(&v), q_(&q), weight_(weight), deviatoric_(deviatoric), map_(map) {}
   void Eval(DenseMatrix& K, ElementTransformation& T,
             const IntegrationPoint& ip) override {
-    StokesStress(*v_, *q_, weight_, deviatoric_, T, ip, grad_, K);
+    StokesStress(*v_, *q_, weight_, deviatoric_, map_, T, ip, grad_, K);
   }
 
  private:
@@ -98,6 +152,7 @@ class StokesStressCoefficient : public MatrixCoefficient {
   const GridFunction* q_;
   Coefficient* weight_;
   bool deviatoric_;
+  Diffeomorphism* map_;
   DenseMatrix grad_;
 };
 
@@ -107,6 +162,14 @@ void MaxwellStressCoefficient::Eval(DenseMatrix& M, ElementTransformation& T,
                                     const IntegrationPoint& ip) {
   T.SetIntPoint(&ip);
   zeta_->GetGradient(T, g_);
+  if (map_) {
+    g0_ = g_;
+    T.SetIntPoint(&ip);
+    map_->EvalGradient(F_, T, ip);
+    Fi_.SetSize(F_.Height());
+    CalcInverse(F_, Fi_);
+    Fi_.MultTranspose(g0_, g_);
+  }
   const int dim = g_.Size();
   const real_t scale = 1.0 / (8.0 * M_PI * G_), g2 = g_ * g_;
   M.SetSize(dim);
@@ -123,7 +186,8 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
                                     const GridFunction& potential, real_t G,
                                     const std::vector<ProfileRegion>& fluids,
                                     const IntegrationRule* rule,
-                                    const AppliedPotential* applied) {
+                                    const AppliedPotential* applied,
+                                    Diffeomorphism* map) {
   MFEM_VERIFY(!applied || (applied->value && applied->gradient &&
                            applied->solid_density),
               "AssembleReferenceLoad: an applied potential needs its value, "
@@ -163,10 +227,21 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
   // The gravitational stress over the solid and, through the
   // continuation, over the rest; the fluids' pressure over their
   // elements.
-  MaxwellStressCoefficient maxwell_b(*zeta_b, G), maxwell_c(*zeta_c, G);
+  MaxwellStressCoefficient maxwell_b(*zeta_b, G, map),
+      maxwell_c(*zeta_c, G, map);
+  // What pairs with the gradient on the mesh: the stress itself, or with
+  // a mapping its pull-back.
+  std::vector<std::unique_ptr<PiolaCoefficient>> pulled;
+  auto on_mesh = [&](MatrixCoefficient& S) -> MatrixCoefficient& {
+    if (!map) {
+      return S;
+    }
+    pulled.push_back(std::make_unique<PiolaCoefficient>(S, *map));
+    return *pulled.back();
+  };
   auto on_body = detail::MakeLinearForm(&fes_u);
   on_body->AddDomainIntegrator(
-      new DomainLFDeformationGradientIntegrator(maxwell_b, rule));
+      new DomainLFDeformationGradientIntegrator(on_mesh(maxwell_b), rule));
   // The applied potential's force on the solid.
   std::unique_ptr<ScalarVectorProductCoefficient> solid_force;
   if (applied) {
@@ -192,7 +267,7 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
   IdentityMatrixCoefficient identity(dim);
   auto on_complement = detail::MakeLinearForm(&fes_complement);
   on_complement->AddDomainIntegrator(
-      new DomainLFDeformationGradientIntegrator(maxwell_c, rule));
+      new DomainLFDeformationGradientIntegrator(on_mesh(maxwell_c), rule));
   for (size_t k = 0; k < fluids.size(); k++) {
     MFEM_VERIFY(fluids[k].profile, "AssembleReferenceLoad: a region with "
                                    "no profile.");
@@ -208,13 +283,14 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
     stresses.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
         *pressures.back(), identity));
     on_complement->AddDomainIntegrator(
-        new DomainLFDeformationGradientIntegrator(*stresses.back(), rule),
+        new DomainLFDeformationGradientIntegrator(on_mesh(*stresses.back()),
+                                                  rule),
         markers[k]);
     // The applied potential's force on the fluid, through the
     // continuation.
     if (applied) {
       densities.push_back(std::make_unique<LevelCoefficient>(
-          fluids[k].profile, *zeta_c, psi, true));
+          fluids[k].profile, *zeta_c, psi, true, map));
       forces.push_back(std::make_unique<ScalarVectorProductCoefficient>(
           *densities.back(), *applied->gradient));
       auto* integrator = new VectorDomainLFIntegrator(*forces.back());
@@ -236,7 +312,8 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
         *units.back(), identity));
     auto unit = detail::MakeLinearForm(&fes_complement);
     unit->AddDomainIntegrator(
-        new DomainLFDeformationGradientIntegrator(*unit_stresses.back(), rule),
+        new DomainLFDeformationGradientIntegrator(
+            on_mesh(*unit_stresses.back()), rule),
         markers[k]);
     unit->Assemble();
     ToTrue(fes_complement, *unit, on_true);
@@ -249,23 +326,27 @@ ReferenceLoad AssembleReferenceLoad(FiniteElementSpace& fes_u,
 ReferenceEquilibriumStress::ReferenceEquilibriumStress(
     FiniteElementSpace& fes_u, FiniteElementSpace& fes_p,
     const ReferenceLoad& load, const Vector* data, Coefficient* weight,
-    bool deviatoric, const std::vector<Array<int>>* components)
+    bool deviatoric, const std::vector<Array<int>>* components,
+    const RigidBalanceOptions& balance, Diffeomorphism* map)
     : MatrixCoefficient(fes_u.GetMesh()->SpaceDimension()),
       fes_u_(&fes_u),
       weight_(weight),
-      deviatoric_(deviatoric) {
+      deviatoric_(deviatoric),
+      map_(map) {
   const int regions = static_cast<int>(load.unit_pressure.size());
   MFEM_VERIFY(!data || data->Size() == regions,
               "ReferenceEquilibriumStress: one datum for each region.");
   const int dim = fes_u.GetMesh()->SpaceDimension();
   solver_ = std::make_unique<StokesSaddleSolver>(
-      fes_u, fes_p, weight, nullptr, nullptr, nullptr, deviatoric, components);
+      fes_u, fes_p, weight, map, nullptr, nullptr, deviatoric, components);
 
   // The net force and torque on each component in the discrete
   // reference.
   const int modes = dim == 2 ? 3 : 6;
   const int parts = components ? static_cast<int>(components->size()) : 1;
   rigid_load_.SetSize(modes * parts);
+  imbalance_.SetSize(parts);
+  imbalance_ = 0.0;
   {
     Mesh* mesh = fes_u.GetMesh();
     Array<int> vdofs;
@@ -281,10 +362,23 @@ ReferenceEquilibriumStress::ReferenceEquilibriumStress(
           }
         }
       }
+      // The load on the component's degrees of freedom.
+      Vector part(load.load);
+      {
+        auto ones = detail::MakeGridFunction(&fes_u);
+        for (int v = 0; v < ones->Size(); v++) {
+          (*ones)(v) = mine[v] ? 1.0 : 0.0;
+        }
+        Vector mask;
+        ones->GetTrueDofs(mask);
+        for (int i = 0; i < part.Size(); i++) {
+          part(i) *= mask(i);
+        }
+      }
+      const real_t part_norm = std::sqrt(Dot(part, part));
       for (int m = 0; m < modes; m++) {
-        VectorFunctionCoefficient mode(dim, RigidMode(dim, m));
         auto field = detail::MakeGridFunction(&fes_u);
-        field->ProjectCoefficient(mode);
+        ProjectRigidMode(*field, m, map);
         for (int v = 0; v < field->Size(); v++) {
           if (!mine[v]) {
             (*field)(v) = 0.0;
@@ -293,7 +387,33 @@ ReferenceEquilibriumStress::ReferenceEquilibriumStress(
         Vector on_true;
         field->GetTrueDofs(on_true);
         rigid_load_(c * modes + m) = Dot(load.load, on_true);
+        const real_t scale = part_norm * std::sqrt(Dot(on_true, on_true));
+        if (scale > 0.0) {
+          imbalance_(c) = std::max(
+              imbalance_(c), std::abs(rigid_load_(c * modes + m)) / scale);
+        }
       }
+    }
+  }
+  bool root = true;
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(&fes_u)) {
+    root = pfes->GetMyRank() == 0;
+  }
+#endif
+  for (int c = 0; c < parts; c++) {
+    MFEM_VERIFY(imbalance_(c) <= balance.refuse,
+                "ReferenceEquilibriumStress: component "
+                    << c << " is out of balance by " << imbalance_(c)
+                    << " of its load, above the " << balance.refuse
+                    << " allowed. A component in a fluid is in balance "
+                       "only where it floats.");
+    if (imbalance_(c) > balance.warn && root) {
+      mfem::out << "ReferenceEquilibriumStress: component " << c
+                << " is out of balance by " << imbalance_(c)
+                << " of its load (RigidImbalance()). The stress returned "
+                   "balances the load less its net force and torque on "
+                   "that component.\n";
     }
   }
 
@@ -355,9 +475,15 @@ ReferenceEquilibriumStress::ReferenceEquilibriumStress(
     ConstantCoefficient no_lambda(0.0), half(0.5);
     Coefficient& mu = weight ? *weight : half;
     ProductCoefficient minus_trace(-2.0 / dim, mu);
+    Coefficient& lambda =
+        deviatoric ? static_cast<Coefficient&>(minus_trace) : no_lambda;
+    IsotropicElasticTensorCoefficient tensor(dim, lambda, mu);
     auto form = detail::MakeBilinearForm(&fes_u);
-    form->AddDomainIntegrator(new ElasticityIntegrator(
-        deviatoric ? static_cast<Coefficient&>(minus_trace) : no_lambda, mu));
+    if (map) {
+      form->AddDomainIntegrator(new ElasticTensorIntegrator(tensor, *map));
+    } else {
+      form->AddDomainIntegrator(new ElasticityIntegrator(lambda, mu));
+    }
     form->Assemble();
     Vector Av(v_->Size());
     form->Mult(*v_, Av);
@@ -393,7 +519,7 @@ real_t ReferenceEquilibriumStress::Dot(const Vector& a, const Vector& b) const {
 void ReferenceEquilibriumStress::Eval(DenseMatrix& T0,
                                       ElementTransformation& T,
                                       const IntegrationPoint& ip) {
-  StokesStress(*v_, *q_, weight_, deviatoric_, T, ip, grad_, T0);
+  StokesStress(*v_, *q_, weight_, deviatoric_, map_, T, ip, grad_, T0);
 }
 
 std::unique_ptr<MatrixCoefficient>
@@ -401,8 +527,8 @@ ReferenceEquilibriumStress::UnitPressureStress(int k) const {
   MFEM_VERIFY(k >= 0 && k < static_cast<int>(unit_v_.size()),
               "ReferenceEquilibriumStress::UnitPressureStress: no such "
               "region.");
-  return std::make_unique<StokesStressCoefficient>(*unit_v_[k], *unit_q_[k],
-                                                   weight_, deviatoric_);
+  return std::make_unique<StokesStressCoefficient>(
+      *unit_v_[k], *unit_q_[k], weight_, deviatoric_, map_);
 }
 
 SelfEquilibratedStress::SelfEquilibratedStress(FiniteElementSpace& fes_u,
@@ -443,7 +569,7 @@ SelfEquilibratedStress::~SelfEquilibratedStress() = default;
 
 void SelfEquilibratedStress::Eval(DenseMatrix& T0, ElementTransformation& T,
                                   const IntegrationPoint& ip) {
-  StokesStress(*v_, *q_, weight_, deviatoric_, T, ip, grad_, part_);
+  StokesStress(*v_, *q_, weight_, deviatoric_, nullptr, T, ip, grad_, part_);
   T.SetIntPoint(&ip);
   S_->Eval(T0, T, ip);
   T0 -= part_;

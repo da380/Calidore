@@ -1,5 +1,5 @@
 #include "NonlinearTestCommon.hpp"
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "TestCommon.hpp"
 
 /*
@@ -29,7 +29,7 @@
 
 namespace {
 
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 using nonlinear_test::SmoothField;
 
 std::string MeshName(int dim, bool aspherical) {
@@ -98,14 +98,14 @@ void AffineField(const Vector& x, Vector& u) {
 struct State {
   Radial model;
   TabulatedProfile profile;
-  std::unique_ptr<ReferencePotential> potential;
+  std::unique_ptr<EquilibriumPotential> potential;
   ReferenceLoad load;
   std::unique_ptr<ReferenceEquilibriumStress> stress;
 
   State(Body& b, const Operator& E)
       : model(Model(b.dim)), profile(ModelProfile(model)) {
     auto rho = MantleDensity();
-    potential = std::make_unique<ReferencePotential>(
+    potential = std::make_unique<EquilibriumPotential>(
         b.fes_zeta, rho, std::vector<ProfileRegion>{{b.core, &profile}}, kG,
         DtNDegree(b.dim));
     Vector start(1);

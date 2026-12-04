@@ -23,13 +23,13 @@
 #include <memory>
 #include <string>
 
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "mfem.hpp"
 #include "Calidore.hpp"
 
 using namespace mfem;
 using namespace Calidore;
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 namespace {
 
@@ -93,7 +93,7 @@ Numbers Run(MeshT& parent, int dim, const Radial& model,
   SpaceT fes_zeta(&parent, &fec), fes_u(&body, &fec, dim),
       fes_c(&complement, &fec, dim), fes_p(&body, &fec_p);
   auto rho = MantleDensity();
-  ReferencePotential potential(fes_zeta, rho, {{core, &profile}}, kG,
+  EquilibriumPotential potential(fes_zeta, rho, {{core, &profile}}, kG,
                                DtNDegree(dim));
   Vector start(1);
   start = 2.0;

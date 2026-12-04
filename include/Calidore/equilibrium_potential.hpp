@@ -1,5 +1,5 @@
 /**
- * @file reference_potential.hpp
+ * @file equilibrium_potential.hpp
  * @brief The equilibrium potential of a body whose fluid regions are
  * hydrostatic with given pressure profiles.
  *
@@ -32,15 +32,18 @@
  * SetStartFromDensities(), and the potential of any reasonable guess of
  * the body's density serves. After the solve each region is examined,
  * and a result in which the density of a region vanishes anywhere is
- * refused unless ReferencePotentialOptions::allow_unfilled is set.
+ * refused unless EquilibriumPotentialOptions::allow_unfilled is set.
  *
  * **An applied potential.** With SetAppliedPotential() the fluid's level
  * is @f$\zeta + \psi@f$: a rotating body's fluid lies on the level
- * surfaces of the geopotential.
+ * surfaces of the geopotential. The density is then given by the level
+ * of the sum, so a constant added to @f$\psi@f$ moves every level and
+ * changes the fluid's mass: the same profile with and without the
+ * applied potential is not the same fluid.
  *
  * **Two dimensions.** The constant is null for the DtN operator and the
  * level has no absolute origin. The mean of the potential on the outer
- * circle is given (ReferencePotentialOptions::boundary_mean) and the
+ * circle is given (EquilibriumPotentialOptions::boundary_mean) and the
  * equation holds for the test functions of zero mean there; the
  * multiplier of the condition is the monopole's flux.
  *
@@ -70,7 +73,7 @@
 
 namespace Calidore {
 
-/** @brief A fluid region of a ReferencePotential. */
+/** @brief A fluid region of a EquilibriumPotential. */
 struct ProfileRegion {
   /// Domain attributes of the region.
   mfem::Array<int> attributes;
@@ -84,8 +87,8 @@ struct ProfileRegion {
   int degree = 0;
 };
 
-/** @brief Options of a ReferencePotential. */
-struct ReferencePotentialOptions {
+/** @brief Options of a EquilibriumPotential. */
+struct EquilibriumPotentialOptions {
   /// Newton stops when the correction is this small relative to the
   /// potential (norms of the true dofs).
   mfem::real_t newton_rel_tol = 1e-11;
@@ -102,7 +105,7 @@ struct ReferencePotentialOptions {
   int print_level = 0;
 };
 
-/** @brief What a ReferencePotential found in one fluid region. */
+/** @brief What a EquilibriumPotential found in one fluid region. */
 struct ProfileRegionReport {
   mfem::real_t mass = 0.0;
   mfem::real_t volume = 0.0;
@@ -113,8 +116,8 @@ struct ProfileRegionReport {
   bool Filled() const { return empty_volume == 0.0; }
 };
 
-/** @brief The record of ReferencePotential::Solve(). */
-struct ReferencePotentialReport {
+/** @brief The record of EquilibriumPotential::Solve(). */
+struct EquilibriumPotentialReport {
   /// Newton's method met its tolerance.
   bool converged = false;
   /// The density vanishes nowhere in any fluid region.
@@ -136,7 +139,7 @@ struct ReferencePotentialReport {
  *
  * Serial or parallel by the space given.
  */
-class ReferencePotential {
+class EquilibriumPotential {
  public:
   /**
    * @param fes The potential's space, on the whole mesh (the body and
@@ -151,15 +154,15 @@ class ReferencePotential {
    * @param quadrature_excess Every form is on the rule of order 2p plus
    * this.
    */
-  ReferencePotential(mfem::FiniteElementSpace& fes,
+  EquilibriumPotential(mfem::FiniteElementSpace& fes,
                      mfem::Coefficient& rho_solid,
                      std::vector<ProfileRegion> regions, mfem::real_t G,
                      int dtn_degree, Diffeomorphism* map = nullptr,
                      int quadrature_excess = 2);
-  ~ReferencePotential();
+  ~EquilibriumPotential();
 
-  ReferencePotentialOptions& Options() { return options_; }
-  const ReferencePotentialOptions& Options() const { return options_; }
+  EquilibriumPotentialOptions& Options() { return options_; }
+  const EquilibriumPotentialOptions& Options() const { return options_; }
 
   /** @brief Starts the solve from a given potential. */
   void SetStart(const mfem::GridFunction& potential);
@@ -175,14 +178,16 @@ class ReferencePotential {
    * @f$\hat\rho(\zeta + \psi)@f$, and the levels reported are those. The
    * potential solved for is still the gravitational one. The energy is
    * given up to the term @f$\int_S\rho\,\psi@f$, which does not depend
-   * on it. Not owned; before the solve. Not with a mapping. */
+   * on it. Not owned; before the solve. With a mapping the coefficient
+   * is read at the mesh's point and must be the potential at its image,
+   * @f$\psi\circ\boldsymbol\xi@f$ (TransformedFunctionCoefficient). */
   void SetAppliedPotential(mfem::Coefficient& psi);
 
   /** @brief Newton's method from the start given. True when it converged
    * and every region is filled, or is allowed not to be; Report() has
    * the rest. */
   [[nodiscard]] bool Solve();
-  const ReferencePotentialReport& Report() const { return report_; }
+  const EquilibriumPotentialReport& Report() const { return report_; }
 
   /** @brief The potential held: the start, then the result of Solve(). */
   const mfem::GridFunction& Potential() const { return *zeta_; }
@@ -243,8 +248,8 @@ class ReferencePotential {
   int quadrature_excess_;
   mfem::Array<int> fluid_marker_;
   bool started_ = false;
-  ReferencePotentialOptions options_;
-  ReferencePotentialReport report_;
+  EquilibriumPotentialOptions options_;
+  EquilibriumPotentialReport report_;
 
   std::unique_ptr<mfem::GridFunction> zeta_;
   std::unique_ptr<mfem::BilinearForm> k_, ks_, j_;

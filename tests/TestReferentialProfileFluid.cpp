@@ -21,7 +21,7 @@
   For the profile fluid the reference state is made as the theory has
   it: the profile is the model's density against the model's level, the
   background potential is the discrete equilibrium potential of that
-  profile (ReferencePotential), and the profile's datum makes the
+  profile (EquilibriumPotential), and the profile's datum makes the
   fluid's pressure at the wall the mantle's.
 */
 
@@ -153,7 +153,7 @@ struct Case {
     mantle(1) = kRho;
     PWConstCoefficient rho_solid(mantle);
     Array<int> core({1});
-    ReferencePotential reference(fes_zeta, rho_solid, {{core, &profile}}, kG,
+    EquilibriumPotential reference(fes_zeta, rho_solid, {{core, &profile}}, kG,
                                  kDtNDegree);
     Vector start(1);
     start = 1.15;

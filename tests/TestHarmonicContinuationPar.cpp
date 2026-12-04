@@ -21,13 +21,13 @@
 #include <string>
 
 #include "NonlinearTestCommon.hpp"
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "mfem.hpp"
 #include "Calidore.hpp"
 
 using namespace mfem;
 using namespace Calidore;
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 using nonlinear_test::SmoothField;
 
 namespace {
@@ -122,7 +122,7 @@ Numbers Run(MeshT& parent, int dim, bool with_stress) {
     const Radial model = Model(dim);
     const TabulatedProfile profile = ModelProfile(model);
     auto rho = MantleDensity();
-    ReferencePotential potential(fes_zeta, rho, {{core, &profile}}, kG,
+    EquilibriumPotential potential(fes_zeta, rho, {{core, &profile}}, kG,
                                  DtNDegree(dim));
     Vector start(1);
     start = 2.0;

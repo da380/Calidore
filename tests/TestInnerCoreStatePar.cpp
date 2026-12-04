@@ -51,7 +51,7 @@ void Check(double value, double bound, const std::string& label) {
 
 struct Numbers {
   double datum = 0.0, hessian = 0.0, flux = 0.0, given_norm = 0.0;
-  double inner_load = 0.0, load_norm = 0.0, force = 0.0;
+  double inner_load = 0.0, load_norm = 0.0, force = 0.0, imbalance = 0.0;
 };
 
 // The equilibrium state on serial or parallel classes; `comm` is the
@@ -68,7 +68,7 @@ Numbers Run(MeshT& parent, int dim, bool with_stress, MPI_Comm comm) {
   const Radial model(dim, 3.0);
   const TabulatedProfile profile = ShellProfile(model);
   SolidDensity rho_solid(3.0);
-  ReferencePotential potential(fes_zeta, rho_solid, {{shell, &profile}}, kG,
+  EquilibriumPotential potential(fes_zeta, rho_solid, {{shell, &profile}}, kG,
                                dim == 2 ? 16 : 8);
   Vector start(1);
   start = 2.2;
@@ -116,6 +116,7 @@ Numbers Run(MeshT& parent, int dim, bool with_stress, MPI_Comm comm) {
   for (int m = 0; m < (dim == 2 ? 3 : 6); m++) {
     n.inner_load = std::max(n.inner_load, std::abs(stress.RigidLoad()(m)));
   }
+  n.imbalance = stress.RigidImbalance()(0);
   Vector data(1);
   data(0) = n.datum + 0.3;
   ReferenceEquilibriumStress given(fes_u, fes_p, load, &data, nullptr, false,
@@ -145,6 +146,8 @@ void RunCase(int dim) {
         label + ": no flux through the walls at the datum");
   Check(par.inner_load / par.load_norm, 1e-3,
         label + ": the centred inner core floats");
+  Check(par.imbalance / ser.imbalance - 1.0, 1e-6,
+        label + ": the inner core's imbalance against the serial problem's");
   Check(par.datum / ser.datum - 1.0, 1e-7,
         label + ": the datum against the serial problem's");
   Check(par.hessian / ser.hessian - 1.0, 1e-7,

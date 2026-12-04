@@ -49,7 +49,7 @@ struct Planet {
   Radial model;
   TabulatedProfile profile;
   SolidDensity rho_solid;
-  std::unique_ptr<ReferencePotential> potential;
+  std::unique_ptr<EquilibriumPotential> potential;
   std::unique_ptr<HarmonicContinuation> E;
   ReferenceLoad load;
 
@@ -69,7 +69,7 @@ struct Planet {
         model(dim_, rho_inner_),
         profile(ShellProfile(model)),
         rho_solid(rho_inner_) {
-    potential = std::make_unique<ReferencePotential>(
+    potential = std::make_unique<EquilibriumPotential>(
         fes_zeta, rho_solid, std::vector<ProfileRegion>{{shell, &profile}}, kG,
         dim == 2 ? 16 : 8);
     Vector start(1);
@@ -171,6 +171,10 @@ TEST_P(InnerCoreDim, HydrostaticState) {
     inner = std::max(inner, std::abs(stress.RigidLoad()(m)));
   }
   EXPECT_LT(inner, 1e-3 * s.load.load.Norml2());
+  // And by the class's own measure, below where it warns.
+  std::cout << "imbalance: " << stress.RigidImbalance()(0) << " "
+            << stress.RigidImbalance()(1) << "\n";
+  EXPECT_LT(stress.RigidImbalance().Max(), RigidBalanceOptions().warn);
 
   // The fluid's pressure at the outer wall is the mantle's weight.
   const real_t outer_wall =
@@ -209,4 +213,124 @@ TEST(InnerCore, ArchimedesOffCentre) {
   const real_t g1 = force(2.0, delta), g2 = force(2.0, 2.0 * delta);
   EXPECT_LT(g1, 0.0);
   EXPECT_NEAR(g2 / g1, 2.0, 0.1);
+}
+
+TEST(InnerCore, ImbalanceIsMeasured) {
+  // The measure of imbalance: the discretisation's for the inner core
+  // where it floats, well above it where it does not, the mantle's
+  // unchanged.
+  auto imbalance = [](real_t shift) {
+    Planet s(2, 3.0, 0, shift);
+    RigidBalanceOptions quiet;
+    quiet.warn = 1.0;
+    ReferenceEquilibriumStress stress(s.fes_u, s.fes_p, s.load, nullptr,
+                                      nullptr, false, &s.components, quiet);
+    Vector result(stress.RigidImbalance());
+    return result;
+  };
+  const Vector centred = imbalance(0.0), moved = imbalance(0.02);
+  std::cout << "imbalance, centred: " << centred(0) << " " << centred(1)
+            << "; moved 0.02: " << moved(0) << " " << moved(1) << "\n";
+  ASSERT_EQ(centred.Size(), 2);
+  EXPECT_LT(centred.Max(), 1e-4);
+  EXPECT_GT(moved.Max(), 100.0 * centred.Max());
+}
+
+// The state with the inner core off the centre by `shift`: in the nodes
+// of the mesh, or (mapped) by a mapping of the centred mesh. One
+// continuation for both, the harmonic one of the moved mesh.
+struct OffCentre {
+  Vector rigid_load, imbalance;
+  real_t datum = 0.0, norm = 0.0;
+
+  OffCentre(bool mapped, real_t shift) {
+    const int dim = 2;
+    Mesh centred = LoadMesh(dim, 0, 0.0), moved = LoadMesh(dim, 0, shift);
+    Mesh& parent = mapped ? centred : moved;
+    Array<int> body_attr({1, 3}), complement_attr({2, 4}), shell({2});
+    std::vector<Array<int>> components{Array<int>({1}), Array<int>({3})};
+    SubMesh body = SubMesh::CreateFromDomain(parent, body_attr);
+    SubMesh complement = SubMesh::CreateFromDomain(parent, complement_attr);
+    SubMesh moved_body = SubMesh::CreateFromDomain(moved, body_attr);
+    SubMesh moved_complement =
+        SubMesh::CreateFromDomain(moved, complement_attr);
+    H1_FECollection fec(2, dim), fec_p(1, dim);
+    FiniteElementSpace fes_zeta(&parent, &fec), fes_u(&body, &fec, dim),
+        fes_c(&complement, &fec, dim), fes_p(&body, &fec_p),
+        fes_x(&parent, &fec, dim), moved_u(&moved_body, &fec, dim),
+        moved_c(&moved_complement, &fec, dim);
+    HarmonicContinuation E(moved_u, moved_c);
+
+    VectorFunctionCoefficient shift_field(
+        dim, [shift](const Vector& x, Vector& h) {
+          MoveInnerCore(shift, x, h);
+          h -= x;
+        });
+    GridFunction h_parent(&fes_x), h_body(&fes_u), h_complement(&fes_c);
+    h_parent.ProjectCoefficient(shift_field);
+    h_body.ProjectCoefficient(shift_field);
+    h_complement.ProjectCoefficient(shift_field);
+    IdentityDiffeomorphism identity(dim);
+    DisplacedDiffeomorphism displaced(identity);
+    displaced.AddField(h_parent);
+    displaced.AddField(h_body);
+    displaced.AddField(h_complement);
+    Diffeomorphism* map = mapped ? &displaced : nullptr;
+
+    Radial model(dim, 3.0);
+    TabulatedProfile profile = ShellProfile(model);
+    SolidDensity rho_physical(3.0);
+    JacobianCoefficient jacobian(displaced);
+    ProductCoefficient rho_mesh(jacobian, rho_physical);
+    Coefficient& rho =
+        mapped ? static_cast<Coefficient&>(rho_mesh) : rho_physical;
+    EquilibriumPotential potential(
+        fes_zeta, rho, std::vector<ProfileRegion>{{shell, &profile}}, kG, 16,
+        map);
+    Vector start(1);
+    start = 2.2;
+    potential.SetStartFromDensities(start);
+    EXPECT_TRUE(potential.Solve());
+    ReferenceLoad load =
+        AssembleReferenceLoad(fes_u, fes_c, E, potential.Potential(), kG,
+                              {{shell, &profile}}, nullptr, nullptr, map);
+    RigidBalanceOptions quiet;
+    quiet.warn = 1.0;
+    ReferenceEquilibriumStress stress(fes_u, fes_p, load, nullptr, nullptr,
+                                      false, &components, quiet, map);
+    rigid_load = stress.RigidLoad();
+    imbalance = stress.RigidImbalance();
+    datum = stress.OptimalData()(0);
+    norm = stress.StressNorm();
+  }
+};
+
+TEST(InnerCore, MovedByAMappingAsInTheNodes) {
+  // The inner core off the centre by a mapping of the centred mesh: the
+  // rigid motions of each component are then those of its image, and
+  // the state is the one with the displacement in the mesh's nodes.
+  const OffCentre nodes(false, 0.02), mapped(true, 0.02);
+  Vector d(mapped.rigid_load);
+  d -= nodes.rigid_load;
+  std::cout << "by mapping against nodes: rigid load "
+            << d.Norml2() / nodes.rigid_load.Norml2() << ", datum "
+            << mapped.datum / nodes.datum - 1.0 << ", norm "
+            << mapped.norm / nodes.norm - 1.0 << "\n";
+  EXPECT_LT(d.Norml2(), 1e-10 * nodes.rigid_load.Norml2());
+  EXPECT_NEAR(mapped.datum / nodes.datum, 1.0, 1e-10);
+  EXPECT_NEAR(mapped.norm / nodes.norm, 1.0, 1e-8);
+  EXPECT_NEAR(mapped.imbalance(0) / nodes.imbalance(0), 1.0, 1e-8);
+  // And it is out of balance: the comparison is of a force that is
+  // there.
+  EXPECT_GT(nodes.imbalance(0), 1e-2);
+}
+
+TEST(InnerCoreDeathTest, AnInnerCoreOutOfBalanceCanBeRefused) {
+  Planet s(2, 3.0, 0, 0.02);
+  RigidBalanceOptions strict;
+  strict.refuse = 1e-4;
+  EXPECT_DEATH(ReferenceEquilibriumStress(s.fes_u, s.fes_p, s.load, nullptr,
+                                          nullptr, false, &s.components,
+                                          strict),
+               "only where it floats");
 }

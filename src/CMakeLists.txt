@@ -24,7 +24,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        equilibrium_stress.cpp
                                        harmonic_continuation.cpp
                                        pressure_profile.cpp
-                                       reference_potential.cpp
+                                       equilibrium_potential.cpp
                                        spherical_harmonics.cpp
                                        rheology.cpp
                                        relaxation_law.cpp

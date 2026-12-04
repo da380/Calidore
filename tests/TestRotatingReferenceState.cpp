@@ -1,10 +1,10 @@
-#include "ReferencePotentialTestCommon.hpp"
+#include "EquilibriumPotentialTestCommon.hpp"
 #include "TestCommon.hpp"
 
 /*
   Gates for the equilibrium state of a rotating body: an applied
   potential, the centrifugal one, in the fluid's level
-  (ReferencePotential::SetAppliedPotential) and in the loads of the
+  (EquilibriumPotential::SetAppliedPotential) and in the loads of the
   reference state (AppliedPotential).
 
   The model is that of the reference potential's tests, a fluid core by
@@ -28,7 +28,7 @@
 
 namespace {
 
-using namespace reference_potential_test;
+using namespace equilibrium_potential_test;
 
 // The rotation: psi = -Omega^2 s^2 / 2, s the distance from the axis
 // (the third in 3-D, out of the plane in 2-D), as the library's
@@ -62,7 +62,7 @@ struct RotatingBody {
   Rotation rotation;
   PWConstCoefficient rho_ball;
   ConstantCoefficient rho_body{kRhoM};
-  std::unique_ptr<ReferencePotential> potential;
+  std::unique_ptr<EquilibriumPotential> potential;
   std::unique_ptr<SparseMatrix> E;
   ReferenceLoad load;
 
@@ -91,7 +91,7 @@ struct RotatingBody {
         Omega2(m * still.Gravity(2 * still.n) / kR),
         rotation(dim_, Omega2),
         rho_ball(MantleDensity()) {
-    potential = std::make_unique<ReferencePotential>(
+    potential = std::make_unique<EquilibriumPotential>(
         fes_zeta, rho_ball, std::vector<ProfileRegion>{{core, &profile}}, kG,
         DtNDegree(dim));
     if (m != 0.0) {
@@ -154,9 +154,13 @@ TEST(RotatingReferenceState, DiscAgainstTheRadialEquation) {
   const auto& region = s.potential->Report().regions[0];
   EXPECT_TRUE(s.potential->Report().filled);
   EXPECT_NEAR(region.mass / model.CoreMass(), 1.0, 1e-4);
-  // The fluid is given by level, and the rotation lowers the level at
-  // every point off the axis: the core is denser, and heavier, than at
-  // rest. (Its mass is a result of the closure, not kept.)
+  // The fluid is given by level, and with the centrifugal potential
+  // taken as zero on the axis the level is lower at every point off it:
+  // the same profile gives a heavier core than at rest. That is the
+  // convention's doing (a constant added to the applied potential moves
+  // every level), not the rotation's: the mass is a result of the
+  // closure, and a comparison of a body at rest and rotating wants the
+  // fluid's mass, or its inventory, held.
   EXPECT_GT(model.CoreMass(), s.still.CoreMass() * 1.005);
   // The levels reported are the geopotential's.
   EXPECT_NEAR(region.highest_level,
@@ -209,7 +213,7 @@ TEST(RotatingReferenceState, DiscAgainstTheRadialEquation) {
 TEST(RotatingReferenceState, DerivativesWithTheAppliedPotential) {
   RotatingBody s(3, 0.1);
   auto rho = MantleDensity();
-  ReferencePotential problem(s.fes_zeta, rho, {{s.core, &s.profile}}, kG,
+  EquilibriumPotential problem(s.fes_zeta, rho, {{s.core, &s.profile}}, kG,
                              DtNDegree(3));
   problem.SetAppliedPotential(s.rotation.value);
   FunctionCoefficient away([&](const Vector& x) {

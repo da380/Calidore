@@ -1,4 +1,4 @@
-#include "Calidore/reference_potential.hpp"
+#include "Calidore/equilibrium_potential.hpp"
 
 #include <cmath>
 #include <limits>
@@ -80,10 +80,10 @@ class LevelFieldCoefficient : public Coefficient {
 // circle and L its length: the operators on the potentials of zero mean
 // there. The two are told apart by which of the constant and l is the
 // column.
-class ReferencePotential::Projected : public Solver {
+class EquilibriumPotential::Projected : public Solver {
  public:
   Projected(const Operator& A, const Vector& column, const Vector& row,
-            real_t length, const ReferencePotential& owner)
+            real_t length, const EquilibriumPotential& owner)
       : Solver(A.Height()), A_(A), column_(column), row_(row),
         length_(length), owner_(owner) {}
   void SetOperator(const Operator&) override {}
@@ -99,11 +99,11 @@ class ReferencePotential::Projected : public Solver {
   const Vector& column_;
   const Vector& row_;
   real_t length_;
-  const ReferencePotential& owner_;
+  const EquilibriumPotential& owner_;
   mutable Vector z_;
 };
 
-ReferencePotential::ReferencePotential(FiniteElementSpace& fes,
+EquilibriumPotential::EquilibriumPotential(FiniteElementSpace& fes,
                                        Coefficient& rho_solid,
                                        std::vector<ProfileRegion> regions,
                                        real_t G, int dtn_degree,
@@ -114,20 +114,20 @@ ReferencePotential::ReferencePotential(FiniteElementSpace& fes,
       quadrature_excess_(quadrature_excess) {
   auto* mesh = fes.GetMesh();
   dim_ = mesh->Dimension();
-  MFEM_VERIFY(fes.GetVDim() == 1, "ReferencePotential: a scalar space.");
+  MFEM_VERIFY(fes.GetVDim() == 1, "EquilibriumPotential: a scalar space.");
   MFEM_VERIFY(mesh->MeshGenerator() == 1 || mesh->MeshGenerator() == 2,
-              "ReferencePotential: a mesh of one element geometry.");
+              "EquilibriumPotential: a mesh of one element geometry.");
   const int num_attributes = mesh->attributes.Max();
   by_attribute_.assign(num_attributes, nullptr);
   fluid_marker_.SetSize(num_attributes);
   fluid_marker_ = 0;
   for (const auto& region : regions_) {
-    MFEM_VERIFY(region.profile, "ReferencePotential: a region with no "
+    MFEM_VERIFY(region.profile, "EquilibriumPotential: a region with no "
                                 "profile.");
     for (const int a : region.attributes) {
       MFEM_VERIFY(a >= 1 && a <= num_attributes,
-                  "ReferencePotential: no attribute " << a << ".");
-      MFEM_VERIFY(!by_attribute_[a - 1], "ReferencePotential: attribute "
+                  "EquilibriumPotential: no attribute " << a << ".");
+      MFEM_VERIFY(!by_attribute_[a - 1], "EquilibriumPotential: attribute "
                                              << a << " in two regions.");
       by_attribute_[a - 1] = region.profile;
       fluid_marker_[a - 1] = 1;
@@ -190,9 +190,9 @@ ReferencePotential::ReferencePotential(FiniteElementSpace& fes,
   }
 }
 
-ReferencePotential::~ReferencePotential() = default;
+EquilibriumPotential::~EquilibriumPotential() = default;
 
-bool ReferencePotential::Root() const {
+bool EquilibriumPotential::Root() const {
 #ifdef MFEM_USE_MPI
   if (pfes_) {
     return pfes_->GetMyRank() == 0;
@@ -201,7 +201,7 @@ bool ReferencePotential::Root() const {
   return true;
 }
 
-real_t ReferencePotential::Dot(const Vector& a, const Vector& b) const {
+real_t EquilibriumPotential::Dot(const Vector& a, const Vector& b) const {
 #ifdef MFEM_USE_MPI
   if (pfes_) {
     return InnerProduct(pfes_->GetComm(), a, b);
@@ -210,7 +210,7 @@ real_t ReferencePotential::Dot(const Vector& a, const Vector& b) const {
   return a * b;
 }
 
-const IntegrationRule* ReferencePotential::Rule() const {
+const IntegrationRule* EquilibriumPotential::Rule() const {
   const bool simplex = fes_->GetMesh()->MeshGenerator() == 1;
   const auto geometry =
       dim_ == 2 ? (simplex ? Geometry::TRIANGLE : Geometry::SQUARE)
@@ -219,14 +219,14 @@ const IntegrationRule* ReferencePotential::Rule() const {
                        2 * fes_->GetMaxElementOrder() + quadrature_excess_);
 }
 
-BilinearFormIntegrator* ReferencePotential::NewDiffusion() const {
+BilinearFormIntegrator* EquilibriumPotential::NewDiffusion() const {
   if (map_) {
     return new TransformedDiffusionIntegrator(*map_, Rule());
   }
   return new DiffusionIntegrator(Rule());
 }
 
-void ReferencePotential::ToTrue(const Vector& on_dofs, Vector& on_true) const {
+void EquilibriumPotential::ToTrue(const Vector& on_dofs, Vector& on_true) const {
   on_true.SetSize(fes_->GetTrueVSize());
   if (const auto* P = fes_->GetProlongationMatrix()) {
     P->MultTranspose(on_dofs, on_true);
@@ -235,7 +235,7 @@ void ReferencePotential::ToTrue(const Vector& on_dofs, Vector& on_true) const {
   }
 }
 
-void ReferencePotential::Load(Coefficient& c, Vector& on_true) const {
+void EquilibriumPotential::Load(Coefficient& c, Vector& on_true) const {
   auto l = detail::MakeLinearForm(fes_);
   auto* integrator = new DomainLFIntegrator(c);
   integrator->SetIntRule(Rule());
@@ -244,13 +244,13 @@ void ReferencePotential::Load(Coefficient& c, Vector& on_true) const {
   ToTrue(*l, on_true);
 }
 
-real_t ReferencePotential::Integral(Coefficient& c) const {
+real_t EquilibriumPotential::Integral(Coefficient& c) const {
   Vector l;
   Load(c, l);
   return Dot(l, ones_);
 }
 
-void ReferencePotential::FixBoundaryMean() {
+void EquilibriumPotential::FixBoundaryMean() {
   if (dim_ != 2) {
     return;
   }
@@ -260,28 +260,26 @@ void ReferencePotential::FixBoundaryMean() {
   zeta_->SetFromTrueDofs(z);
 }
 
-void ReferencePotential::SetAppliedPotential(Coefficient& psi) {
-  MFEM_VERIFY(!map_, "ReferencePotential::SetAppliedPotential: not with a "
-                     "mapping.");
+void EquilibriumPotential::SetAppliedPotential(Coefficient& psi) {
   applied_ = &psi;
 }
 
-void ReferencePotential::SetStart(const GridFunction& potential) {
+void EquilibriumPotential::SetStart(const GridFunction& potential) {
   MFEM_VERIFY(potential.Size() == zeta_->Size(),
-              "ReferencePotential::SetStart: a field of the problem's "
+              "EquilibriumPotential::SetStart: a field of the problem's "
               "space.");
   static_cast<Vector&>(*zeta_) = potential;
   started_ = true;
 }
 
-void ReferencePotential::SetStart(Coefficient& potential) {
+void EquilibriumPotential::SetStart(Coefficient& potential) {
   zeta_->ProjectCoefficient(potential);
   started_ = true;
 }
 
-void ReferencePotential::SetStartFromDensities(const Vector& fluid_density) {
+void EquilibriumPotential::SetStartFromDensities(const Vector& fluid_density) {
   MFEM_VERIFY(fluid_density.Size() == static_cast<int>(regions_.size()),
-              "ReferencePotential::SetStartFromDensities: one density for "
+              "EquilibriumPotential::SetStartFromDensities: one density for "
               "each region.");
   std::vector<real_t> uniform(by_attribute_.size(), 0.0);
   for (size_t k = 0; k < regions_.size(); k++) {
@@ -299,14 +297,14 @@ void ReferencePotential::SetStartFromDensities(const Vector& fluid_density) {
   }
   z = 0.0;
   const int iterations = SolveLinear(*laplace_, b, z);
-  MFEM_VERIFY(iterations >= 0, "ReferencePotential::SetStartFromDensities: "
+  MFEM_VERIFY(iterations >= 0, "EquilibriumPotential::SetStartFromDensities: "
                                "the linear solve did not converge.");
   zeta_->SetFromTrueDofs(z);
   FixBoundaryMean();
   started_ = true;
 }
 
-real_t ReferencePotential::Energy() const {
+real_t EquilibriumPotential::Energy() const {
   Vector z(fes_->GetTrueVSize()), kz(z.Size());
   zeta_->GetTrueDofs(z);
   laplace_->Mult(z, kz);
@@ -315,7 +313,7 @@ real_t ReferencePotential::Energy() const {
   return 0.5 * Dot(z, kz) + four_pi_G_ * Integral(e);
 }
 
-void ReferencePotential::Residual(Vector& r, bool compatible) const {
+void EquilibriumPotential::Residual(Vector& r, bool compatible) const {
   Vector z(fes_->GetTrueVSize()), b;
   zeta_->GetTrueDofs(z);
   r.SetSize(z.Size());
@@ -329,7 +327,7 @@ void ReferencePotential::Residual(Vector& r, bool compatible) const {
   }
 }
 
-void ReferencePotential::AssembleTangent() {
+void EquilibriumPotential::AssembleTangent() {
   drho_ = std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::DensityDerivative, *zeta_, *rho_solid_,
       by_attribute_, map_, nullptr, applied_);
@@ -346,13 +344,13 @@ void ReferencePotential::AssembleTangent() {
                                            false);
 }
 
-void ReferencePotential::TangentMult(const Vector& x, Vector& y) {
+void EquilibriumPotential::TangentMult(const Vector& x, Vector& y) {
   AssembleTangent();
   y.SetSize(x.Size());
   tangent_->Mult(x, y);
 }
 
-int ReferencePotential::SolveLinear(const Operator& A, const Vector& b,
+int EquilibriumPotential::SolveLinear(const Operator& A, const Vector& b,
                                     Vector& x) const {
   std::unique_ptr<CGSolver> cg;
 #ifdef MFEM_USE_MPI
@@ -387,13 +385,13 @@ int ReferencePotential::SolveLinear(const Operator& A, const Vector& b,
   return cg->GetConverged() ? cg->GetNumIterations() : -1;
 }
 
-bool ReferencePotential::Solve() {
+bool EquilibriumPotential::Solve() {
   MFEM_VERIFY(started_,
-              "ReferencePotential::Solve: no start. The problem can have "
+              "EquilibriumPotential::Solve: no start. The problem can have "
               "a second solution in which a fluid region is empty, and "
               "Newton's method finds it from a poor start: give one with "
               "SetStart() or SetStartFromDensities().");
-  report_ = ReferencePotentialReport();
+  report_ = EquilibriumPotentialReport();
   const bool root = Root();
   FixBoundaryMean();
   const int n = fes_->GetTrueVSize();
@@ -416,7 +414,7 @@ bool ReferencePotential::Solve() {
         Dot(dz, dz) / (Dot(z, z) + std::numeric_limits<real_t>::min()));
     report_.corrections.push_back(size);
     if (options_.print_level > 0 && root) {
-      mfem::out << "ReferencePotential: newton " << it << ", residual "
+      mfem::out << "EquilibriumPotential: newton " << it << ", residual "
                 << report_.residuals.back() << ", correction " << size
                 << ", cg " << iterations << "\n";
     }
@@ -436,7 +434,7 @@ bool ReferencePotential::Solve() {
     for (size_t k = 0; k < regions_.size(); k++) {
       const auto& region = report_.regions[k];
       if (!region.Filled()) {
-        mfem::out << "ReferencePotential: fluid region " << k
+        mfem::out << "EquilibriumPotential: fluid region " << k
                   << " is not filled: its density is zero over "
                   << region.empty_volume << " of its volume "
                   << region.volume << " (mass " << region.mass
@@ -447,9 +445,9 @@ bool ReferencePotential::Solve() {
   return report_.converged && (report_.filled || options_.allow_unfilled);
 }
 
-ProfileRegionReport ReferencePotential::Examine(int region) const {
+ProfileRegionReport EquilibriumPotential::Examine(int region) const {
   MFEM_VERIFY(region >= 0 && region < static_cast<int>(regions_.size()),
-              "ReferencePotential::Examine: no such region.");
+              "EquilibriumPotential::Examine: no such region.");
   const auto& attributes = regions_[region].attributes;
   const auto* profile = regions_[region].profile;
   auto* mesh = fes_->GetMesh();
@@ -495,7 +493,7 @@ ProfileRegionReport ReferencePotential::Examine(int region) const {
                   MPI_MAX, comm);
   }
 #endif
-  MFEM_VERIFY(sums[1] > 0.0, "ReferencePotential: region " << region
+  MFEM_VERIFY(sums[1] > 0.0, "EquilibriumPotential: region " << region
                                  << " has no elements.");
   ProfileRegionReport report;
   report.mass = sums[0];
@@ -506,19 +504,19 @@ ProfileRegionReport ReferencePotential::Examine(int region) const {
   return report;
 }
 
-real_t ReferencePotential::TotalMass() const {
+real_t EquilibriumPotential::TotalMass() const {
   LevelFieldCoefficient rho(LevelFieldCoefficient::Kind::Density, *zeta_,
                             *rho_solid_, by_attribute_, map_, nullptr, applied_);
   return Integral(rho);
 }
 
-std::unique_ptr<Coefficient> ReferencePotential::DensityCoefficient() const {
+std::unique_ptr<Coefficient> EquilibriumPotential::DensityCoefficient() const {
   return std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::Density, *zeta_, *rho_solid_,
       by_attribute_, map_, nullptr, applied_);
 }
 
-std::unique_ptr<Coefficient> ReferencePotential::DensityDerivativeCoefficient()
+std::unique_ptr<Coefficient> EquilibriumPotential::DensityDerivativeCoefficient()
     const {
   return std::make_unique<LevelFieldCoefficient>(
       LevelFieldCoefficient::Kind::DensityDerivative, *zeta_, *rho_solid_,

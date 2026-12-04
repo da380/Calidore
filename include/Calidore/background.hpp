@@ -247,6 +247,13 @@ class MinimumNormEquilibriumStress : public mfem::MatrixCoefficient {
 std::function<void(const mfem::Vector&, mfem::Vector&)> RigidMode(int dim,
                                                                   int mode);
 
+/** @brief The mode-th rigid motion (as RigidMode()) of a body, as a
+ * field of @p field's space. With a mapping the body is the mesh's
+ * image and a rotation is of the mapped positions (MappedRotation); a
+ * translation is the same either way. */
+void ProjectRigidMode(mfem::GridFunction& field, int mode,
+                      Diffeomorphism* map = nullptr);
+
 /**
  * @brief The assembled minimum-deviatoric Stokes saddle, kept alive so
  * that repeated solves pay assembly and preconditioner setup once. No
@@ -289,7 +296,8 @@ class StokesSaddleSolver {
    * by its domain attributes. With the traction condition every
    * component has its own rigid motions in the kernel, and the solve is
    * outside all of them; without this the kernel is taken to be the
-   * rigid motions of the whole. Not with a clamped boundary. */
+   * rigid motions of the whole. Not with a clamped boundary. With a
+   * mapping the motions are those of the mapped body. */
   StokesSaddleSolver(
       mfem::FiniteElementSpace& fes_u, mfem::FiniteElementSpace& fes_p,
       mfem::Coefficient* mu = nullptr, Diffeomorphism* map = nullptr,

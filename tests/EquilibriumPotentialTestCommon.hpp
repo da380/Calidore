@@ -21,7 +21,7 @@
 #include "Calidore.hpp"
 #include "Calidore/detail/fem_factory.hpp"
 
-namespace reference_potential_test {
+namespace equilibrium_potential_test {
 
 using namespace mfem;
 using namespace Calidore;
@@ -220,4 +220,4 @@ inline real_t PotentialError(const GridFunction& zeta, const Radial& radial,
   return zeta.ComputeL2Error(*exact) / ref->ComputeL2Error(zero);
 }
 
-}  // namespace reference_potential_test
+}  // namespace equilibrium_potential_test

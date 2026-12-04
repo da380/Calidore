@@ -6,7 +6,7 @@
  * the pressure datum of each fluid region.
  *
  * The reference state is found in the order of a triangular system.
- * First the potential (ReferencePotential), which fixes the density and,
+ * First the potential (EquilibriumPotential), which fixes the density and,
  * up to a datum, the pressure of each fluid region. Then the stress of
  * the solid, here. The loads on the solid at the reference are the terms
  * of the displacement's residual other than the elastic one: with
@@ -70,45 +70,57 @@
 
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <vector>
 
 #include "mfem.hpp"
 #include "Calidore/background.hpp"
-#include "Calidore/reference_potential.hpp"
+#include "Calidore/mappings.hpp"
+#include "Calidore/equilibrium_potential.hpp"
 
 namespace Calidore {
 
 /** @brief The gravitational stress of a potential,
  * @f$\mathbf M = (|\mathbf g|^2\mathbf 1 - 2\,\mathbf g\otimes\mathbf g)
  * / 8\pi G@f$ with @f$\mathbf g = \nabla\zeta@f$: the derivative of the
- * field energy's density in the configuration, at the identity. */
+ * field energy's density in the configuration, at the identity. With a
+ * mapping the potential is held on the mesh, the gradient is the one in
+ * the mapped body, @f$\mathbf g = F^{-T}\nabla\zeta@f$, and the value
+ * is the stress there. */
 class MaxwellStressCoefficient : public mfem::MatrixCoefficient {
  public:
-  MaxwellStressCoefficient(const mfem::GridFunction& zeta, mfem::real_t G)
+  MaxwellStressCoefficient(const mfem::GridFunction& zeta, mfem::real_t G,
+                           Diffeomorphism* map = nullptr)
       : mfem::MatrixCoefficient(zeta.FESpace()->GetMesh()->SpaceDimension()),
-        zeta_(&zeta), G_(G) {}
+        zeta_(&zeta), G_(G), map_(map) {}
   void Eval(mfem::DenseMatrix& M, mfem::ElementTransformation& T,
             const mfem::IntegrationPoint& ip) override;
 
  private:
   const mfem::GridFunction* zeta_;
   mfem::real_t G_;
-  mfem::Vector g_;
+  Diffeomorphism* map_;
+  mfem::Vector g_, g0_;
+  mfem::DenseMatrix F_, Fi_;
 };
 
 /**
  * @brief An applied potential @f$\psi@f$ of the reference state, the
  * centrifugal potential of a rotating body: it is added to the
  * gravitational potential where a density meets it. The fluid's level
- * is then @f$\zeta + \psi@f$ (ReferencePotential::SetAppliedPotential())
+ * is then @f$\zeta + \psi@f$ (EquilibriumPotential::SetAppliedPotential())
  * and the loads gain the force @f$\rho\nabla\psi@f$ on the solid and on
  * the fluid,
  * @f[
  *   L[\mathbf v] \mathrel{+}= \int_S\rho\,\nabla\psi\cdot\mathbf v\,dV
  *   + \int_\Omega\hat\rho(\zeta + \psi)\,\nabla\psi\cdot\mathbf V\,dX .
  * @f]
- * Nothing is owned.
+ * Nothing is owned. With a mapping of the mesh onto the body the value
+ * and the gradient are those at the image of the mesh's point,
+ * @f$\psi\circ\boldsymbol\xi@f$ and
+ * @f$(\nabla\psi)\circ\boldsymbol\xi@f$, and the solid's density is
+ * per unit volume of the mesh, as EquilibriumPotential takes it.
  */
 struct AppliedPotential {
   mfem::Coefficient* value = nullptr;
@@ -143,16 +155,37 @@ struct ReferenceLoad {
  * @param rule The one rule of the forms; null takes order 2p + 2 of the
  * mesh's geometry.
  * @param applied An applied potential (AppliedPotential), or null.
+ * @param map A mapping of the mesh onto the body, or null: the body is
+ * then the mesh as it is, its shape in the mesh's nodes. With a mapping
+ * the mesh is a reference and the body its image; the potential is the
+ * one EquilibriumPotential finds with the same mapping, held on the
+ * mesh; the forms are pulled back,
+ * @f$\int\mathbf S : \nabla_x\mathbf w\,dV =
+ * \int J\,(\mathbf S\circ\boldsymbol\xi)\,F^{-T} : \nabla\mathbf w\,dX@f$,
+ * and the loads are on the same degrees of freedom: a displacement of
+ * the body at the image of each of the mesh's points. The continuation
+ * acts on the mesh, so the radial ones serve a body whose walls are
+ * spheres in the mesh though not in space. The mapping must be one that
+ * can be evaluated on both SubMeshes: a function of position, or a
+ * discrete one held on each (DisplacedDiffeomorphism).
  *
- * The meshes are taken as they are (the identity configuration): a body
- * whose shape is in the mesh's nodes. Serial or parallel by the spaces.
+ * Serial or parallel by the spaces.
  */
 ReferenceLoad AssembleReferenceLoad(
     mfem::FiniteElementSpace& fes_u, mfem::FiniteElementSpace& fes_complement,
     const mfem::Operator& continuation, const mfem::GridFunction& potential,
     mfem::real_t G, const std::vector<ProfileRegion>& fluids,
     const mfem::IntegrationRule* rule = nullptr,
-    const AppliedPotential* applied = nullptr);
+    const AppliedPotential* applied = nullptr, Diffeomorphism* map = nullptr);
+
+/** @brief What ReferenceEquilibriumStress does about a component that is
+ * not in balance. The measure is RigidImbalance(). */
+struct RigidBalanceOptions {
+  /** @brief A warning is printed above this. */
+  mfem::real_t warn = 1e-3;
+  /** @brief The construction is refused above this; by default never. */
+  mfem::real_t refuse = std::numeric_limits<mfem::real_t>::infinity();
+};
 
 /**
  * @brief The minimum-deviatoric stress in balance with a ReferenceLoad,
@@ -184,7 +217,16 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
    * principle of Archimedes and its counterpart for the torque, a
    * condition on where the component is, which the loads either meet or
    * do not. RigidLoad() reports each component's; the stress is found
-   * outside the rigid motions of each.
+   * outside the rigid motions of each, so that what it balances is the
+   * load less that part, not the load of the model as given.
+   * @param balance When to warn of that, and whether to refuse.
+   * @param map The mapping the loads were made with, or null. The Stokes
+   * problem is then that of the mapped body, pulled back
+   * (StokesSaddleSolver); the velocity is the body's at the image of the
+   * mesh's point; the norm, the fluxes and the rigid motions are the
+   * mapped body's; and Eval() returns the pull-back
+   * @f$J F^{-1}(\mathbf T\circ\boldsymbol\xi)F^{-T}@f$ that the
+   * referential problems take. Not owned.
    */
   ReferenceEquilibriumStress(mfem::FiniteElementSpace& fes_u,
                              mfem::FiniteElementSpace& fes_p,
@@ -193,7 +235,9 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
                              mfem::Coefficient* weight = nullptr,
                              bool deviatoric = false,
                              const std::vector<mfem::Array<int>>* components =
-                                 nullptr);
+                                 nullptr,
+                             const RigidBalanceOptions& balance = {},
+                             Diffeomorphism* map = nullptr);
   ~ReferenceEquilibriumStress();
 
   void Eval(mfem::DenseMatrix& T0, mfem::ElementTransformation& T,
@@ -225,6 +269,13 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
    * a component in a fluid they are also its weight less the weight of
    * the fluid it displaces, and vanish only where it floats. */
   const mfem::Vector& RigidLoad() const { return rigid_load_; }
+  /** @brief For each component, how far its load is from balance: the
+   * largest over its rigid motions @f$\mathbf r@f$ of
+   * @f$|L[\mathbf r]| / (\|L\|\,\|\mathbf r\|)@f$, with @f$L@f$ the
+   * load on the component's degrees of freedom and the norms those of
+   * the coefficients. Between zero and one, and without units; the
+   * discretisation alone leaves it small and falling with the mesh. */
+  const mfem::Vector& RigidImbalance() const { return imbalance_; }
 
   /** @brief The Stokes velocity and pressure at the data in use. */
   const mfem::GridFunction& Velocity() const { return *v_; }
@@ -246,10 +297,11 @@ class ReferenceEquilibriumStress : public mfem::MatrixCoefficient {
   mfem::FiniteElementSpace* fes_u_;
   mfem::Coefficient* weight_;
   bool deviatoric_;
+  Diffeomorphism* map_ = nullptr;
   std::unique_ptr<StokesSaddleSolver> solver_;
   std::unique_ptr<mfem::GridFunction> v_, q_;
   std::vector<std::unique_ptr<mfem::GridFunction>> unit_v_, unit_q_;
-  mfem::Vector data_, optimal_, fluxes_, rigid_load_;
+  mfem::Vector data_, optimal_, fluxes_, rigid_load_, imbalance_;
   mfem::DenseMatrix hessian_, grad_;
   mfem::real_t norm_ = 0.0, optimal_norm_ = 0.0;
 };

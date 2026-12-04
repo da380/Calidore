@@ -10,7 +10,7 @@ equilibrium stress is its hydrostatic pressure, adds a multiple of a
 self-equilibrated stress, and asks what that does to the response to a
 surface load.
 
-1.  The reference: the potential (ReferencePotential), the discrete loads
+1.  The reference: the potential (EquilibriumPotential), the discrete loads
     of the reference state (AssembleReferenceLoad), and the stress in
     balance with them with the smallest deviator
     (ReferenceEquilibriumStress): the hydrostatic pressure, to the mesh's
@@ -185,7 +185,7 @@ int main(int argc, char* argv[]) {
   density_values = 0.0;
   density_values(0) = 1.0;
   PWConstCoefficient rho_ball(density_values);
-  ReferencePotential potential(fes_zeta, rho_ball, {}, G, dtn_degree);
+  EquilibriumPotential potential(fes_zeta, rho_ball, {}, G, dtn_degree);
   ConstantCoefficient zero(0.0);
   potential.SetStart(zero);  // no fluid: the problem is linear
   const bool found = potential.Solve();

@@ -6,7 +6,7 @@ fluid the density and the pressure are constant on the level surfaces of
 the potential. This example builds the equilibrium state of a mantle
 around a fluid core in the order in which it is determined.
 
-1.  **The potential** (ReferencePotential). The fluid is given by its
+1.  **The potential** (EquilibriumPotential). The fluid is given by its
     pressure profile, the pressure and density as functions of the level
     (PressureProfile), here a neutral fluid whose bulk modulus is linear
     in the pressure. The potential then solves a semilinear Poisson
@@ -295,7 +295,7 @@ int main(int argc, char* argv[]) {
   const bool rotating = omega2 > 0.0;
 
   // ---- 1. The potential.
-  ReferencePotential potential(fes_zeta, rho_solid, {{core, &profile}}, G,
+  EquilibriumPotential potential(fes_zeta, rho_solid, {{core, &profile}}, G,
                                dtn_degree);
   if (rotating) {
     potential.SetAppliedPotential(psi);

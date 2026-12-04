@@ -168,14 +168,16 @@ if(USE_MPI)
     target_link_libraries(TestMonolithicBorderPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestProfileBorderPar TestProfileBorderPar.cpp)
     target_link_libraries(TestProfileBorderPar PRIVATE Calidore MPI::MPI_CXX)
-    add_executable(TestReferencePotentialPar TestReferencePotentialPar.cpp)
-    target_link_libraries(TestReferencePotentialPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestEquilibriumPotentialPar TestEquilibriumPotentialPar.cpp)
+    target_link_libraries(TestEquilibriumPotentialPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestRadialContinuationPar TestRadialContinuationPar.cpp)
     target_link_libraries(TestRadialContinuationPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestHarmonicContinuationPar TestHarmonicContinuationPar.cpp)
     target_link_libraries(TestHarmonicContinuationPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestInnerCoreStatePar TestInnerCoreStatePar.cpp)
     target_link_libraries(TestInnerCoreStatePar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestMappedReferenceStatePar TestMappedReferenceStatePar.cpp)
+    target_link_libraries(TestMappedReferenceStatePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestRotatingReferenceStatePar TestRotatingReferenceStatePar.cpp)
     target_link_libraries(TestRotatingReferenceStatePar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestReferentialProfileFluidPar TestReferentialProfileFluidPar.cpp)
@@ -335,9 +337,9 @@ if(USE_MPI)
         add_test(NAME TestProfileBorderPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestProfileBorderPar>)
-        add_test(NAME TestReferencePotentialPar_np${np}
+        add_test(NAME TestEquilibriumPotentialPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
-                         $<TARGET_FILE:TestReferencePotentialPar>)
+                         $<TARGET_FILE:TestEquilibriumPotentialPar>)
         add_test(NAME TestRadialContinuationPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestRadialContinuationPar>)
@@ -347,6 +349,9 @@ if(USE_MPI)
         add_test(NAME TestInnerCoreStatePar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestInnerCoreStatePar>)
+        add_test(NAME TestMappedReferenceStatePar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestMappedReferenceStatePar>)
         add_test(NAME TestRotatingReferenceStatePar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestRotatingReferenceStatePar>)
@@ -588,9 +593,9 @@ add_executable(TestProfileBorder TestProfileBorder.cpp)
 target_link_libraries(TestProfileBorder PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestProfileBorder)
 
-add_executable(TestReferencePotential TestReferencePotential.cpp)
-target_link_libraries(TestReferencePotential PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestReferencePotential)
+add_executable(TestEquilibriumPotential TestEquilibriumPotential.cpp)
+target_link_libraries(TestEquilibriumPotential PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestEquilibriumPotential)
 
 add_executable(TestRadialContinuation TestRadialContinuation.cpp)
 target_link_libraries(TestRadialContinuation PRIVATE Calidore gtest_main)
@@ -599,6 +604,10 @@ gtest_discover_tests(TestRadialContinuation)
 add_executable(TestHarmonicContinuation TestHarmonicContinuation.cpp)
 target_link_libraries(TestHarmonicContinuation PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestHarmonicContinuation)
+
+add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
+target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestMappedReferenceState)
 
 add_executable(TestInnerCoreState TestInnerCoreState.cpp)
 target_link_libraries(TestInnerCoreState PRIVATE Calidore gtest_main)
