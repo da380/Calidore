@@ -32,6 +32,12 @@ struct NewtonOptions {
   mfem::real_t refresh_contraction = 0.1;
   /// Relative tolerance of the linear solves.
   mfem::real_t linear_rel_tol = 1e-12;
+  /// With fluid regions (NonlinearSelfGravitatingProblem): each linear
+  /// solve eliminates the fluids' border and not the fields, one solve
+  /// in place of one for each coefficient of the border and one more
+  /// (LinearQuasiStaticReferentialSelfGravitatingProblem::
+  /// SetProfileFluidCondensation()). The solution is the same.
+  bool eliminate_fluid_border = false;
   /// Print one line for each iteration, on the root rank.
   bool print = false;
 };
@@ -275,7 +281,10 @@ class NonlinearClampedProblem {
  * rule. At given coefficients the fluid is a pressure profile
  * (StratifiedProfile), and the same forms serve; the border has the
  * profile's derivatives in the coefficients. A neutral region is the
- * case of one coefficient.
+ * case of one coefficient. A region may be a stack of layers, neutral
+ * and stratified (ProfileRegion::breaks): the change of the Bernoulli
+ * function is then one constant on a neutral layer and a polynomial on
+ * a stratified one, continuous across them.
  *
  * Serial or parallel by the spaces.
  */
@@ -372,6 +381,10 @@ class NonlinearSelfGravitatingProblem {
   /** @brief A stratified region's fluid as a profile at the current
    * coefficients; null for a neutral region. */
   const StratifiedProfile* StratifiedFluid(int region);
+  /** @brief The layers of a stratified region, lowest first, each with
+   * the degree it was given (zero: neutral); empty for a neutral
+   * region. */
+  std::vector<BernoulliLayer> FluidLayers(int region) const;
 
   NewtonOptions& Options() { return options_; }
   const NewtonOptions& Options() const { return options_; }
@@ -491,12 +504,9 @@ class NonlinearSelfGravitatingProblem {
   std::vector<mfem::Array<int>> fluid_ball_markers_, fluid_complement_markers_;
   mfem::Vector gamma_, masses_;
   mfem::Array<int> fluid_offsets_;
-  // For each stratified region (null for a neutral one): its equation
-  // of state when it is made here, the basis of the change of its
-  // Bernoulli function, and the fluid as a profile at the state.
-  std::vector<std::unique_ptr<FluidEquationOfState>> fluid_eos_;
-  std::vector<std::unique_ptr<BernoulliBasis>> fluid_basis_;
-  std::vector<std::unique_ptr<StratifiedProfile>> fluid_profile_;
+  // For each region, empty for a neutral one: the stratified region's
+  // equation of state, layers, and the fluid as a profile at the state.
+  std::vector<StratifiedRegion> fluid_stratified_;
   void SyncFluids();
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
   std::unique_ptr<mfem::GridFunction> zeta_complement_;

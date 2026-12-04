@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <numbers>
 
 #include "Calidore/detail/fem_factory.hpp"
@@ -3303,26 +3304,6 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::OnFlavorRelease(
   }
 }
 
-namespace {
-
-// A function of a profile fluid's level, as a field: zero outside the
-// fluid's elements.
-class ProfileLevelCoefficient : public Coefficient {
- public:
-  ProfileLevelCoefficient(const ProfileFluidState& state,
-                          std::function<real_t(real_t)> f)
-      : state_(state), f_(std::move(f)) {}
-  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
-    return state_.Holds(T) ? f_(state_.Level(T, ip)) : 0.0;
-  }
-
- private:
-  ProfileFluidState state_;
-  std::function<real_t(real_t)> f_;
-};
-
-}  // namespace
-
 void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileMarkers() {
   const int attributes = fes_zeta_->GetMesh()->attributes.Max();
   profile_markers_.assign(profile_fluids_.size(), Array<int>());
@@ -3336,6 +3317,66 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileMarkers() {
                   "SetProfileFluid: no attribute " << a << ".");
       profile_markers_[k][a - 1] = 1;
     }
+  }
+}
+
+// A region with a degree above zero or with breaks, given by an ordinary
+// profile, is the linear theory about the reference state: the
+// stratified fluid at no change of its Bernoulli function. It is made a
+// StratifiedProfile here, and is from then on as one the caller gives.
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    MakeStratifiedRegions() {
+  const int regions = static_cast<int>(profile_fluids_.size());
+  profile_stratified_.clear();
+  profile_stratified_.resize(regions);
+  Mesh* ball = fes_zeta_->GetMesh();
+  for (int r = 0; r < regions; r++) {
+    ProfileRegion& region = profile_fluids_[r];
+    MFEM_VERIFY(region.degree >= 0,
+                "SetProfileFluid: a region's degree is not negative.");
+    if (!region.Stratified() ||
+        dynamic_cast<const StratifiedProfile*>(region.profile)) {
+      continue;
+    }
+    // The labels: the levels of the background potential in the region,
+    // at its nodes and at the points of a rule, with a margin. (The
+    // forms have rules of their own when none is given to the problem,
+    // and every point of each must have its level among the labels.)
+    real_t lo = std::numeric_limits<real_t>::infinity(), hi = -lo;
+    Array<int> dofs;
+    Vector values;
+    for (int e = 0; e < ball->GetNE(); e++) {
+      if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      fes_zeta_->GetElementDofs(e, dofs);
+      zeta0_->GetSubVector(dofs, values);
+      lo = std::min(lo, values.Min());
+      hi = std::max(hi, values.Max());
+      auto* T = ball->GetElementTransformation(e);
+      const IntegrationRule& ir =
+          gravity_rule_ ? *gravity_rule_
+                        : IntRules.Get(T->GetGeometryType(),
+                                       2 * fes_zeta_->GetMaxElementOrder() + 2);
+      for (int q = 0; q < ir.GetNPoints(); q++) {
+        const real_t c = zeta0_->GetValue(*T, ir.IntPoint(q));
+        lo = std::min(lo, c);
+        hi = std::max(hi, c);
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (pfes_zeta_) {
+      MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_MIN, pfes_zeta_->GetComm());
+      MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_MAX, pfes_zeta_->GetComm());
+    }
+#endif
+    MFEM_VERIFY(hi > lo, "SetProfileFluid: region " << r << " is empty.");
+    const real_t margin = 0.02 * (hi - lo);
+    profile_stratified_[r] =
+        MakeStratifiedRegion(region, lo - margin, hi + margin, r);
+    region.profile = profile_stratified_[r].profile.get();
   }
 }
 
@@ -3382,6 +3423,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetProfileFluid(
               "SetPrescribedVacuumExtension().");
   profile_fluids_ = std::move(fluids);
   MakeProfileMarkers();
+  MakeStratifiedRegions();
   SetPrescribedVacuumExtension(fes_complement, E);
   SetupProfileFluid();
 }
@@ -3395,6 +3437,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetProfileFluid(
               "SetPrescribedVacuumExtension().");
   profile_fluids_ = std::move(fluids);
   MakeProfileMarkers();
+  MakeStratifiedRegions();
   SetPrescribedVacuumExtension(fes_complement, E);
   SetupProfileFluid();
 }
@@ -3410,19 +3453,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   // A region whose profile is a StratifiedProfile is a stratified fluid
   // at the state the profile holds: its border is made from the
   // profile's own derivatives in its coefficients, at whatever
-  // configuration. Any other region with a degree above zero is the
-  // linear theory about the reference.
+  // configuration.
   auto stratified = [&](int k) {
     return dynamic_cast<const StratifiedProfile*>(profile_fluids_[k].profile);
   };
   for (int k = 0; k < regions; k++) {
-    MFEM_VERIFY(stratified(k) || profile_fluids_[k].degree == 0 ||
-                    (mapping->IsIdentity() && profile_shifts_[k] == 0.0),
-                "SetProfileFluid: region "
-                    << k << " has a degree above zero, which is built at "
-                    << "the reference only: the identity mapping and no "
-                    << "shift of its levels. (Away from it, give the "
-                    << "region as a StratifiedProfile.)");
     MFEM_VERIFY(!stratified(k) || profile_shifts_[k] == 0.0,
                 "SetProfileFluid: region "
                     << k << " is a StratifiedProfile, which holds its own "
@@ -3454,13 +3489,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   A_zeta_profile_ = std::make_unique<SumOperator>(
       A_zeta_, 1.0, profile_M_.Ptr(), 1.0, false, false);
 
-  // Each region's border. gamma is a polynomial in the level, in
-  // Legendre polynomials b_k on the region's range of levels; with
-  // varpi_k = rho^ b_k the columns are K_u gamma_k = -int varpi_k div V
-  // (folded by E^T) and K_zeta gamma_k = -int (d varpi_k / dc) eta, and
-  // the block is -int [varpi_k varpi_l / kappa^ + d_a varpi_k d_a
-  // varpi_l / beta], d_a varpi = rho^ b' - beta b. For a neutral region
-  // there is b_0 = 1 alone and the block is int rho^'.
+  // Each region's border. A neutral region has one coefficient, the
+  // shift of its levels; a stratified one those of the change of its
+  // Bernoulli function, and is a StratifiedProfile (the caller's, at a
+  // state, or the one made of the region at the reference in
+  // MakeStratifiedRegions()).
   FiniteElementSpace* complement = ext_buffer_fes_;
 #ifdef MFEM_USE_MPI
   if (pext_buffer_fes_) {
@@ -3470,11 +3503,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   profile_offsets_.SetSize(regions + 1);
   profile_offsets_[0] = 0;
   for (int r = 0; r < regions; r++) {
-    MFEM_VERIFY(profile_fluids_[r].degree >= 0,
-                "SetProfileFluid: a region's degree is not negative.");
     profile_offsets_[r + 1] =
-        profile_offsets_[r] +
-        (stratified(r) ? stratified(r)->Size() : profile_fluids_[r].degree + 1);
+        profile_offsets_[r] + (stratified(r) ? stratified(r)->Size() : 1);
   }
   const int total = profile_offsets_[regions];
   // The coefficients of the constant one in each region's basis.
@@ -3567,73 +3597,10 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
       }
       continue;
     }
-    profile_constant_[off] = 1.0;  // b_0 = 1
-
-    // The region's range of levels and its least stratification, over
-    // the points of the rule.
-    real_t lo = std::numeric_limits<real_t>::infinity(), hi = -lo;
-    real_t least_excess = lo;
-    auto over_region = [&](auto&& at_point) {
-      for (int e = 0; e < ball->GetNE(); e++) {
-        if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
-          continue;
-        }
-        auto* T = ball->GetElementTransformation(e);
-        const IntegrationRule& ir =
-            rule ? *rule
-                 : IntRules.Get(T->GetGeometryType(),
-                                2 * fes_zeta_->GetMaxElementOrder() + 2);
-        for (int q = 0; q < ir.GetNPoints(); q++) {
-          const IntegrationPoint& ip = ir.IntPoint(q);
-          T->SetIntPoint(&ip);
-          at_point(zeta0_->GetValue(*T, ip), ip.weight * T->Weight());
-        }
-      }
-    };
-    over_region([&](real_t c, real_t) {
-      lo = std::min(lo, c);
-      hi = std::max(hi, c);
-      least_excess = std::min(least_excess, profile->BullenExcess(c));
-    });
-#ifdef MFEM_USE_MPI
-    if (pfes_zeta_) {
-      const MPI_Comm comm = pfes_zeta_->GetComm();
-      real_t mins[2] = {lo, least_excess};
-      MPI_Allreduce(MPI_IN_PLACE, mins, 2, MPITypeMap<real_t>::mpi_type,
-                    MPI_MIN, comm);
-      MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPITypeMap<real_t>::mpi_type,
-                    MPI_MAX, comm);
-      lo = mins[0];
-      least_excess = mins[1];
-    }
-#endif
-    MFEM_VERIFY(hi > lo, "SetProfileFluid: region " << r << " is empty.");
-    MFEM_VERIFY(n == 1 || least_excess > 1e-6,
-                "SetProfileFluid: region "
-                    << r << " is given a degree above zero, but the excess "
-                    << "of its Bullen parameter falls to " << least_excess
-                    << ": its border would be singular. Give it as neutral "
-                    << "(degree 0).");
-
-    // b_k and b_k' at a level.
-    auto basis = [lo, hi, n](real_t c, Vector& b, Vector& db) {
-      const real_t t = 2.0 * (c - lo) / (hi - lo) - 1.0;
-      b.SetSize(n);
-      db.SetSize(n);
-      b(0) = 1.0;
-      db(0) = 0.0;
-      if (n > 1) {
-        b(1) = t;
-        db(1) = 1.0;
-      }
-      for (int k = 2; k < n; k++) {
-        b(k) = ((2 * k - 1) * t * b(k - 1) - (k - 1) * b(k - 2)) / k;
-        db(k) = db(k - 2) + (2 * k - 1) * b(k - 1);
-      }
-      db *= 2.0 / (hi - lo);
-    };
-
-    if (n == 1) {
+    profile_constant_[off] = 1.0;
+    MFEM_VERIFY(n == 1, "SetProfileFluid: a region that is not a "
+                        "StratifiedProfile has one coefficient.");
+    {
       // A neutral region, at whatever state: the forms of fluid_forms.hpp
       // with the shift and the configuration. K_u gamma = -int rho^ J
       // tr H_V (folded), K_zeta gamma = -int rho^' J eta, K_gamma gamma =
@@ -3696,89 +3663,6 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
       }
 #endif
       profile_Db_(off, off) = block;
-      continue;
-    }
-
-    for (int k = 0; k < n; k++) {
-      // varpi_k and its derivative in the level, as fields.
-      auto varpi = [profile, basis, k](real_t c) {
-        Vector b, db;
-        basis(c, b, db);
-        return profile->Density(c) * b(k);
-      };
-      auto dvarpi = [profile, basis, k](real_t c) {
-        Vector b, db;
-        basis(c, b, db);
-        return profile->DensityDerivative(c) * b(k) +
-               profile->Density(c) * db(k);
-      };
-      ProfileLevelCoefficient varpi_c(profile_states_c_[r], varpi);
-      IdentityMatrixCoefficient identity(dim_);
-      ScalarMatrixProductCoefficient stress(varpi_c, identity);
-      auto on_complement = detail::MakeLinearForm(complement);
-      on_complement->AddDomainIntegrator(
-          new DomainLFDeformationGradientIntegrator(stress, rule));
-      on_complement->Assemble();
-      Vector on_true;
-      ToTrueDofs(*complement, *on_complement, on_true);
-      Vector& col_u = profile_col_u_[off + k];
-      col_u.SetSize(fes_->GetTrueVSize());
-#ifdef MFEM_USE_MPI
-      if (pext_E_) {
-        pext_E_->MultTranspose(on_true, col_u);
-      } else
-#endif
-      {
-        ext_E_->MultTranspose(on_true, col_u);
-      }
-      col_u.Neg();
-
-      ProfileLevelCoefficient dvarpi_c(profile_states_ball_[r], dvarpi);
-      auto on_ball = detail::MakeLinearForm(fes_zeta_);
-      auto* integrator = new DomainLFIntegrator(dvarpi_c);
-      if (rule) {
-        integrator->SetIntRule(rule);
-      }
-      on_ball->AddDomainIntegrator(integrator);
-      on_ball->Assemble();
-      ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[off + k]);
-      profile_col_z_[off + k].Neg();
-    }
-
-    // The block.
-    DenseMatrix block(n);
-    block = 0.0;
-    Vector b, db;
-    over_region([&](real_t c, real_t w) {
-      const real_t rho = profile->Density(c);
-      if (n == 1) {
-        block(0, 0) += w * profile->DensityDerivative(c);
-        return;
-      }
-      const real_t kappa = profile->BulkModulus(c);
-      const real_t beta = profile->Stratification(c);
-      basis(c, b, db);
-      for (int k = 0; k < n; k++) {
-        const real_t dak = rho * db(k) - beta * b(k);
-        for (int l = 0; l <= k; l++) {
-          const real_t dal = rho * db(l) - beta * b(l);
-          block(k, l) -=
-              w * (rho * rho * b(k) * b(l) / kappa + dak * dal / beta);
-        }
-      }
-    });
-#ifdef MFEM_USE_MPI
-    if (pfes_zeta_) {
-      MPI_Allreduce(MPI_IN_PLACE, block.Data(), n * n,
-                    MPITypeMap<real_t>::mpi_type, MPI_SUM,
-                    pfes_zeta_->GetComm());
-    }
-#endif
-    for (int k = 0; k < n; k++) {
-      for (int l = 0; l <= k; l++) {
-        profile_Db_(off + k, off + l) = profile_Db_(off + l, off + k) =
-            block(k, l);
-      }
     }
   }
   profile_gamma_.SetSize(total);
@@ -4147,10 +4031,197 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
   B_block_ = std::make_unique<BlockVector>(offsets_);
 }
 
+namespace {
+
+// K - B D^{-1} B^T on the two blocks' true dofs: the operator with a
+// border eliminated, B's columns given by their two parts.
+class CondensedBorderOperator : public Operator {
+ public:
+  CondensedBorderOperator(const Operator& K, int size_u,
+                          const std::vector<Vector>& cols_u,
+                          const std::vector<Vector>& cols_z,
+                          const DenseMatrix& D_inverse,
+                          std::function<real_t(const Vector&, const Vector&)> dot)
+      : Operator(K.Height()),
+        K_(K),
+        size_u_(size_u),
+        cols_u_(cols_u),
+        cols_z_(cols_z),
+        D_inverse_(D_inverse),
+        dot_(std::move(dot)) {}
+
+  void Mult(const Vector& x, Vector& y) const override {
+    K_.Mult(x, y);
+    const int n = static_cast<int>(cols_u_.size());
+    Vector& xx = const_cast<Vector&>(x);
+    const Vector x_u(xx.GetData(), size_u_);
+    const Vector x_z(xx.GetData() + size_u_, x.Size() - size_u_);
+    Vector y_u(y.GetData(), size_u_);
+    Vector y_z(y.GetData() + size_u_, y.Size() - size_u_);
+    Vector t(n), s(n);
+    for (int k = 0; k < n; k++) {
+      t[k] = dot_(cols_u_[k], x_u) + dot_(cols_z_[k], x_z);
+    }
+    D_inverse_.Mult(t, s);
+    for (int k = 0; k < n; k++) {
+      y_u.Add(-s[k], cols_u_[k]);
+      y_z.Add(-s[k], cols_z_[k]);
+    }
+  }
+
+ private:
+  const Operator& K_;
+  int size_u_;
+  const std::vector<Vector>& cols_u_;
+  const std::vector<Vector>& cols_z_;
+  const DenseMatrix& D_inverse_;
+  std::function<real_t(const Vector&, const Vector&)> dot_;
+};
+
+// The inverse of a small matrix by Gauss-Jordan elimination with full
+// pivoting; false where a pivot is below 1e-12 of the largest (no
+// inverse to rounding).
+bool InvertSmall(const DenseMatrix& A, DenseMatrix& inverse) {
+  const int n = A.Height();
+  DenseMatrix M(A);
+  inverse.SetSize(n);
+  inverse = 0.0;
+  for (int i = 0; i < n; i++) {
+    inverse(i, i) = 1.0;
+  }
+  std::vector<int> column_of(n);
+  std::vector<bool> row_used(n, false), column_used(n, false);
+  real_t largest = 0.0;
+  for (int step = 0; step < n; step++) {
+    int pr = -1, pc = -1;
+    real_t pivot = 0.0;
+    for (int i = 0; i < n; i++) {
+      for (int j = 0; j < n; j++) {
+        if (!row_used[i] && !column_used[j] && std::abs(M(i, j)) > pivot) {
+          pivot = std::abs(M(i, j));
+          pr = i;
+          pc = j;
+        }
+      }
+    }
+    largest = std::max(largest, pivot);
+    if (pr < 0 || pivot <= 1e-12 * largest) {
+      return false;
+    }
+    row_used[pr] = true;
+    column_used[pc] = true;
+    column_of[pr] = pc;
+    const real_t scale = 1.0 / M(pr, pc);
+    for (int j = 0; j < n; j++) {
+      M(pr, j) *= scale;
+      inverse(pr, j) *= scale;
+    }
+    for (int i = 0; i < n; i++) {
+      if (i == pr) {
+        continue;
+      }
+      const real_t factor = M(i, pc);
+      for (int j = 0; j < n; j++) {
+        M(i, j) -= factor * M(pr, j);
+        inverse(i, j) -= factor * inverse(pr, j);
+      }
+    }
+  }
+  // Row pr of the reduced system gives the unknown column_of[pr].
+  DenseMatrix ordered(n);
+  for (int i = 0; i < n; i++) {
+    for (int j = 0; j < n; j++) {
+      ordered(column_of[i], j) = inverse(i, j);
+    }
+  }
+  inverse = ordered;
+  return true;
+}
+
+}  // namespace
+
+bool LinearQuasiStaticReferentialSelfGravitatingProblem::
+    SolveCondensedProfileBorder(const Vector& B, Vector& X, bool& done) {
+  const int np = profile_Db_.Height();
+  // The border's block and its inverse, where it has one to rounding.
+  DenseMatrix D_inverse;
+  done = InvertSmall(profile_Db_, D_inverse);
+  if (!done) {
+    return false;
+  }
+  Vector r(np), s(np);
+  r = 0.0;
+  if (profile_border_load_.Size() > 0) {
+    MFEM_VERIFY(profile_border_load_.Size() == np,
+                "SetProfileFluidBorderLoad: one for each coefficient.");
+    r = profile_border_load_;
+  }
+  D_inverse.Mult(r, s);
+
+  // b - B D^{-1} r. (In two dimensions the potential's part is balanced
+  // by it: the right-hand side was made compatible with the border's
+  // data, and the constant is null for the condensed operator.)
+  B_block_->GetBlock(0) = B;
+  B_block_->GetBlock(1) = B_zeta_;
+  for (int k = 0; k < np; k++) {
+    B_block_->GetBlock(0).Add(-s[k], profile_col_u_[k]);
+    B_block_->GetBlock(1).Add(-s[k], profile_col_z_[k]);
+  }
+
+  CondensedBorderOperator condensed(
+      *block_op_, offsets_[1], profile_col_u_, profile_col_z_, D_inverse,
+      [this](const Vector& a, const Vector& b) { return Dot(a, b); });
+  ProjectedOperator projected_operator(condensed, *projector_block_);
+  auto krylov = MakeBlockKrylov();
+  krylov->SetOperator(projected_operator);
+  krylov->SetPreconditioner(*projected_prec_);
+  krylov->SetRelTol(rel_tol_);
+  krylov->SetAbsTol(0.0);
+  krylov->SetMaxIter(10000);
+  krylov->SetPrintLevel(print_level_);
+  krylov->iterative_mode = true;
+  ProjectedSolver projected(*projector_block_);
+  projected.SetSolver(*krylov);
+  projected.iterative_mode = true;
+
+  bool ok = true;
+  if (!SetBlockKrylovTolerance(*krylov, *projected_prec_, *B_block_)) {
+    X = 0.0;
+    Zeta_true_ = 0.0;
+    *X_block_ = 0.0;
+    ok = WarmStartZeroLoad();
+  } else {
+    projected.Mult(*B_block_, *X_block_);
+    ok = krylov->GetConverged();
+    outer_its_ = krylov->GetNumIterations();
+    NoteIterations(outer_its_);
+    X = X_block_->GetBlock(0);
+    projector_u_->Project(X);
+    Zeta_true_ = X_block_->GetBlock(1);
+  }
+  // y = D^{-1} (r - B^T x).
+  Vector t(np);
+  for (int k = 0; k < np; k++) {
+    t[k] = r[k] - Dot(profile_col_u_[k], X) - Dot(profile_col_z_[k], Zeta_true_);
+  }
+  profile_gamma_.SetSize(np);
+  D_inverse.Mult(t, profile_gamma_);
+  DistributePotential(Zeta_true_);
+  return ok;
+}
+
 bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const Vector& B,
                                                             Vector& X) {
   if (!sea_enabled_ && !rot_enabled_ && !level_enabled_ && !profile_enabled_) {
     return SolveUnbordered(B, X);
+  }
+  if (profile_condense_ && profile_enabled_ && !sea_enabled_ &&
+      !rot_enabled_ && !level_enabled_ && !tisserand_gauge_) {
+    bool done = false;
+    const bool ok = SolveCondensedProfileBorder(B, X, done);
+    if (done) {
+      return ok;
+    }
   }
   // The bordered solve, referential form (quasi_static_models.tex, the
   // referential sea-level subsection): the Phi_g column (0, c_zeta) —

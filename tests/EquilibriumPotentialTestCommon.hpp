@@ -145,6 +145,37 @@ inline TabulatedProfile ModelProfile(const Radial& model, int table = 2000) {
   return TabulatedProfile(levels, densities);
 }
 
+// A table's fluid with a bulk modulus that is (1 + excess) times the
+// neutral one of its density, the excess constant between given levels
+// (one more excess than breaks, lowest levels first): a stack of
+// layers, neutral where the excess is zero.
+class LayeredExcessProfile : public PressureProfile {
+ public:
+  LayeredExcessProfile(const TabulatedProfile& table,
+                       std::vector<real_t> breaks, std::vector<real_t> excess)
+      : table_(&table), breaks_(std::move(breaks)), excess_(std::move(excess)) {
+    MFEM_VERIFY(excess_.size() == breaks_.size() + 1,
+                "LayeredExcessProfile: one more excess than breaks.");
+  }
+  real_t Pressure0(real_t c) const override { return table_->Pressure0(c); }
+  real_t Density(real_t c) const override { return table_->Density(c); }
+  real_t DensityDerivative(real_t c) const override {
+    return table_->DensityDerivative(c);
+  }
+  real_t BulkModulus(real_t c) const override {
+    size_t j = 0;
+    while (j < breaks_.size() && c > breaks_[j]) {
+      j++;
+    }
+    return (1.0 + excess_[j]) * PressureProfile::BulkModulus(c);
+  }
+  const std::vector<real_t>& Breaks() const { return breaks_; }
+
+ private:
+  const TabulatedProfile* table_;
+  std::vector<real_t> breaks_, excess_;
+};
+
 // A mapping of the ball onto itself that keeps the spheres r = r_c, 1
 // and beyond: xi = x f(x), f = 1 + eps s(r) N / r^2 with
 // N = x^2 - y^2 + x z and s = sin^2 on the core and on the mantle.

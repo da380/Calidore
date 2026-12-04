@@ -325,10 +325,13 @@ surface and of the core's wall, linear and nonlinear, the shift, and
 the Newton iterations. With `-ex` the core is stably stratified (its
 bulk modulus above the one its density implies), with the equation of
 state its profile and bulk modulus give and a polynomial change of its
-Bernoulli function. With a uniform load the problem is radial and
+Bernoulli function; with `-top` as well it is neutral below a level and
+stratified above it, a stack of two layers. With a uniform load the
+problem is radial and
 `tests/RadialNonlinearReference.hpp` (`RadialStratifiedReference.hpp`
 for a stratified core) solves it independently.
-`./nonlinear_fluid_core -a2 0.5`, `./nonlinear_fluid_core -ex 1`
+`./nonlinear_fluid_core -a2 0.5`, `./nonlinear_fluid_core -ex 1`,
+`./nonlinear_fluid_core -ex 1 -top 0.7`
 
 ### Sea level and rotation
 

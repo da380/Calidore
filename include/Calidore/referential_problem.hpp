@@ -788,17 +788,24 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    *
    * A neutral region (ProfileRegion::degree zero) has one coefficient.
    * A stably stratified one (PressureProfile::BulkModulus() above the
-   * neutral value) takes @f$\gamma@f$ a polynomial in the level of the
-   * degree given, and its border is the linear theory of the dual
-   * closure with @f$\varpi_k = \hat\rho\,b_k@f$: columns
-   * @f$-\int\varpi_k\operatorname{div}\mathbf V@f$ and
-   * @f$-\int(d\varpi_k/dc)\,\eta@f$, block
+   * neutral value, and a degree above zero) is the linear theory of
+   * the stratified fluid of fluid_equation_of_state.hpp about its
+   * reference state: the fluid as a StratifiedProfile at no change of
+   * its Bernoulli function, made here of the region
+   * (MakeStratifiedRegion()), with @f$\gamma@f$ a polynomial of the
+   * degree in the label and the border the derivatives of the fluid's
+   * pressure in its coefficients (fluid_forms.hpp): columns
+   * @f$-\int\partial_k\Pi\,J\operatorname{tr}\mathbf H_V@f$ and
+   * @f$-\int\partial_k\partial_c\Pi\,J\,\eta@f$, block
+   * @f$-\int\partial_k\partial_l\Pi\,J@f$. At the reference these
+   * are, with @f$\varpi_k = \hat\rho\,b_k@f$,
+   * @f$-\int\varpi_k\operatorname{div}\mathbf V@f$,
+   * @f$-\int(d\varpi_k/dc)\,\eta@f$ and
    * @f$-\int[\varpi_k\varpi_l/\hat\kappa +
-   * \partial_a\varpi_k\partial_a\varpi_l/\beta]@f$,
-   * @f$\partial_a\varpi = \hat\rho\,b' - \beta\,b@f$. The block's
-   * second term grows as the stratification falls: a region whose
-   * excess of the Bullen parameter is anywhere below 1e-6 is refused a
-   * degree above zero, and should be given as neutral.
+   * \partial_a\varpi_k\partial_a\varpi_l/\beta]@f$. With breaks
+   * (ProfileRegion::breaks) the region is a stack of layers, neutral
+   * and stratified, and a layer whose stratification is within the
+   * region's tolerance of none is neutral whatever the degree.
    *
    * The background potential of the problem must be the discrete
    * equilibrium potential of the same fluids (EquilibriumPotential, given
@@ -814,8 +821,9 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * (SetProfileFluidState()). The terms are then those of the fluid's
    * forms at that state: the level is the background potential less the
    * shift, and @f$J@f$ and @f$\mathbf F^{-T}@f$ of the mapping enter as
-   * in fluid_forms.hpp. A region with a degree above zero must be at the
-   * reference: the identity mapping and no shift.
+   * in fluid_forms.hpp. A stratified region is there given as the
+   * StratifiedProfile it is at that state, which holds its own
+   * coefficients.
    *
    * Requirements: the SubMesh mode; no FluidRegion, water or rotation.
    * Once, before the first Solve().
@@ -848,24 +856,29 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   bool HasProfileFluid() const { return profile_enabled_; }
 
   /** @brief The coefficients of @f$\gamma@f$ of the profile fluids from
-   * the last solve, region after region (ProfileFluidOffset()): the
-   * change of each region's Bernoulli function as a polynomial in the
-   * level, in Legendre polynomials on the region's range of levels. A
-   * neutral region has one, the shift of its levels by which its mass
-   * is kept. */
+   * the last solve, region after region (ProfileFluidOffset()): of a
+   * stratified region, the change of its Bernoulli function in the
+   * basis of its layers (LayeredBernoulliBasis: the values at the
+   * layers' ends, then the interior modes). A neutral region has one,
+   * the shift of its levels by which its mass is kept. */
   const mfem::Vector& ProfileFluidShifts() const { return profile_gamma_; }
   /** @brief Where region @p region's coefficients begin. */
   int ProfileFluidOffset(int region) const { return profile_offsets_[region]; }
 
   /** @brief The border of the profile fluids: column @p i's parts on the
    * true dofs of the displacement and of the potential, and the dense
-   * block of all the coefficients. The row of a region's first
-   * coefficient is the linearised conservation of its mass: the
-   * column's pairing with @f$(u, \zeta)@f$ plus the block's row times
-   * the coefficients vanishes at a solution. */
+   * block of all the coefficients. The rows' combination by
+   * ProfileFluidConstant() (for a neutral region, its one row) is the
+   * linearised conservation of each region's mass: the columns'
+   * pairing with @f$(u, \zeta)@f$ plus the block's rows times the
+   * coefficients vanishes at a solution. */
   const mfem::Vector& ProfileFluidColumnU(int i) const {
     return profile_col_u_[i];
   }
+  /** @brief The coefficients of the constant one in each region's
+   * basis: one for a neutral region; for a stratified one, one at its
+   * layers' end values. */
+  const mfem::Vector& ProfileFluidConstant() const { return profile_constant_; }
   const mfem::Vector& ProfileFluidColumnZeta(int i) const {
     return profile_col_z_[i];
   }
@@ -959,6 +972,37 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   void SetPreconditionerOnFold(bool on = true);
   bool PreconditionerOnFold() const { return prec_on_fold_; }
 
+  /**
+   * @brief Solve the system with the profile fluids' border by
+   * eliminating the border and not the fields (off by default).
+   *
+   * The bordered system is @f$K x + B y = b@f$, @f$B^T x + D y = r@f$,
+   * with @f$y@f$ the fluids' coefficients. By default the fields are
+   * eliminated: one solve with @f$K@f$ for each column of @f$B@f$ and
+   * one for the load. @f$K@f$ is the body with the fluid at a fixed
+   * profile, which neither keeps the fluid's mass nor resists a change
+   * of the cavity's volume; its radial sector has a nearly neutral mode
+   * that the border is there to fix, and a right-hand side with a
+   * radial part (every column is one) is slow.
+   *
+   * On, the border is eliminated instead, its block @f$D@f$ being a
+   * small matrix with an inverse (it is definite for a compressible
+   * fluid): one solve of
+   * @f[
+   *   (K - B D^{-1} B^T)\,x = b - B D^{-1} r ,
+   * @f]
+   * the operator applied as @f$K@f$ and a term of the border's rank,
+   * with the same preconditioner. That operator is the body with a
+   * fluid that keeps its mass. No columns are solved, whatever their
+   * number. Where @f$D@f$ has no inverse to rounding (an incompressible
+   * neutral fluid) the default elimination is used.
+   *
+   * With the profile fluids alone: not with the level border, the water
+   * load, rotation or the Tisserand gauge, where it is ignored.
+   */
+  void SetProfileFluidCondensation(bool on = true) { profile_condense_ = on; }
+  bool ProfileFluidCondensation() const { return profile_condense_; }
+
   /** @brief Rigid-body modes (orthonormal, true dofs): translations, then
    * rotations of the *mapped* positions @f$W\varphi_e@f$. */
   const NullSpaceProjector& RigidModes() const { return *projector_u_; }
@@ -1012,6 +1056,10 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   /** @brief The plain block solve (the plain block solve without
    * borders); the bordered wrap and its column solves call it. */
   bool SolveUnbordered(const mfem::Vector& B, mfem::Vector& X);
+  /** @brief SetProfileFluidCondensation()'s solve; @p done is false
+   * where the border's block has no inverse and nothing was solved. */
+  bool SolveCondensedProfileBorder(const mfem::Vector& B, mfem::Vector& X,
+                                   bool& done);
 
  protected:
   // Protected (not private) so that the slip-interface subclass can reuse
@@ -1184,6 +1232,10 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   mfem::Vector profile_gamma_, profile_shifts_, profile_border_load_;
   // The coefficients of the constant one in the regions' bases.
   mfem::Vector profile_constant_;
+  // The stratified regions made here of ordinary profiles (empty for
+  // the others).
+  std::vector<StratifiedRegion> profile_stratified_;
+  void MakeStratifiedRegions();
   mfem::FiniteElementSpace* ext_buffer_fes_ = nullptr;
   mfem::OperatorHandle A_aug_;
   mfem::OperatorHandle A_aug_clean_;  // clean-A augmentation of the
@@ -1285,6 +1337,7 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   // SetPrescribedVacuumExtension(), and the solver S D^-1 S^T.
   bool eulerian_prec_ = true;
   bool prec_on_fold_ = false;
+  bool profile_condense_ = false;
   std::unique_ptr<mfem::SparseMatrix> cov_G_, cov_G_buffer_;
 #ifdef MFEM_USE_MPI
   std::unique_ptr<mfem::HypreParMatrix> pcov_G_, pcov_G_buffer_;

@@ -28,6 +28,8 @@
     has no level, no Bernoulli function and no maximisation.
   - Weak stratification: the same Newton iterations down to an excess
     of 1e-6, and the neutral class's response in the limit.
+  - A stack of layers, neutral and stratified in one core: the same
+    radial benchmark.
 */
 
 namespace {
@@ -45,7 +47,8 @@ struct StratifiedBody {
   H1_FECollection fec;
   FiniteElementSpace fes_u, fes_zeta, fes_c;
   Radial model;
-  TabulatedProfile profile;
+  TabulatedProfile table;
+  LayeredExcessProfile profile;
   radial_reference::RadialStratifiedReference reference;
   ConstantCoefficient lambda{kLambda}, mu{kMu};
   IsotropicElasticTensorCoefficient Xi;
@@ -66,14 +69,24 @@ struct StratifiedBody {
     }
     return mesh;
   }
-  static TabulatedProfile Stratified(const Radial& model, real_t excess) {
-    TabulatedProfile profile = ModelProfile(model);
-    profile.SetBullenExcess(excess);
-    return profile;
+  // The levels a given fraction of the way up the table's.
+  static std::vector<real_t> Breaks(const TabulatedProfile& table,
+                                    const std::vector<real_t>& fractions) {
+    std::vector<real_t> breaks;
+    for (const real_t f : fractions) {
+      breaks.push_back(table.LowestLevel() +
+                       f * (table.HighestLevel() - table.LowestLevel()));
+    }
+    return breaks;
   }
 
+  // The core's bulk modulus is (1 + excess) times the neutral one of
+  // its density; with `layers`, by layers: the excess of each, lowest
+  // first, between the levels the given fractions of the way up.
   StratifiedBody(int dim_, int order, real_t excess, int degree_,
-                 int refinements = 0, bool wide_labels = false)
+                 int refinements = 0, bool wide_labels = false,
+                 std::vector<real_t> layers = {},
+                 std::vector<real_t> break_fractions = {})
       : dim(dim_),
         degree(degree_),
         parent(Load(dim_, refinements)),
@@ -84,9 +97,11 @@ struct StratifiedBody {
         fes_zeta(&parent, &fec),
         fes_c(&complement, &fec, dim_),
         model(Model(dim_)),
-        profile(Stratified(model, excess)),
+        table(ModelProfile(model)),
+        profile(table, Breaks(table, break_fractions),
+                layers.empty() ? std::vector<real_t>{excess} : layers),
         reference{{dim_, kRc, kR, kG, kRhoM, kLambda, kMu, &profile,
-                   profile.LowestLevel()}},
+                   table.LowestLevel()}},
         Xi(dim_, lambda, mu),
         T0(dim_,
            [this](const Vector& x, DenseMatrix& S) {
@@ -101,8 +116,8 @@ struct StratifiedBody {
         rho(MantleDensity()) {
     // Beyond the reference's pressures: as the table continues itself,
     // in the reference and in the problem.
-    reference.b_high = profile.ContinuationLower();
-    reference.b_low = profile.ContinuationUpper();
+    reference.b_high = table.ContinuationLower();
+    reference.b_low = table.ContinuationUpper();
     reference.Prepare(profile);
     potential = std::make_unique<EquilibriumPotential>(
         fes_zeta, rho, std::vector<ProfileRegion>{{core, &profile}}, kG,
@@ -116,10 +131,10 @@ struct StratifiedBody {
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
     if (wide_labels) {
-      const real_t range = profile.HighestLevel() - profile.LowestLevel();
+      const real_t range = table.HighestLevel() - table.LowestLevel();
       wide = std::make_unique<HomotheticEquationOfState>(
-          profile, profile.LowestLevel() - 0.1 * range,
-          profile.HighestLevel() + 0.1 * range);
+          profile, table.LowestLevel() - 0.1 * range,
+          table.HighestLevel() + 0.1 * range, 400, 0.0, 0.0, profile.Breaks());
     }
   }
 
@@ -133,9 +148,10 @@ struct StratifiedBody {
   // where it does: a difference of the residual then errs by its step.)
   ProfileRegion Region() {
     ProfileRegion region{core, &profile, degree};
-    region.continuation_high_pressure = profile.ContinuationLower();
-    region.continuation_low_pressure = profile.ContinuationUpper();
+    region.continuation_high_pressure = table.ContinuationLower();
+    region.continuation_low_pressure = table.ContinuationUpper();
     region.equation_of_state = wide.get();
+    region.breaks = profile.Breaks();
     return region;
   }
 
@@ -453,4 +469,249 @@ TEST(NonlinearStratifiedFluid, WeakStratificationTendsToTheNeutralFluid) {
     last = difference;
   }
   EXPECT_LT(last, 1e-5);
+}
+
+// A stack of layers: the core neutral in part and stratified in part,
+// its change of the Bernoulli function one constant on a neutral layer
+// and a polynomial on a stratified one, against the same independent
+// calculation (which knows of no layers: it has the stratification
+// along its own reference state).
+struct LayeredCase {
+  std::vector<real_t> excess, break_fractions;
+};
+
+class LayeredRadialBenchmark : public testing::TestWithParam<int> {};
+
+TEST_P(LayeredRadialBenchmark, AUniformLoadAgainstTheIndependentCalculation) {
+  const LayeredCase cases[] = {
+      {{0.0, 0.5}, {0.6}},             // neutral below, stratified above
+      {{0.5, 0.0}, {0.4}},             // stratified below, neutral above
+      {{0.3, 0.0, 1.0}, {0.35, 0.7}},  // a neutral layer between two
+  };
+  const LayeredCase& layered = cases[GetParam()];
+  const int dim = 2;
+  const real_t sigma_value = 0.02;
+  StratifiedBody b(dim, 2, 0.0, 4, 0, false, layered.excess,
+                   layered.break_fractions);
+  ConstantCoefficient sigma(sigma_value);
+  auto p = b.Problem(&sigma);
+
+  // The layers the problem made of the region.
+  const auto layers = p->FluidLayers(0);
+  ASSERT_EQ(layers.size(), layered.excess.size());
+  int coefficients = 1;
+  for (size_t j = 0; j < layers.size(); j++) {
+    EXPECT_EQ(layers[j].degree, layered.excess[j] == 0.0 ? 0 : 4);
+    coefficients += layers[j].degree;  // an upper end and the interior modes
+  }
+  EXPECT_EQ(p->LevelShifts().Size(), coefficients);
+
+  // At the reference the inventory's residual is zero identically.
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  EXPECT_LT(r_gamma.Normlinf(), 1e-12);
+
+  ASSERT_TRUE(p->Solve());
+  const auto reference = b.reference.Solve(sigma_value);
+  const auto neutral = b.reference.base.Solve(sigma_value);
+  const real_t surface = b.MeanRadial(p->Displacement(), kR);
+  const real_t wall = b.MeanRadial(p->Displacement(), kRc);
+  const real_t surface_error =
+      std::abs(surface / reference.surface_displacement - 1.0);
+  const real_t wall_error = std::abs(wall / reference.wall_displacement - 1.0);
+  const real_t effect =
+      std::abs(neutral.wall_displacement / reference.wall_displacement - 1.0);
+  p->Residual(r_u, r_zeta, r_gamma);
+  const real_t kept = r_gamma.Normlinf() / p->FluidMasses().Normlinf();
+  std::cout << "layers";
+  for (const real_t e : layered.excess) {
+    std::cout << " " << e;
+  }
+  std::cout << ": surface " << surface << " against "
+            << reference.surface_displacement << " (error " << surface_error
+            << "); wall " << wall << " against " << reference.wall_displacement
+            << " (error " << wall_error
+            << "); the stratification's effect on the wall " << effect << "; "
+            << p->Iterations() << " iterations, " << p->TangentAssemblies()
+            << " tangents; the inventory's residual " << kept << "\n";
+  // (Measured: 5e-5 to 7e-5 at the surface and 1.4e-4 to 2.7e-4 at the
+  // wall, ten times a single layer's on this mesh; see the refinement
+  // below.)
+  EXPECT_LT(surface_error, 2e-4);
+  EXPECT_LT(wall_error, 6e-4);
+  EXPECT_GT(effect, 100.0 * wall_error);
+  EXPECT_LT(kept, 1e-10);
+}
+
+INSTANTIATE_TEST_SUITE_P(Cases, LayeredRadialBenchmark, testing::Values(0, 1, 2));
+
+// G1 with layers. The equation of state's labels go beyond the levels,
+// so that no label is at an end; but a point's maximiser still passes
+// between the layers as the state changes, and where it does the
+// pressure is once differentiable: a difference of the residual errs by
+// its step at those points. The energy's derivative is exact to the
+// difference's own accuracy; the tangent's is held to what that leaves.
+TEST(LayeredDerivatives, ResidualAndTangentByDifferences) {
+  const int dim = 2, order = 2, degree = 3;
+  StratifiedBody b(dim, order, 0.0, degree, 0, true, {0.0, 0.5}, {0.6});
+  FunctionCoefficient sigma([](const Vector& x) {
+    return 0.03 * (1.0 + 0.5 * Degree2Load(x));
+  });
+  auto p = b.Problem(&sigma);
+  const int n = p->LevelShifts().Size();
+  ASSERT_EQ(n, 1 + degree);  // the neutral layer's value, the top, two modes
+
+  VectorFunctionCoefficient u_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+  VectorFunctionCoefficient v_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  VectorFunctionCoefficient w_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  FunctionCoefficient z_c([](const Vector& x) {
+    return 0.05 * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2);
+  });
+  FunctionCoefficient chi_c([](const Vector& x) {
+    return std::cos(1.3 * x[0] - 0.6) * std::sin(0.9 * x[1] + 0.5);
+  });
+  FunctionCoefficient psi_c(
+      [](const Vector& x) { return std::sin(0.8 * x[0] + 1.9 * x[1]); });
+  GridFunction u0(&b.fes_u), v(&b.fes_u), w(&b.fes_u);
+  GridFunction z0(&b.fes_zeta), chi(&b.fes_zeta), psi(&b.fes_zeta);
+  u0.ProjectCoefficient(u_c);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  z0.ProjectCoefficient(z_c);
+  z0 += p->ReferencePotential();
+  chi.ProjectCoefficient(chi_c);
+  psi.ProjectCoefficient(psi_c);
+  const real_t excess = 0.5;
+  Vector gamma0(n), v_gamma(n), w_gamma(n);
+  gamma0[0] = 0.03;
+  gamma0[1] = 0.03 + 0.005 * excess;
+  v_gamma[0] = 0.7;
+  v_gamma[1] = 0.7 + 0.1 * excess;
+  w_gamma[0] = -1.3;
+  w_gamma[1] = -1.3 + 0.1 * excess;
+  for (int k = 2; k < n; k++) {
+    gamma0[k] = 1e-3 * excess / (k * k);
+    v_gamma[k] = 0.05 * excess / (k * k) * (k % 2 ? 1.0 : -1.0);
+    w_gamma[k] = 0.04 * excess / (k * k);
+  }
+  auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
+                 const Vector& dgamma) {
+    p->Displacement() = u0;
+    p->Displacement().Add(step, du);
+    p->Potential() = z0;
+    p->Potential().Add(step, dz);
+    p->LevelShifts() = gamma0;
+    p->LevelShifts().Add(step, dgamma);
+  };
+  const real_t h = 1e-4;
+  auto derivative = [&](const GridFunction& du, const GridFunction& dz,
+                        const Vector& dgamma, auto&& value) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma);
+      return value();
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  set(0.0, v, chi, v_gamma);
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  const real_t pairing = r_u * v + r_zeta * chi + r_gamma * v_gamma;
+  const real_t dE = derivative(v, chi, v_gamma, [&] { return p->Energy(); });
+  EXPECT_NEAR(dE, pairing, 1e-6 * std::abs(pairing));
+
+  set(0.0, v, chi, v_gamma);
+  auto& tangent = p->Tangent();
+  Vector k_u, k_zeta, k_gamma(n);
+  tangent.ApplyBlockOperator(w, psi, k_u, k_zeta);
+  for (int k = 0; k < n; k++) {
+    k_u.Add(w_gamma[k], tangent.ProfileFluidColumnU(k));
+    k_zeta.Add(w_gamma[k], tangent.ProfileFluidColumnZeta(k));
+    k_gamma[k] = tangent.ProfileFluidColumnU(k) * w +
+                 tangent.ProfileFluidColumnZeta(k) * psi;
+    for (int l = 0; l < n; l++) {
+      k_gamma[k] += tangent.ProfileFluidBlock()(k, l) * w_gamma[l];
+    }
+  }
+  const real_t vKw = k_u * v + k_zeta * chi + k_gamma * v_gamma;
+  const real_t dr = derivative(w, psi, w_gamma, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v + a_zeta * chi + a_gamma * v_gamma;
+  });
+  real_t worst_row = 0.0;
+  for (int k = 0; k < n; k++) {
+    const real_t row = derivative(w, psi, w_gamma, [&] {
+      Vector a_u, a_zeta, a_gamma;
+      p->Residual(a_u, a_zeta, a_gamma);
+      return a_gamma[k];
+    });
+    worst_row = std::max(worst_row,
+                         std::abs(row - k_gamma[k]) / k_gamma.Normlinf());
+  }
+  std::cout << "layers: dE " << dE << " against " << pairing << "; v K w "
+            << vKw << " against " << dr << " (" << std::abs(dr / vKw - 1.0)
+            << "); the border's rows to " << worst_row << "\n";
+  EXPECT_NEAR(dr, vKw, 1e-4 * std::abs(vKw));
+  EXPECT_LT(worst_row, 1e-2);
+}
+
+// The same under refinement: the level where the stratification jumps
+// cuts through elements, and the fluid's terms are integrated across it
+// by the elements' rule.
+TEST(LayeredRadialBenchmark, ConvergesUnderRefinement) {
+  const int dim = 2;
+  const real_t sigma_value = 0.02;
+  ConstantCoefficient sigma(sigma_value);
+  std::vector<real_t> surface_error, wall_error;
+  for (int refinements = 0; refinements < 2; refinements++) {
+    StratifiedBody b(dim, 2, 0.0, 4, refinements, false, {0.0, 0.5}, {0.6});
+    auto p = b.Problem(&sigma);
+    ASSERT_TRUE(p->Solve());
+    const auto reference = b.reference.Solve(sigma_value);
+    surface_error.push_back(std::abs(b.MeanRadial(p->Displacement(), kR) /
+                                         reference.surface_displacement -
+                                     1.0));
+    wall_error.push_back(std::abs(b.MeanRadial(p->Displacement(), kRc) /
+                                      reference.wall_displacement -
+                                  1.0));
+    std::cout << "refinements " << refinements << ": surface "
+              << surface_error.back() << ", wall " << wall_error.back()
+              << "; " << p->Iterations() << " iterations\n";
+  }
+  EXPECT_LT(wall_error[1], 0.5 * wall_error[0]);
+  EXPECT_LT(surface_error[1], 0.5 * surface_error[0]);
+}
+
+// The linear solves with the fluid's border eliminated in place of the
+// fields (NewtonOptions::eliminate_fluid_border): the same solution, in
+// two dimensions as well, where the potential's constant is free and is
+// null for the operator with the border eliminated.
+TEST(NonlinearStratifiedFluid, EliminatingTheBorderGivesTheSameSolution) {
+  const int dim = 2;
+  FunctionCoefficient sigma([](const Vector& x) {
+    return 0.02 * (1.0 + 0.5 * Degree2Load(x));
+  });
+  for (const auto& [excess, degree] :
+       std::vector<std::pair<real_t, int>>{{0.0, 0}, {0.3, 4}}) {
+    StratifiedBody b(dim, 2, excess, degree);
+    auto fields = b.Problem(&sigma);
+    fields->Options().refresh_contraction = 0.0;
+    ASSERT_TRUE(fields->Solve());
+    auto border = b.Problem(&sigma);
+    border->Options().refresh_contraction = 0.0;
+    border->Options().eliminate_fluid_border = true;
+    ASSERT_TRUE(border->Solve());
+    EXPECT_LT(RelDiff(border->Displacement(), fields->Displacement()), 1e-9);
+    EXPECT_LT(RelDiff(border->Potential(), fields->Potential()), 1e-9);
+    Vector difference(border->LevelShifts());
+    difference -= fields->LevelShifts();
+    EXPECT_LT(difference.Normlinf(), 1e-8 * fields->LevelShifts().Normlinf());
+    EXPECT_EQ(border->Iterations(), fields->Iterations());
+    // The first corrections are the linear problem's, by either route.
+    EXPECT_NEAR(border->Corrections()[0] / fields->Corrections()[0], 1.0, 1e-9);
+  }
 }

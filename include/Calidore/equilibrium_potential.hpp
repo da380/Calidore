@@ -99,7 +99,56 @@ struct ProfileRegion {
   /// own (HomotheticEquationOfState).
   mfem::real_t continuation_high_pressure = 0.0;
   mfem::real_t continuation_low_pressure = 0.0;
+  /// For a region at finite amplitude: levels at which its
+  /// stratification changes. The region is then a stack of layers, the
+  /// intervals of its reference levels between those of them that lie
+  /// within its range; each is neutral, with one constant, or
+  /// stratified, with a polynomial of the degree, by the mean excess of
+  /// its Bullen parameter over one, and the change of the Bernoulli
+  /// function is continuous across them. In any order.
+  std::vector<mfem::real_t> breaks;
+  /// A layer is neutral when that mean excess is within this of zero.
+  /// One below it by more is unstable, and refused.
+  mfem::real_t neutral_tolerance = 1e-4;
+
+  /// Whether the region has more than the one number of a neutral
+  /// region: a degree above zero, or breaks.
+  bool Stratified() const { return degree > 0 || !breaks.empty(); }
 };
+
+/**
+ * @brief A stratified region made ready for a deformation problem: the
+ * equation of state (its own, when the region does not give one), the
+ * layers with the basis of the change of the Bernoulli function, and
+ * the fluid as a profile at given coefficients, zero at first.
+ */
+struct StratifiedRegion {
+  std::unique_ptr<FluidEquationOfState> equation_of_state;
+  std::unique_ptr<LayeredBernoulliBasis> basis;
+  std::unique_ptr<StratifiedProfile> profile;
+};
+
+/**
+ * @brief Makes a StratifiedRegion of a region and the range of its
+ * levels in the reference state.
+ *
+ * The labels are those levels (the region's equation of state's own
+ * when it gives one, which must hold them). The layers are the labels'
+ * intervals between the region's breaks that lie within them, each
+ * neutral, with one constant, when the mean excess of its Bullen
+ * parameter over one is within the region's tolerance of zero, and
+ * otherwise stratified, with a polynomial of the region's degree; an
+ * unstable layer is refused. A region without breaks is one layer.
+ *
+ * Every point at which a form of the fluid is evaluated must have its
+ * level within the range given: one outside takes the extreme label,
+ * and the border loses its part there.
+ *
+ * @param index The region's number, for the messages.
+ */
+StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
+                                      mfem::real_t lowest_level,
+                                      mfem::real_t highest_level, int index);
 
 /** @brief Options of a EquilibriumPotential. */
 struct EquilibriumPotentialOptions {

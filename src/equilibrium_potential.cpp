@@ -830,4 +830,72 @@ FixedInventoryReport SolveAtFixedInventory(
   return report;
 }
 
+StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
+                                      real_t lowest_level,
+                                      real_t highest_level, int index) {
+  MFEM_VERIFY(highest_level > lowest_level,
+              "A stratified fluid region: region " << index << " is empty.");
+  const FluidEquationOfState* eos = region.equation_of_state;
+  if (eos) {
+    MFEM_VERIFY(
+        eos->LowestLabel() <= lowest_level &&
+            eos->HighestLabel() >= highest_level,
+        "A stratified fluid region: region "
+            << index << "'s equation of state has labels from "
+            << eos->LowestLabel() << " to " << eos->HighestLabel()
+            << ", and the reference state levels from " << lowest_level
+            << " to " << highest_level << ".");
+  }
+  const real_t lowest = eos ? eos->LowestLabel() : lowest_level;
+  const real_t highest = eos ? eos->HighestLabel() : highest_level;
+
+  std::vector<real_t> breaks;
+  for (const real_t c : region.breaks) {
+    if (c > lowest && c < highest) {
+      breaks.push_back(c);
+    }
+  }
+  std::sort(breaks.begin(), breaks.end());
+  std::vector<real_t> ends{lowest};
+  ends.insert(ends.end(), breaks.begin(), breaks.end());
+  ends.push_back(highest);
+  std::vector<BernoulliLayer> layers;
+  for (size_t j = 0; j + 1 < ends.size(); j++) {
+    MFEM_VERIFY(ends[j + 1] > ends[j], "A stratified fluid region: region "
+                                           << index << " has a break twice.");
+    const int samples = 16;
+    real_t excess = 0.0;
+    for (int i = 0; i < samples; i++) {
+      excess += region.profile->BullenExcess(
+                    ends[j] + (ends[j + 1] - ends[j]) * (i + 0.5) / samples) /
+                samples;
+    }
+    MFEM_VERIFY(excess >= -region.neutral_tolerance,
+                "A stratified fluid region: region "
+                    << index << " is unstably stratified between the levels "
+                    << ends[j] << " and " << ends[j + 1]
+                    << " (the mean excess of its Bullen parameter over one "
+                    << "is " << excess << "): make the model stable, or "
+                    << "neutral there.");
+    const bool neutral = excess <= region.neutral_tolerance;
+    MFEM_VERIFY(neutral || region.degree > 0,
+                "A stratified fluid region: region "
+                    << index << " is stratified between the levels " << ends[j]
+                    << " and " << ends[j + 1] << " (excess " << excess
+                    << "): give it a degree above zero.");
+    layers.push_back({ends[j], ends[j + 1], neutral ? 0 : region.degree});
+  }
+  StratifiedRegion made;
+  if (!eos) {
+    made.equation_of_state = std::make_unique<HomotheticEquationOfState>(
+        *region.profile, lowest, highest, 400,
+        region.continuation_high_pressure, region.continuation_low_pressure,
+        breaks);
+    eos = made.equation_of_state.get();
+  }
+  made.basis = std::make_unique<LayeredBernoulliBasis>(layers);
+  made.profile = std::make_unique<StratifiedProfile>(*eos, *made.basis);
+  return made;
+}
+
 }  // namespace Calidore

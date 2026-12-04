@@ -170,7 +170,8 @@ struct Case {
   // that much above one, and gamma a polynomial of `degree` in the level.
   Solution Profile(Coefficient& sigma, bool rigid_cavity = false,
                    bool computed_stress = false, double* datum_error = nullptr,
-                   double delta = 0.0, int degree = 0) {
+                   double delta = 0.0, int degree = 0,
+                   bool eliminate_border = false, int* iterations = nullptr) {
     TabulatedProfile profile = ModelProfile();
     if (delta > 0.0) {
       profile.SetBullenExcess(delta);
@@ -211,23 +212,36 @@ struct Case {
         &fes_u, &fes_zeta, computed_stress ? *rheology : bg.Rheology(),
         bg.Density(), kG, kDtNDegree, &zeta0_c);
     problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, degree}});
+    problem.SetProfileFluidCondensation(eliminate_border);
     problem.SetSurfaceLoad(sigma, surface);
     problem.SetRelTol(1e-11);
     problem.AssembleForce(0.0);
     EXPECT_TRUE(problem.Solve());
+    if (iterations) {
+      *iterations = problem.LastOuterIterations();
+    }
     Solution s;
     s.u = problem.Displacement();
     s.zeta = problem.PotentialOnBody();
     const Vector& gamma = problem.ProfileFluidShifts();
     s.gamma = gamma(0);
     // The linearised conservation of the fluid's mass: the border's
-    // first row.
-    double row = problem.ProfileFluidColumnU(0) * problem.Displacement() +
-                 problem.ProfileFluidColumnZeta(0) * problem.Potential();
-    double scale = 0.0;
-    for (int l = 0; l < gamma.Size(); l++) {
-      row += problem.ProfileFluidBlock()(0, l) * gamma(l);
-      scale += std::abs(problem.ProfileFluidBlock()(0, l) * gamma(l));
+    // rows combined by the coefficients of the constant in the basis
+    // (the one row of a neutral region).
+    const Vector& constant = problem.ProfileFluidConstant();
+    double row = 0.0, scale = 0.0;
+    for (int k = 0; k < gamma.Size(); k++) {
+      if (constant(k) == 0.0) {
+        continue;
+      }
+      row += constant(k) *
+             (problem.ProfileFluidColumnU(k) * problem.Displacement() +
+              problem.ProfileFluidColumnZeta(k) * problem.Potential());
+      for (int l = 0; l < gamma.Size(); l++) {
+        row += constant(k) * problem.ProfileFluidBlock()(k, l) * gamma(l);
+        scale += std::abs(constant(k) * problem.ProfileFluidBlock()(k, l) *
+                          gamma(l));
+      }
     }
     s.conservation = row / (scale + 1e-300);
     return s;
@@ -345,11 +359,46 @@ TEST(ReferentialProfileFluid, StratifiedAgreesWithTheLevelBorder) {
   EXPECT_GT(RelDiff(neutral.u, six.u), 0.05);
 }
 
-TEST(ReferentialProfileFluidDeathTest, NeutralRegionWithADegreeIsRefused) {
-  // A polynomial gamma on a region with no stratification: the border's
-  // block has no inverse of beta.
+// The border eliminated in place of the fields
+// (SetProfileFluidCondensation): the same solution, in one solve where
+// the default has one for each of the border's coefficients and one
+// more. (In this model, of weak gravity, a solve takes as many
+// iterations either way; where gravity is strong the default's are
+// slow, and the one solve takes a third of one of them.)
+TEST(ReferentialProfileFluid, EliminatingTheBorderGivesTheSameSolution) {
+  FunctionCoefficient sigma(Degree2Load);
+  Case c(1);
+  for (const auto& [delta, degree] :
+       std::vector<std::pair<double, int>>{{0.0, 0}, {0.3, 4}}) {
+    int its_fields = 0, its_border = 0;
+    const Solution fields =
+        c.Profile(sigma, false, false, nullptr, delta, degree, false,
+                  &its_fields);
+    const Solution border =
+        c.Profile(sigma, false, false, nullptr, delta, degree, true,
+                  &its_border);
+    EXPECT_LT(RelDiff(border.u, fields.u), 1e-8);
+    EXPECT_LT(RelDiff(border.zeta, fields.zeta), 1e-8);
+    EXPECT_NEAR(border.gamma / fields.gamma, 1.0, 1e-6);
+    EXPECT_LT(std::abs(border.conservation), 1e-8);
+    EXPECT_LT(its_border, 1.2 * its_fields);
+    std::cout << "excess " << delta << ", degree " << degree
+              << ": iterations of the last solve " << its_fields
+              << " (the fields eliminated), " << its_border
+              << " (the border)\n";
+  }
+}
+
+// A region with no stratification given a degree is neutral all the
+// same: a layer whose stratification is within the region's tolerance
+// of none has one constant, whatever the degree (a polynomial there
+// would have a border with no inverse of the stratification).
+TEST(ReferentialProfileFluid, ANeutralRegionWithADegreeIsNeutral) {
   ConstantCoefficient sigma(0.02);
   Case c(1);
-  EXPECT_DEATH(c.Profile(sigma, false, false, nullptr, 0.0, 3),
-               "Give it as neutral");
+  const Solution neutral = c.Profile(sigma);
+  const Solution with_degree = c.Profile(sigma, false, false, nullptr, 0.0, 3);
+  EXPECT_LT(RelDiff(with_degree.u, neutral.u), 1e-9);
+  EXPECT_LT(RelDiff(with_degree.zeta, neutral.zeta), 1e-9);
+  EXPECT_NEAR(with_degree.gamma / neutral.gamma, 1.0, 1e-8);
 }

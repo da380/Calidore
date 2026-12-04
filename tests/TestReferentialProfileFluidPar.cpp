@@ -147,13 +147,22 @@ Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
   Vector ut, zt;
   problem.Displacement().GetTrueDofs(ut);
   problem.Potential().GetTrueDofs(zt);
-  double row =
-      InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnU(0), ut) +
-      InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnZeta(0), zt);
-  double scale = 0.0;
-  for (int l = 0; l < gamma.Size(); l++) {
-    row += problem.ProfileFluidBlock()(0, l) * gamma(l);
-    scale += std::abs(problem.ProfileFluidBlock()(0, l) * gamma(l));
+  // The border's rows combined by the coefficients of the constant in
+  // the basis: the linearised conservation of the fluid's mass.
+  const Vector& constant = problem.ProfileFluidConstant();
+  double row = 0.0, scale = 0.0;
+  for (int k = 0; k < gamma.Size(); k++) {
+    if (constant(k) == 0.0) {
+      continue;
+    }
+    row += constant(k) *
+           (InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnU(k), ut) +
+            InnerProduct(MPI_COMM_WORLD, problem.ProfileFluidColumnZeta(k), zt));
+    for (int l = 0; l < gamma.Size(); l++) {
+      row += constant(k) * problem.ProfileFluidBlock()(k, l) * gamma(l);
+      scale +=
+          std::abs(constant(k) * problem.ProfileFluidBlock()(k, l) * gamma(l));
+    }
   }
   n.conservation = row / (scale + 1e-300);
   return n;

@@ -298,4 +298,200 @@ TEST(StratifiedProfileTest, DerivativesAwayFromTheReference) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Layers
+
+// A core neutral below a level and stratified above it.
+struct TwoLayers {
+  Radial model{Model(2)};
+  TabulatedProfile table{ModelProfile(model)};
+  real_t lo = table.LowestLevel(), hi = table.HighestLevel(), range = hi - lo;
+  real_t knot = lo + 0.6 * range;
+  LayeredExcessProfile profile{table, {knot}, {0.0, 0.3}};
+  HomotheticEquationOfState eos{profile, lo, hi, 400, 0.0, 0.0, {knot}};
+  LayeredBernoulliBasis basis{{{lo, knot, 0}, {knot, hi, 3}}};
+};
+
+TEST(Layers, TheBasisIsContinuousAndHoldsTheConstant) {
+  TwoLayers f;
+  // The neutral layer's one value is the stratified layer's lower end.
+  ASSERT_EQ(f.basis.Size(), 4);
+  EXPECT_EQ(f.basis.EndCoefficient(0, false), f.basis.EndCoefficient(0, true));
+  EXPECT_EQ(f.basis.EndCoefficient(0, true), f.basis.EndCoefficient(1, false));
+  Vector below, above, d, dd, constant;
+  f.basis.EvalInLayer(0, f.knot, below, d, dd);
+  f.basis.EvalInLayer(1, f.knot, above, d, dd);
+  below -= above;
+  EXPECT_LT(below.Normlinf(), 1e-14);
+  f.basis.Constant(constant);
+  for (const real_t s : {f.lo, f.knot - 0.1, f.knot + 0.2, f.hi}) {
+    f.basis.Eval(s, below, d, dd);
+    EXPECT_NEAR(constant * below, 1.0, 1e-14);
+    EXPECT_NEAR(constant * d, 0.0, 1e-13);
+  }
+}
+
+TEST(Layers, TheReferenceStateIsTheProfileInEveryLayer) {
+  TwoLayers f;
+  Vector gamma(f.basis.Size());
+  gamma = 0.0;
+  int flat = 0;
+  for (int i = 1; i < 40; i++) {
+    const real_t c = f.lo + f.range * i / 40;
+    const auto v = StratifiedPressure(f.eos, f.basis, gamma, c);
+    EXPECT_FALSE(v.at_end);
+    EXPECT_FALSE(v.pinned);
+    EXPECT_EQ(v.layer, c <= f.knot ? 0 : 1);
+    EXPECT_NEAR(v.pressure / f.profile.Pressure(c), 1.0, 1e-12);
+    EXPECT_NEAR(v.density / f.profile.Density(c), 1.0, 1e-12);
+    EXPECT_NEAR(v.density_derivative / f.profile.DensityDerivative(c), 1.0,
+                1e-6);
+    EXPECT_NEAR(v.bulk_modulus / f.profile.BulkModulus(c), 1.0, 1e-6);
+    if (c > f.knot) {
+      EXPECT_NEAR(v.label, c, 1e-10 * f.range);
+    } else {
+      flat++;
+    }
+  }
+  EXPECT_GT(flat, 10);
+}
+
+// A constant change moves the profile in level, in the neutral layer,
+// in the stratified one and for the fluid that passes from one to the
+// other.
+TEST(Layers, AConstantChangeMovesTheProfileAcrossTheLayers) {
+  TwoLayers f;
+  Vector gamma;
+  f.basis.Constant(gamma);
+  int crossed = 0;
+  for (const real_t g0 : {0.03 * f.range, -0.03 * f.range}) {
+    Vector g(gamma);
+    g *= g0;
+    for (int i = 3; i < 78; i++) {
+      const real_t c = f.lo + f.range * i / 80;
+      const auto v = StratifiedPressure(f.eos, f.basis, g, c);
+      EXPECT_NEAR(v.pressure / f.profile.Pressure(c - g0), 1.0, 1e-11);
+      EXPECT_NEAR(v.density / f.profile.Density(c - g0), 1.0, 1e-11);
+      crossed += (c > f.knot) != (c - g0 > f.knot) ? 1 : 0;
+    }
+  }
+  EXPECT_GT(crossed, 2);
+}
+
+// Away from the reference: the derivatives against differences, in the
+// neutral layer and in the stratified one, at levels whose maximiser
+// stays in one layer over the difference's steps.
+TEST(Layers, DerivativesByDifferencesInEachLayer) {
+  TwoLayers f;
+  const real_t excess = 0.3;
+  const int n = f.basis.Size();
+  Vector gamma(n);
+  gamma[0] = 0.02 * f.range;                    // the neutral layer, the knot
+  gamma[1] = 0.02 * f.range * (1.0 + 0.5 * excess);  // the top
+  gamma[2] = 2e-4 * excess * f.range;
+  gamma[3] = -1e-4 * excess * f.range;
+  // (A step in an end coefficient moves the maximiser by the step over
+  // sigma' times the layer's width, a hundred times it: small steps.)
+  const real_t h = 1e-4 * f.range, hg = 3e-5 * f.range;
+  int tested[2] = {0, 0};
+  for (int i = 2; i < 47; i++) {
+    const real_t c = f.lo + f.range * i / 48;
+    const auto v = StratifiedPressure(f.eos, f.basis, gamma, c);
+    auto shifted = [&](real_t dc, int k, real_t dg) {
+      Vector g(gamma);
+      if (k >= 0) {
+        g[k] += dg;
+      }
+      return StratifiedPressure(f.eos, f.basis, g, c + dc);
+    };
+    // The same layer and kind of maximum over the steps of a
+    // difference, in the level or in a coefficient: where the maximiser
+    // passes from one layer to the other within them the pressure is
+    // once differentiable and the difference means nothing.
+    auto steady = [&](int k, real_t step) {
+      bool same = !v.at_end && !v.pinned;
+      for (const real_t d : {-2 * step, -step, step, 2 * step}) {
+        const auto w = k < 0 ? shifted(d, -1, 0) : shifted(0, k, d);
+        same = same && w.layer == v.layer && !w.at_end && !w.pinned;
+      }
+      return same;
+    };
+    auto step_of = [&](int k) { return k < 2 ? hg : hg / (10 * k * k); };
+    bool all = steady(-1, h);
+    for (int k = 0; k < n; k++) {
+      all = all && steady(k, step_of(k));
+    }
+    if (!all) {
+      continue;
+    }
+    tested[v.layer]++;
+    auto diff_by = [&](real_t step, auto&& value) {
+      return (8.0 * (value(step) - value(-step)) -
+              (value(2 * step) - value(-2 * step))) /
+             (12.0 * step);
+    };
+    const real_t rho = v.density, drho = std::abs(v.density_derivative);
+    EXPECT_NEAR(diff_by(h, [&](real_t d) { return shifted(d, -1, 0).pressure; }),
+                -v.density, 1e-8 * rho);
+    EXPECT_NEAR(diff_by(h, [&](real_t d) { return shifted(d, -1, 0).density; }),
+                v.density_derivative, 1e-6 * drho);
+    const real_t block = v.d_gamma_gamma.MaxMaxNorm();
+    for (int k = 0; k < n; k++) {
+      const real_t step = step_of(k);
+      EXPECT_NEAR(
+          diff_by(step, [&](real_t d) { return shifted(0, k, d).pressure; }),
+          v.d_gamma[k], 2e-8 * rho)
+          << "level " << i << ", coefficient " << k;
+      EXPECT_NEAR(
+          diff_by(h, [&](real_t d) { return shifted(d, -1, 0).d_gamma[k]; }),
+          v.d_gamma_level[k], 1e-6 * drho);
+      for (int l = 0; l < n; l++) {
+        const real_t step_l = step_of(l);
+        EXPECT_NEAR(diff_by(step_l, [&](real_t d) {
+                      return shifted(0, l, d).d_gamma[k];
+                    }),
+                    v.d_gamma_gamma(k, l), 2e-6 * block)
+            << "level " << i << ", coefficients " << k << ", " << l;
+      }
+    }
+  }
+  EXPECT_GT(tested[0], 8);
+  EXPECT_GT(tested[1], 8);
+}
+
+// Two stratified layers, and a change with a peak where they meet: for
+// levels about it the maximum is held at that label, and the pressure
+// there is the equation of state's at a fixed label.
+TEST(Layers, AMaximumHeldWhereTwoLayersMeet) {
+  Radial model = Model(2);
+  TabulatedProfile table = ModelProfile(model);
+  table.SetBullenExcess(0.3);
+  const real_t lo = table.LowestLevel(), hi = table.HighestLevel(),
+               range = hi - lo, knot = lo + 0.5 * range;
+  HomotheticEquationOfState eos(table, lo, hi);
+  LayeredBernoulliBasis basis({{lo, knot, 1}, {knot, hi, 1}});
+  ASSERT_EQ(basis.Size(), 3);
+  Vector gamma(3);
+  gamma = 0.0;
+  gamma[1] = 0.02 * range;  // at the knot; zero at the two ends
+  int held = 0;
+  for (int i = 1; i < 80; i++) {
+    const real_t c = lo + range * i / 80;
+    const auto v = StratifiedPressure(eos, basis, gamma, c);
+    if (!v.pinned) {
+      continue;
+    }
+    held++;
+    EXPECT_NEAR(v.label, knot, 1e-12 * range);
+    const auto e = eos.Evaluate(gamma[1] - c, knot);
+    EXPECT_NEAR(v.pressure, e.p, 1e-13 * std::abs(e.p));
+    EXPECT_NEAR(v.density, e.p_b, 1e-13 * e.p_b);
+    // No Schur term: the second derivatives are those at the label.
+    EXPECT_NEAR(v.density_derivative, -e.p_bb, 1e-12 * std::abs(e.p_bb));
+    EXPECT_NEAR(v.d_gamma[1], e.p_b, 1e-13 * e.p_b);
+    EXPECT_NEAR(v.d_gamma[0], 0.0, 1e-13 * e.p_b);
+  }
+  EXPECT_GT(held, 0);
+}
+
 }  // namespace

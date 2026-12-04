@@ -25,8 +25,12 @@ equilibrium state of fluid_core_response.
     above the one its density profile implies, each level is a material
     of its own, and the unknown is the change of the core's Bernoulli
     function, a polynomial in the label (-deg), by which the core's
-    inventory is kept. The equation of state is the one the profile and
-    the bulk modulus give (HomotheticEquationOfState). The fluid's
+    inventory is kept. With -top as well it is a stack of two layers,
+    neutral below a level and stratified above it, as a core with a
+    stratified layer under its wall: the change is then one constant on
+    the neutral layer and the polynomial on the other. The equation of
+    state is the one the profile and the bulk modulus give
+    (HomotheticEquationOfState). The fluid's
     unknowns are unknowns of the Newton iteration, with the mantle's
     displacement and the potential.
 
@@ -70,6 +74,9 @@ Options (defaults in brackets):
   -ex   the excess of the core's Bullen parameter over one [0: neutral].
   -deg  for a stratified core, the degree of the polynomial in the label
         that the change of its Bernoulli function is [5].
+  -top  with -ex: the core is stratified only above the level this
+        fraction of the way up its levels, and neutral below [0: all of
+        it stratified].
   -l    the largest load [0.04].
   -n    the number of loads on each side of zero, each half the one
         after it [4].
@@ -84,6 +91,7 @@ Options (defaults in brackets):
     ./nonlinear_fluid_core
     ./nonlinear_fluid_core -a2 0.5
     ./nonlinear_fluid_core -ex 1
+    ./nonlinear_fluid_core -ex 1 -top 0.7
     ./nonlinear_fluid_core -m ../data/spherical_fluid_core_buffer_3d.mesh -n 2
 ******************************************************************************/
 
@@ -126,10 +134,15 @@ class AdiabatProfile : public PressureProfile {
       : rho_(rho_w), c_(c_w), kappa_(kappa_w), b_(b) {}
   // The fluid's own bulk modulus: (1 + excess) times the one its density
   // profile implies. Zero is a neutral fluid; above it the fluid is
-  // stably stratified, its Bullen parameter 1 + excess.
-  void SetBullenExcess(real_t excess) { excess_ = excess; }
+  // stably stratified, its Bullen parameter 1 + excess. With `above`,
+  // at the levels above that one only.
+  void SetBullenExcess(real_t excess, real_t above = -1e300) {
+    excess_ = excess;
+    above_ = above;
+  }
   real_t BulkModulus(real_t c) const override {
-    return (1.0 + excess_) * PressureProfile::BulkModulus(c);
+    return (c > above_ ? 1.0 + excess_ : 1.0) *
+           PressureProfile::BulkModulus(c);
   }
   real_t Pressure0(real_t c) const override {
     const real_t y = Y(c);
@@ -150,7 +163,7 @@ class AdiabatProfile : public PressureProfile {
   real_t Y(real_t c) const {
     return 1.0 - (b_ - 1.0) * rho_ * (c - c_) / kappa_;
   }
-  real_t rho_, c_, kappa_, b_, excess_ = 0.0;
+  real_t rho_, c_, kappa_, b_, excess_ = 0.0, above_ = -1e300;
 };
 
 // The harmonic of degree two about the last axis, with c the cosine
@@ -175,7 +188,7 @@ int main(int argc, char* argv[]) {
          lambda_value = 5.0;
   real_t rho_w = 2.0, c_w = 0.0, kappa_w = 12.0, b_w = 3.5;
   real_t largest_load = 0.04, degree_two = 0.0, refresh = 0.1;
-  real_t excess = 0.0;
+  real_t excess = 0.0, top = 0.0;
   int gamma_degree = 5;
   bool print = false;
 
@@ -202,6 +215,9 @@ int main(int argc, char* argv[]) {
   args.AddOption(&gamma_degree, "-deg", "--gamma-degree",
                  "Degree of the polynomial in the label that the change of "
                  "a stratified core's Bernoulli function is.");
+  args.AddOption(&top, "-top", "--stratified-above",
+                 "With -ex: the fraction of the way up the core's levels "
+                 "above which it is stratified (0: all of it).");
   args.AddOption(&largest_load, "-l", "--load", "The largest load.");
   args.AddOption(&n_loads, "-n", "--loads",
                  "Loads on each side of zero, each half the one after it.");
@@ -257,11 +273,6 @@ int main(int argc, char* argv[]) {
   density_values(1) = rho_mantle;
   PWConstCoefficient rho_solid(density_values);
   AdiabatProfile profile(rho_w, c_w, kappa_w, b_w);
-  profile.SetBullenExcess(excess);
-  // The equilibrium state does not read the stratification; the
-  // deformation does.
-  const ProfileRegion core_region{core, &profile,
-                                  excess > 0.0 ? gamma_degree : 0};
   EquilibriumPotential potential(fes_zeta, rho_solid, {{core, &profile}}, G,
                                  dtn_degree);
   Vector start(1);
@@ -269,6 +280,23 @@ int main(int argc, char* argv[]) {
   potential.SetStartFromDensities(start);
   const bool found = potential.Solve();
   MFEM_VERIFY(found, "The equilibrium potential was not found.");
+  // The equilibrium state does not read the stratification; the
+  // deformation does. With -top the core is neutral below a level and
+  // stratified above it: a break of the region at that level.
+  ProfileRegion core_region{core, &profile, excess > 0.0 ? gamma_degree : 0};
+  if (excess > 0.0 && top > 0.0) {
+    const auto& levels = potential.Report().regions[0];
+    const real_t level = levels.lowest_level +
+                         top * (levels.highest_level - levels.lowest_level);
+    profile.SetBullenExcess(excess, level);
+    core_region.breaks = {level};
+    if (Root()) {
+      cout << "\nThe core is neutral below the level " << level
+           << " and stratified above it.\n";
+    }
+  } else {
+    profile.SetBullenExcess(excess);
+  }
   auto E = NewRadialContinuation(fes_u, fes_c, core, r_core, 1.0, r_outer);
   auto reference_load = AssembleReferenceLoad(
       fes_u, fes_c, *E, potential.Potential(), G, {{core, &profile}});

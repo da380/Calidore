@@ -454,27 +454,19 @@ void NonlinearSelfGravitatingProblem::SetProfileFluid(
       }
     }
   }
-  fluid_offsets_.SetSize(regions + 1);
-  fluid_offsets_[0] = 0;
-  for (int k = 0; k < regions; k++) {
-    fluid_offsets_[k + 1] = fluid_offsets_[k] + fluids_[k].degree + 1;
-  }
-  gamma_.SetSize(fluid_offsets_[regions]);
-  gamma_ = 0.0;
-
   // The stratified regions: the labels are the levels of the reference
   // state in the region, at its nodes and at the points of the rule
   // (every point at which a form is evaluated must have its level among
   // them: one outside would take the extreme label, and the border lose
-  // its part there).
-  fluid_eos_.clear();
-  fluid_basis_.clear();
-  fluid_profile_.clear();
-  fluid_eos_.resize(regions);
-  fluid_basis_.resize(regions);
-  fluid_profile_.resize(regions);
+  // its part there). A region of degree zero without breaks is neutral.
+  fluid_stratified_.clear();
+  fluid_stratified_.resize(regions);
+  fluid_offsets_.SetSize(regions + 1);
+  fluid_offsets_[0] = 0;
   for (int k = 0; k < regions; k++) {
-    if (fluids_[k].degree == 0) {
+    const ProfileRegion& region = fluids_[k];
+    if (!region.Stratified()) {
+      fluid_offsets_[k + 1] = fluid_offsets_[k] + 1;
       continue;
     }
     real_t lo = std::numeric_limits<real_t>::infinity(), hi = -lo;
@@ -505,26 +497,13 @@ void NonlinearSelfGravitatingProblem::SetProfileFluid(
 #endif
     MFEM_VERIFY(hi > lo, "SetProfileFluid: region " << k << " is empty.");
     const real_t margin = 1e-9 * (hi - lo);  // for rounding
-    const FluidEquationOfState* eos = fluids_[k].equation_of_state;
-    if (eos) {
-      MFEM_VERIFY(eos->LowestLabel() <= lo && eos->HighestLabel() >= hi,
-                  "SetProfileFluid: region "
-                      << k << "'s equation of state has labels from "
-                      << eos->LowestLabel() << " to " << eos->HighestLabel()
-                      << ", and the reference state levels from " << lo
-                      << " to " << hi << ".");
-    } else {
-      fluid_eos_[k] = std::make_unique<HomotheticEquationOfState>(
-          *fluids_[k].profile, lo - margin, hi + margin, 400,
-          fluids_[k].continuation_high_pressure,
-          fluids_[k].continuation_low_pressure);
-      eos = fluid_eos_[k].get();
-    }
-    fluid_basis_[k] = std::make_unique<PolynomialBernoulliBasis>(
-        eos->LowestLabel(), eos->HighestLabel(), fluids_[k].degree);
-    fluid_profile_[k] =
-        std::make_unique<StratifiedProfile>(*eos, *fluid_basis_[k]);
+    fluid_stratified_[k] =
+        MakeStratifiedRegion(region, lo - margin, hi + margin, k);
+    fluid_offsets_[k + 1] =
+        fluid_offsets_[k] + fluid_stratified_[k].basis->Size();
   }
+  gamma_.SetSize(fluid_offsets_[regions]);
+  gamma_ = 0.0;
   // The potential on the complement's mesh, where the fluid's forms on
   // the continued displacement read it.
   fes_zeta_complement_ = detail::MakeFESpace(
@@ -543,13 +522,22 @@ const Vector& NonlinearSelfGravitatingProblem::FluidMasses() {
 
 // The stratified regions' profiles at the state's coefficients.
 void NonlinearSelfGravitatingProblem::SyncFluids() {
-  for (size_t k = 0; k < fluid_profile_.size(); k++) {
-    if (fluid_profile_[k]) {
+  for (size_t k = 0; k < fluid_stratified_.size(); k++) {
+    if (fluid_stratified_[k].profile) {
       const int n = fluid_offsets_[k + 1] - fluid_offsets_[k];
       Vector gamma(gamma_.GetData() + fluid_offsets_[k], n);
-      fluid_profile_[k]->SetCoefficients(gamma);
+      fluid_stratified_[k].profile->SetCoefficients(gamma);
     }
   }
+}
+
+std::vector<BernoulliLayer> NonlinearSelfGravitatingProblem::FluidLayers(
+    int region) const {
+  MFEM_VERIFY(region >= 0 && region < static_cast<int>(fluids_.size()),
+              "FluidLayers: no such region.");
+  return fluid_stratified_[region].basis
+             ? fluid_stratified_[region].basis->Layers()
+             : std::vector<BernoulliLayer>{};
 }
 
 const StratifiedProfile* NonlinearSelfGravitatingProblem::StratifiedFluid(
@@ -557,7 +545,7 @@ const StratifiedProfile* NonlinearSelfGravitatingProblem::StratifiedFluid(
   MFEM_VERIFY(region >= 0 && region < static_cast<int>(fluids_.size()),
               "StratifiedFluid: no such region.");
   SyncFluids();
-  return fluid_profile_[region].get();
+  return fluid_stratified_[region].profile.get();
 }
 
 void NonlinearSelfGravitatingProblem::ToTrue(FiniteElementSpace& fes,
@@ -590,7 +578,7 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
   for (int k = 0; k < regions; k++) {
     // A neutral region is its profile moved in level by its one number;
     // a stratified one is a profile that holds its own coefficients.
-    const StratifiedProfile* stratified = fluid_profile_[k].get();
+    const StratifiedProfile* stratified = fluid_stratified_[k].profile.get();
     const int off = fluid_offsets_[k], n = fluid_offsets_[k + 1] - off;
     ProfileFluidState on_c;
     on_c.profile = stratified ? stratified : fluids_[k].profile;
@@ -771,12 +759,13 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
     Vector shifts(regions);
     std::vector<ProfileRegion> at_state(fluids_);
     for (int k = 0; k < regions; k++) {
-      shifts[k] = fluid_profile_[k] ? 0.0 : gamma_[fluid_offsets_[k]];
-      if (fluid_profile_[k]) {
-        at_state[k].profile = fluid_profile_[k].get();
+      shifts[k] = fluid_stratified_[k].profile ? 0.0 : gamma_[fluid_offsets_[k]];
+      if (fluid_stratified_[k].profile) {
+        at_state[k].profile = fluid_stratified_[k].profile.get();
       }
     }
     linear->SetProfileFluidState(shifts);
+    linear->SetProfileFluidCondensation(options_.eliminate_fluid_border);
 #ifdef MFEM_USE_MPI
     if (pextension_) {
       linear->SetProfileFluid(

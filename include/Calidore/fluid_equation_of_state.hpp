@@ -70,7 +70,12 @@ class FluidEquationOfState {
   /** @brief The interval of labels, the reference levels of the fluid. */
   virtual mfem::real_t LowestLabel() const = 0;
   virtual mfem::real_t HighestLabel() const = 0;
-  virtual Value Evaluate(mfem::real_t b, mfem::real_t s) const = 0;
+  /** @brief @f$P@f$ and its derivatives. Where the derivatives in the
+   * label jump (at a label where the fluid's stratification does),
+   * @p side says which are meant: below zero those from lower labels,
+   * above zero those from higher; zero is either. */
+  virtual Value Evaluate(mfem::real_t b, mfem::real_t s,
+                         int side = 0) const = 0;
 };
 
 /**
@@ -120,6 +125,11 @@ class FluidEquationOfState {
  * @f$P@f$ and its derivatives are derivatives of one another to
  * rounding wherever the profile's pressure, density and density's
  * derivative are.
+ *
+ * **Breaks.** Where the stratification of the profile jumps (between a
+ * neutral layer and a stratified one, say) the level is given as a
+ * break: the grid has a node there, and @f$\sigma'@f$ is interpolated
+ * on each side by itself, from the profile's values just within.
  */
 class HomotheticEquationOfState : public FluidEquationOfState {
  public:
@@ -127,25 +137,29 @@ class HomotheticEquationOfState : public FluidEquationOfState {
    * @param profile The reference profile, with its bulk modulus.
    * @param lowest_level, highest_level Its interval of levels in the
    * reference state: the labels.
-   * @param intervals Of the grid of levels.
+   * @param intervals Of the grid of levels (in all; each part between
+   * breaks has two or more).
    * @param b_high_pressure, b_low_pressure The pressure derivative of
    * the bulk modulus beyond the reference's highest pressure (below its
    * lowest level) and beyond its lowest; zero takes the profile's own.
+   * @param breaks Levels within the interval at which the profile's
+   * stratification jumps; in any order.
    */
   HomotheticEquationOfState(const PressureProfile& profile,
                             mfem::real_t lowest_level,
                             mfem::real_t highest_level, int intervals = 400,
                             mfem::real_t b_high_pressure = 0.0,
-                            mfem::real_t b_low_pressure = 0.0);
+                            mfem::real_t b_low_pressure = 0.0,
+                            std::vector<mfem::real_t> breaks = {});
 
-  mfem::real_t LowestLabel() const override { return c0_; }
-  mfem::real_t HighestLabel() const override { return c0_ + n_ * h_; }
-  Value Evaluate(mfem::real_t b, mfem::real_t s) const override;
+  mfem::real_t LowestLabel() const override { return c_.front(); }
+  mfem::real_t HighestLabel() const override { return c_.back(); }
+  Value Evaluate(mfem::real_t b, mfem::real_t s, int side = 0) const override;
 
   /** @brief @f$\sigma@f$ and its first two derivatives at a label of
-   * the interval. */
+   * the interval; at a break, from the side given. */
   void Sigma(mfem::real_t s, mfem::real_t& sigma, mfem::real_t& d,
-             mfem::real_t& dd) const;
+             mfem::real_t& dd, int side = 0) const;
   mfem::real_t Omega(mfem::real_t s) const;
   /** @brief @f$P_0@f$ and its first two derivatives. */
   void Base(mfem::real_t y, mfem::real_t& p, mfem::real_t& dp,
@@ -154,17 +168,19 @@ class HomotheticEquationOfState : public FluidEquationOfState {
   mfem::real_t ContinuationLowPressure() const { return b_[1]; }
 
  private:
-  void Locate(mfem::real_t s, int& i, mfem::real_t& t) const;
+  void Locate(mfem::real_t s, int side, int& i, mfem::real_t& t) const;
   void SigmaSlope(int i, mfem::real_t t, mfem::real_t& d,
                   mfem::real_t& dd) const;
   mfem::real_t SigmaIncrement(int i, mfem::real_t t) const;
   mfem::real_t OmegaIncrement(int i, mfem::real_t t) const;
 
   const PressureProfile* profile_;
-  mfem::real_t c0_, h_;
-  int n_;
   mfem::real_t b_[2];
-  std::vector<mfem::real_t> ds_, dds_, sigma_, omega_;
+  // The grid's nodes; on each interval sigma' and its slope at the two
+  // ends (those of neighbours agree but at a break); sigma and omega at
+  // the nodes.
+  std::vector<mfem::real_t> c_;
+  std::vector<mfem::real_t> ds_lo_, dds_lo_, ds_hi_, dds_hi_, sigma_, omega_;
   // The ends of the base adiabat (0: the lowest level): its variable,
   // its density and its bulk modulus there.
   mfem::real_t end_y_[2], end_dp_[2], end_kappa_[2], end_level_[2];
@@ -173,15 +189,32 @@ class HomotheticEquationOfState : public FluidEquationOfState {
 /**
  * @brief The change of the Bernoulli function as a combination of
  * functions of the label, @f$\gamma(s) = \sum_k\gamma_k b_k(s)@f$.
+ *
+ * The labels are a stack of layers, one or more: the functions are
+ * smooth on each layer and continuous across them.
  */
 class BernoulliBasis {
  public:
   virtual ~BernoulliBasis() = default;
   virtual int Size() const = 0;
+  virtual int NumLayers() const { return 1; }
+  /** @brief A layer's interval of labels. */
+  virtual void LayerInterval(int layer, mfem::real_t& lowest,
+                             mfem::real_t& highest) const = 0;
   /** @brief The functions and their first and second derivatives at a
-   * label. */
-  virtual void Eval(mfem::real_t s, mfem::Vector& b, mfem::Vector& db,
-                    mfem::Vector& ddb) const = 0;
+   * label, as a layer has them (at a label where two layers meet the
+   * derivatives are each layer's own). */
+  virtual void EvalInLayer(int layer, mfem::real_t s, mfem::Vector& b,
+                           mfem::Vector& db, mfem::Vector& ddb) const = 0;
+  /** @brief The layer that holds a label (the lower one where two
+   * meet; the end layers beyond the labels). */
+  int LayerOf(mfem::real_t s) const;
+  /** @brief The functions and their derivatives at a label, in
+   * LayerOf() it. */
+  void Eval(mfem::real_t s, mfem::Vector& b, mfem::Vector& db,
+            mfem::Vector& ddb) const {
+    EvalInLayer(LayerOf(s), s, b, db, ddb);
+  }
   /** @brief The coefficients of the constant one. (A constant added to
    * the potential and to the change of the Bernoulli function leaves
    * the fluid as it was: where the potential's constant is free, in two
@@ -202,13 +235,61 @@ class PolynomialBernoulliBasis : public BernoulliBasis {
                            mfem::real_t highest_label, int degree)
       : lo_(lowest_label), hi_(highest_label), degree_(degree) {}
   int Size() const override { return degree_ + 1; }
-  void Eval(mfem::real_t s, mfem::Vector& b, mfem::Vector& db,
-            mfem::Vector& ddb) const override;
+  void LayerInterval(int, mfem::real_t& lowest,
+                     mfem::real_t& highest) const override {
+    lowest = lo_;
+    highest = hi_;
+  }
+  void EvalInLayer(int layer, mfem::real_t s, mfem::Vector& b,
+                   mfem::Vector& db, mfem::Vector& ddb) const override;
   void Constant(mfem::Vector& coefficients) const override;
 
  private:
   mfem::real_t lo_, hi_;
   int degree_;
+};
+
+/** @brief A layer of labels and the degree of the polynomial that the
+ * change of the Bernoulli function is on it; zero is a constant, which
+ * is the whole of it on a neutral layer. */
+struct BernoulliLayer {
+  mfem::real_t lowest = 0.0, highest = 0.0;
+  int degree = 0;
+};
+
+/**
+ * @brief A stack of layers: on each a polynomial of its degree, the
+ * whole continuous. The coefficients are the values at the layers'
+ * ends, lowest first (the two ends of a layer of degree zero are one),
+ * then the interior modes @f$P_k - P_{k-2}@f$ of each layer of degree
+ * two or more, in the layers' order.
+ */
+class LayeredBernoulliBasis : public BernoulliBasis {
+ public:
+  /** @param layers Lowest first, each beginning where the one before
+   * ends. */
+  explicit LayeredBernoulliBasis(std::vector<BernoulliLayer> layers);
+  int Size() const override { return size_; }
+  int NumLayers() const override { return static_cast<int>(layers_.size()); }
+  void LayerInterval(int layer, mfem::real_t& lowest,
+                     mfem::real_t& highest) const override {
+    lowest = layers_[layer].lowest;
+    highest = layers_[layer].highest;
+  }
+  void EvalInLayer(int layer, mfem::real_t s, mfem::Vector& b,
+                   mfem::Vector& db, mfem::Vector& ddb) const override;
+  void Constant(mfem::Vector& coefficients) const override;
+  const std::vector<BernoulliLayer>& Layers() const { return layers_; }
+  /** @brief The coefficient that is the value at a layer's lower end
+   * (@p upper false) or upper end. */
+  int EndCoefficient(int layer, bool upper) const {
+    return upper ? v1_[layer] : v0_[layer];
+  }
+
+ private:
+  std::vector<BernoulliLayer> layers_;
+  std::vector<int> v0_, v1_, bubble_;
+  int size_ = 0, ends_ = 0;
 };
 
 /** @brief @f$\Pi_\gamma@f$ at a level with its derivatives. */
@@ -227,6 +308,10 @@ struct StratifiedPressureValue {
   /// The maximiser is at an end of the labels' interval: the extreme
   /// fluid has spread beyond its reference levels.
   bool at_end;
+  /// The maximiser is held where two layers meet, the pressure rising
+  /// to it from both.
+  bool pinned;
+  int layer;  ///< the maximiser's layer
   int iterations;  ///< of the inner solve
 };
 
@@ -236,16 +321,19 @@ struct StratifiedPressureValue {
  * and in the coefficients to second order.
  *
  * The maximising label is found by Newton's method from the reference
- * label @f$s = c@f$, kept within the interval and within a bracket of
- * the sign of the derivative. The gradient of a maximum is that of the
+ * label @f$s = c@f$, kept within its layer and within a bracket of the
+ * sign of the derivative, and followed into the next layer where it
+ * leaves one. On a neutral layer every label is one material and the
+ * function is flat. The gradient of a maximum is that of the
  * function at the maximiser, and its Hessian the Schur complement,
  * @f[
  *   \partial^2_{\theta\theta'}\max_s F = F_{\theta\theta'} -
  *   \frac{F_{s\theta}F_{s\theta'}}{F_{ss}},
  * @f]
- * at an interior maximiser with @f$F_{ss} < 0@f$; at an end the last
- * term is not there. Where the maximiser is leaving an end the pressure
- * is once but not twice differentiable.
+ * at a maximiser within a layer with @f$F_{ss} < 0@f$; at an end of the
+ * labels, where two layers meet and on a flat layer the last term is
+ * not there. Where the maximiser passes from one of these to another
+ * the pressure is once but not twice differentiable.
  *
  * At a solution @f$\gamma@f$ varies with the label only as the
  * stratification makes it, and the maximum is non-degenerate while
