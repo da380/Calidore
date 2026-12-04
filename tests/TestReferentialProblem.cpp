@@ -872,12 +872,13 @@ TEST(ReferentialProblem, FluidCoreGlueCrossCheck2D) {
 // the glue and the border must reproduce the mixed class with the
 // border on the fluid-core ball: the same border physics (the shared
 // builder's columns, conjugated through the glue), on the two solid
-// assemblies' common accuracy, improving with order. 3-D: in 2-D the
-// two classes gauge the potential constant on different variables.
-TEST(ReferentialProblem, FluidCoreLevelBorder3D) {
-  const int dim = 3;
+// assemblies' common accuracy, improving with order. In 2-D the two
+// classes fix the potential's constant on different variables, and the
+// displacement alone is compared there.
+namespace {
+void FluidCoreLevelBorderDifferences(int dim, std::vector<double>& u_diff,
+                                     std::vector<double>& z_diff) {
   const double r_cmb = kRCmb;
-  std::vector<double> u_diff, z_diff;
   for (int order : {1, 2}) {
     Mesh parent(TwoLayerMeshFile(dim).c_str(), 1, 1);
     Array<int> fluid_attr({1}), solid_attr({2}), buffer_attr({3});
@@ -955,11 +956,33 @@ TEST(ReferentialProblem, FluidCoreLevelBorder3D) {
                        std::max(1e-30, L2Norm(referential.PotentialOnBody())));
     }
   }
+}
+}  // namespace
+
+TEST(ReferentialProblem, FluidCoreLevelBorder3D) {
+  std::vector<double> u_diff, z_diff;
+  FluidCoreLevelBorderDifferences(3, u_diff, z_diff);
   // Measured 2.0e-2 -> 9.4e-4 (u) and 1.2e-3 -> 6.6e-5 (zeta).
   EXPECT_LT(u_diff[1], 5e-3);
   EXPECT_LT(u_diff[1], 0.2 * u_diff[0]);
   EXPECT_LT(z_diff[1], 5e-4);
   EXPECT_LT(z_diff[1], 0.2 * z_diff[0]);
+}
+
+// The same in two dimensions, the displacement. Until 4 December 2026
+// both classes gave their border's columns the compatibility gauge of
+// two dimensions (a uniform flux through the outer circle), which is
+// wrong with an eliminated fluid; each was then off an independent
+// radial calculation by 13 per cent, and they differed from one another
+// by 2 per cent at order 2. (TestNonlinearProfileFluid holds the
+// referential class to the radial calculation.)
+TEST(ReferentialProblem, FluidCoreLevelBorder2D) {
+  std::vector<double> u_diff, z_diff;
+  FluidCoreLevelBorderDifferences(2, u_diff, z_diff);
+  std::cout << "2-D, the referential class against the mixed, u: "
+            << u_diff[0] << " -> " << u_diff[1] << "\n";
+  EXPECT_LT(u_diff[1], 3e-3);
+  EXPECT_LT(u_diff[1], 0.5 * u_diff[0]);
 }
 
 // The fluid dictionary test: on a two-layer disc with a uniform

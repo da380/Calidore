@@ -1055,6 +1055,10 @@ class LinearQuasiStaticMixedSelfGravitatingProblem
 
   /** @brief In 2-D: make a potential load compatible with the constant. */
   void MakeCompatible(mfem::Vector& B_phi) const;
+  /** @brief Whether the border's columns take MakeCompatible(): not with
+   * a border of the eliminated fluid regions, whose operator sees the
+   * potential's constant. */
+  bool GaugeBorderColumns() const;
 
   /** @brief Push true-dof potential @p Phi into phi_ and phi_shadow_. */
   void DistributePotential(const mfem::Vector& Phi);

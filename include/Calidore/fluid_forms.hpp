@@ -41,6 +41,7 @@
 #pragma once
 
 #include "mfem.hpp"
+#include "Calidore/fluid_equation_of_state.hpp"
 #include "Calidore/mappings.hpp"
 #include "Calidore/pressure_profile.hpp"
 
@@ -176,6 +177,56 @@ class ProfileFluidCouplingIntegrator : public mfem::BilinearFormIntegrator {
   bool potential_is_trial_;
   mfem::DenseMatrix dshape_, g_, F_, Finv_;
   mfem::Vector shape_;
+};
+
+/**
+ * @brief The densities of a stratified fluid's border: the derivatives
+ * of its pressure in the coefficients of the change of its Bernoulli
+ * function, at the level of a point, times @f$J@f$.
+ *
+ * | | density | where |
+ * |---|---|---|
+ * | @f$r_{\gamma_k}@f$ | @f$m_k - \int\partial_k\Pi\,J@f$ | Gamma, integrated |
+ * | @f$K_{\zeta\gamma_k}@f$ | @f$-\int\partial_k\partial_c\Pi\,J\,\eta@f$ | GammaLevel in mfem::DomainLFIntegrator, negated |
+ * | @f$K_{\gamma_k\gamma_l}@f$ | @f$-\int\partial_k\partial_l\Pi\,J@f$ | GammaGamma, integrated, negated |
+ * | @f$K_{u\gamma_k}@f$ | @f$-\int\partial_k\Pi\,J\operatorname{tr}\mathbf H_V@f$ | StratifiedFluidStressCoefficient in DomainLFDeformationGradientIntegrator, negated |
+ *
+ * The state's profile is a StratifiedProfile, at its coefficients as
+ * they are when a form is assembled; the state's shift of the level is
+ * not used (it is the profile's business).
+ */
+class StratifiedFluidCoefficient : public mfem::Coefficient {
+ public:
+  enum class Kind {
+    Gamma,       ///< @f$\partial_k\Pi\,J@f$
+    GammaLevel,  ///< @f$\partial_k\partial_c\Pi\,J@f$
+    GammaGamma,  ///< @f$\partial_k\partial_l\Pi\,J@f$
+  };
+  StratifiedFluidCoefficient(const ProfileFluidState& state, Kind kind, int k,
+                             int l = 0);
+  mfem::real_t Eval(mfem::ElementTransformation& T,
+                    const mfem::IntegrationPoint& ip) override;
+
+ private:
+  ProfileFluidState state_;
+  const StratifiedProfile* profile_;
+  Kind kind_;
+  int k_, l_;
+};
+
+/** @brief @f$\partial_k\Pi\,J\mathbf F^{-T}@f$ of a stratified fluid. */
+class StratifiedFluidStressCoefficient : public mfem::MatrixCoefficient {
+ public:
+  StratifiedFluidStressCoefficient(int dim, const ProfileFluidState& state,
+                                   int k);
+  void Eval(mfem::DenseMatrix& M, mfem::ElementTransformation& T,
+            const mfem::IntegrationPoint& ip) override;
+
+ private:
+  ProfileFluidState state_;
+  const StratifiedProfile* profile_;
+  int k_;
+  mfem::DenseMatrix F_;
 };
 
 }  // namespace Calidore

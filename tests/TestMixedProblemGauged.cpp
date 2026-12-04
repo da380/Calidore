@@ -249,13 +249,14 @@ void ExpectDegree0Agreement(int dim, int order, int levels, double tol) {
 
 // The agreement is at the two discretisations' own level, and the gauged
 // twin carries its O(eps) bias; on the coarse canned meshes it tightens
-// with the order. The order-2 cases are the gates (2-D carries the
-// class's constant-mode regularisation, which is a degree-0 matter).
-// Compare with
+// with the order. The order-2 cases are the gates. Compare with
 // Degree0DiffersFromDahlen2D, where the reduction alone is 1e-2 off and
-// more.
+// more. In 2-D, measured 2.6e-3 (potential) and 2.9e-3 (displacement);
+// until 4 December 2026 the border's columns had the compatibility
+// gauge of two dimensions, which is wrong with an eliminated fluid, and
+// the potential was 9 per cent off under a bound of 15.
 TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder2D) {
-  ExpectDegree0Agreement(2, 2, 16, 1.5e-1);
+  ExpectDegree0Agreement(2, 2, 16, 1e-2);
 }
 
 // The fluid block's energy: the closure's quadratic form J[V] at zero
@@ -307,8 +308,9 @@ TEST(MixedProblemGauged, Degree0MatchesDahlenWithLevelBorder3DOrder2) {
 // the projected Phi0 or the analytic one. The degree-0 agreement with the
 // gauged body holds with the switch on, at the projected route's gate;
 // the three variants are printed. Measured (potential, displacement
-// against the gauged body): 2-D order 2, 16 levels: 0.092, 0.014 for all
-// three, the switch moving the solution by 8e-6; 3-D order 1, 12 levels:
+// against the gauged body): 2-D order 2, 16 levels: 2.5e-3, 2.9e-3 for
+// all three (0.092, 0.014 while the border's columns had the 2-D
+// compatibility gauge); 3-D order 1, 12 levels:
 // 3.3e-4, 0.096 (solved Phi0), 1.07e-3, 0.087 (analytic, projected
 // levels), 1.17e-3, 0.088 (exact levels), the switch moving the solution
 // by 1.3e-4 in the potential and 3.8e-3 in the displacement.
@@ -341,7 +343,7 @@ void ExpectDegree0AgreementExactLevels(int dim, int order, int levels,
 }
 
 TEST(MixedProblemGauged, Degree0MatchesDahlenWithExactLevels2D) {
-  ExpectDegree0AgreementExactLevels(2, 2, 16, 1.5e-1);
+  ExpectDegree0AgreementExactLevels(2, 2, 16, 1e-2);
 }
 
 TEST(MixedProblemGauged, Degree0MatchesDahlenWithExactLevels3D) {

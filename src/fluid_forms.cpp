@@ -157,4 +157,59 @@ void ProfileFluidCouplingIntegrator::AssembleElementMatrix2(
   }
 }
 
+// ---------------------------------------------------------------------------
+// The stratified fluid's border
+
+namespace {
+
+const StratifiedProfile* AsStratified(const ProfileFluidState& state) {
+  const auto* profile = dynamic_cast<const StratifiedProfile*>(state.profile);
+  MFEM_VERIFY(profile, "A stratified fluid's form: the state's profile is "
+                       "not a StratifiedProfile.");
+  return profile;
+}
+
+}  // namespace
+
+StratifiedFluidCoefficient::StratifiedFluidCoefficient(
+    const ProfileFluidState& state, Kind kind, int k, int l)
+    : state_(state), profile_(AsStratified(state)), kind_(kind), k_(k), l_(l) {}
+
+real_t StratifiedFluidCoefficient::Eval(ElementTransformation& T,
+                                        const IntegrationPoint& ip) {
+  if (!state_.Holds(T)) {
+    return 0.0;
+  }
+  const real_t c = state_.potential->GetValue(T, ip);
+  const real_t J = state_.map ? state_.map->Jacobian(T, ip) : 1.0;
+  const StratifiedPressureValue& v = profile_->At(c);
+  switch (kind_) {
+    case Kind::Gamma:
+      return J * v.d_gamma[k_];
+    case Kind::GammaLevel:
+      return J * v.d_gamma_level[k_];
+    default:
+      return J * v.d_gamma_gamma(k_, l_);
+  }
+}
+
+StratifiedFluidStressCoefficient::StratifiedFluidStressCoefficient(
+    int dim, const ProfileFluidState& state, int k)
+    : MatrixCoefficient(dim), state_(state), profile_(AsStratified(state)),
+      k_(k) {}
+
+void StratifiedFluidStressCoefficient::Eval(DenseMatrix& M,
+                                            ElementTransformation& T,
+                                            const IntegrationPoint& ip) {
+  if (!state_.Holds(T)) {
+    M.SetSize(height);
+    M = 0.0;
+    return;
+  }
+  const real_t c = state_.potential->GetValue(T, ip);
+  const real_t J = InverseGradient(state_.map, T, ip, F_, M);
+  M.Transpose();
+  M *= J * profile_->At(c).d_gamma[k_];
+}
+
 }  // namespace Calidore

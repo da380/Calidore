@@ -9,9 +9,11 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 
 #include "Calidore/bilininteg.hpp"
 #include "Calidore/detail/fem_factory.hpp"
+#include "Calidore/fluid_forms.hpp"
 #include "Calidore/lininteg.hpp"
 
 namespace Calidore {
@@ -416,6 +418,264 @@ void NonlinearSelfGravitatingProblem::SetPotentialLoad(
   potential_flux_ = flux;
 }
 
+void NonlinearSelfGravitatingProblem::SetProfileFluid(
+    std::vector<ProfileRegion> fluids, const GridFunction& reference_potential) {
+  MFEM_VERIFY(fluids_.empty() && !reference_ready_,
+              "NonlinearSelfGravitatingProblem::SetProfileFluid: once, "
+              "before the first evaluation.");
+  MFEM_VERIFY(!fluids.empty(), "SetProfileFluid: no regions.");
+  MFEM_VERIFY(reference_potential.Size() == zeta0_->Size(),
+              "SetProfileFluid: the reference potential on the potential's "
+              "space.");
+  fluids_ = std::move(fluids);
+  const int regions = static_cast<int>(fluids_.size());
+  Mesh* ball = fes_zeta_->GetMesh();
+  Mesh* complement = fes_buffer_->GetMesh();
+  const int ball_attributes = ball->attributes.Max();
+  const int complement_attributes =
+      complement->attributes.Size() ? complement->attributes.Max() : 0;
+  fluid_ball_markers_.assign(regions, Array<int>());
+  fluid_complement_markers_.assign(regions, Array<int>());
+  for (int k = 0; k < regions; k++) {
+    MFEM_VERIFY(fluids_[k].profile, "SetProfileFluid: a region with no "
+                                    "profile.");
+    MFEM_VERIFY(fluids_[k].degree >= 0,
+                "SetProfileFluid: a region's degree is not negative.");
+    fluid_ball_markers_[k].SetSize(ball_attributes);
+    fluid_ball_markers_[k] = 0;
+    fluid_complement_markers_[k].SetSize(complement_attributes);
+    fluid_complement_markers_[k] = 0;
+    for (const int a : fluids_[k].attributes) {
+      MFEM_VERIFY(a >= 1 && a <= ball_attributes,
+                  "SetProfileFluid: no attribute " << a << ".");
+      fluid_ball_markers_[k][a - 1] = 1;
+      if (a <= complement_attributes) {
+        fluid_complement_markers_[k][a - 1] = 1;
+      }
+    }
+  }
+  fluid_offsets_.SetSize(regions + 1);
+  fluid_offsets_[0] = 0;
+  for (int k = 0; k < regions; k++) {
+    fluid_offsets_[k + 1] = fluid_offsets_[k] + fluids_[k].degree + 1;
+  }
+  gamma_.SetSize(fluid_offsets_[regions]);
+  gamma_ = 0.0;
+
+  // The stratified regions: the labels are the levels of the reference
+  // state in the region, at its nodes and at the points of the rule
+  // (every point at which a form is evaluated must have its level among
+  // them: one outside would take the extreme label, and the border lose
+  // its part there).
+  fluid_eos_.clear();
+  fluid_basis_.clear();
+  fluid_profile_.clear();
+  fluid_eos_.resize(regions);
+  fluid_basis_.resize(regions);
+  fluid_profile_.resize(regions);
+  for (int k = 0; k < regions; k++) {
+    if (fluids_[k].degree == 0) {
+      continue;
+    }
+    real_t lo = std::numeric_limits<real_t>::infinity(), hi = -lo;
+    Array<int> dofs;
+    Vector values;
+    for (int e = 0; e < ball->GetNE(); e++) {
+      if (!fluid_ball_markers_[k][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      fes_zeta_->GetElementDofs(e, dofs);
+      reference_potential.GetSubVector(dofs, values);
+      lo = std::min(lo, values.Min());
+      hi = std::max(hi, values.Max());
+      auto* T = ball->GetElementTransformation(e);
+      for (int q = 0; q < rule_->GetNPoints(); q++) {
+        const real_t c = reference_potential.GetValue(*T, rule_->IntPoint(q));
+        lo = std::min(lo, c);
+        hi = std::max(hi, c);
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+      MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_MIN, pfes->GetComm());
+      MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_MAX, pfes->GetComm());
+    }
+#endif
+    MFEM_VERIFY(hi > lo, "SetProfileFluid: region " << k << " is empty.");
+    const real_t margin = 1e-9 * (hi - lo);  // for rounding
+    const FluidEquationOfState* eos = fluids_[k].equation_of_state;
+    if (eos) {
+      MFEM_VERIFY(eos->LowestLabel() <= lo && eos->HighestLabel() >= hi,
+                  "SetProfileFluid: region "
+                      << k << "'s equation of state has labels from "
+                      << eos->LowestLabel() << " to " << eos->HighestLabel()
+                      << ", and the reference state levels from " << lo
+                      << " to " << hi << ".");
+    } else {
+      fluid_eos_[k] = std::make_unique<HomotheticEquationOfState>(
+          *fluids_[k].profile, lo - margin, hi + margin, 400,
+          fluids_[k].continuation_high_pressure,
+          fluids_[k].continuation_low_pressure);
+      eos = fluid_eos_[k].get();
+    }
+    fluid_basis_[k] = std::make_unique<PolynomialBernoulliBasis>(
+        eos->LowestLabel(), eos->HighestLabel(), fluids_[k].degree);
+    fluid_profile_[k] =
+        std::make_unique<StratifiedProfile>(*eos, *fluid_basis_[k]);
+  }
+  // The potential on the complement's mesh, where the fluid's forms on
+  // the continued displacement read it.
+  fes_zeta_complement_ = detail::MakeFESpace(
+      *fes_buffer_,
+      const_cast<FiniteElementCollection*>(fes_zeta_->FEColl()));
+  zeta_complement_ = detail::MakeGridFunction(fes_zeta_complement_.get());
+  *zeta0_ = reference_potential;
+  *zeta_ = *zeta0_;
+  zeta0_c_ = std::make_unique<GridFunctionCoefficient>(zeta0_.get());
+}
+
+const Vector& NonlinearSelfGravitatingProblem::FluidMasses() {
+  EnsureReference();
+  return masses_;
+}
+
+// The stratified regions' profiles at the state's coefficients.
+void NonlinearSelfGravitatingProblem::SyncFluids() {
+  for (size_t k = 0; k < fluid_profile_.size(); k++) {
+    if (fluid_profile_[k]) {
+      const int n = fluid_offsets_[k + 1] - fluid_offsets_[k];
+      Vector gamma(gamma_.GetData() + fluid_offsets_[k], n);
+      fluid_profile_[k]->SetCoefficients(gamma);
+    }
+  }
+}
+
+const StratifiedProfile* NonlinearSelfGravitatingProblem::StratifiedFluid(
+    int region) {
+  MFEM_VERIFY(region >= 0 && region < static_cast<int>(fluids_.size()),
+              "StratifiedFluid: no such region.");
+  SyncFluids();
+  return fluid_profile_[region].get();
+}
+
+void NonlinearSelfGravitatingProblem::ToTrue(FiniteElementSpace& fes,
+                                             const Vector& on_dofs,
+                                             Vector& on_true) const {
+  on_true.SetSize(fes.GetTrueVSize());
+  if (const auto* P = fes.GetProlongationMatrix()) {
+    P->MultTranspose(on_dofs, on_true);
+  } else {
+    on_true = on_dofs;
+  }
+}
+
+void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
+                                                 Vector& held,
+                                                 real_t* energy) {
+  const int regions = static_cast<int>(fluids_.size());
+  const int dim = fes_u_->GetMesh()->SpaceDimension();
+  auto on_complement = detail::MakeLinearForm(fes_buffer_);
+  auto on_ball = detail::MakeLinearForm(fes_zeta_);
+  std::vector<std::unique_ptr<ProfileFluidStressCoefficient>> pressures;
+  std::vector<std::unique_ptr<ProfileFluidCoefficient>> masses;
+  held.SetSize(gamma_.Size());
+  held = 0.0;
+  if (energy) {
+    *energy = 0.0;
+  }
+  SyncFluids();
+  Mesh* ball = fes_zeta_->GetMesh();
+  for (int k = 0; k < regions; k++) {
+    // A neutral region is its profile moved in level by its one number;
+    // a stratified one is a profile that holds its own coefficients.
+    const StratifiedProfile* stratified = fluid_profile_[k].get();
+    const int off = fluid_offsets_[k], n = fluid_offsets_[k + 1] - off;
+    ProfileFluidState on_c;
+    on_c.profile = stratified ? stratified : fluids_[k].profile;
+    on_c.potential = zeta_complement_.get();
+    on_c.gamma = stratified ? nullptr : &gamma_[off];
+    on_c.map = map_.get();
+    on_c.attributes = &fluid_complement_markers_[k];
+    ProfileFluidState on_b(on_c);
+    on_b.potential = zeta_.get();
+    on_b.attributes = &fluid_ball_markers_[k];
+
+    // r_u: -int Pi J tr H_V, on the continued displacement.
+    pressures.push_back(std::make_unique<ProfileFluidStressCoefficient>(
+        dim, on_c, ProfileFluidStressCoefficient::Kind::Pressure));
+    on_complement->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(*pressures.back(), rule_),
+        fluid_complement_markers_[k]);
+    // r_zeta: int rho^ J eta.
+    masses.push_back(std::make_unique<ProfileFluidCoefficient>(
+        on_b, ProfileFluidCoefficient::Kind::Mass));
+    auto* source = new DomainLFIntegrator(*masses.back());
+    source->SetIntRule(rule_);
+    on_ball->AddDomainIntegrator(source, fluid_ball_markers_[k]);
+
+    // What is held (the mass, int rho^ J; for a stratified region the
+    // moments int d_k Pi J), and the energy -int Pi J.
+    ProfileFluidCoefficient mass(on_b, ProfileFluidCoefficient::Kind::Mass);
+    ProfileFluidCoefficient pi(on_b, ProfileFluidCoefficient::Kind::Energy);
+    Vector sums(n + 1);
+    sums = 0.0;
+    for (int e = 0; e < ball->GetNE(); e++) {
+      if (!fluid_ball_markers_[k][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      auto* T = ball->GetElementTransformation(e);
+      for (int q = 0; q < rule_->GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule_->IntPoint(q);
+        T->SetIntPoint(&ip);
+        const real_t w = ip.weight * T->Weight();
+        if (stratified) {
+          const real_t c = zeta_->GetValue(*T, ip);
+          const real_t J = map_ ? map_->Jacobian(*T, ip) : 1.0;
+          const StratifiedPressureValue& v = stratified->At(c);
+          for (int i = 0; i < n; i++) {
+            sums[i] += w * J * v.d_gamma[i];
+          }
+          sums[n] -= w * J * v.pressure;
+          continue;
+        }
+        sums[0] += w * mass.Eval(*T, ip);
+        if (energy) {
+          T->SetIntPoint(&ip);
+          sums[1] += w * pi.Eval(*T, ip);
+        }
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+      MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), n + 1,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes->GetComm());
+    }
+#endif
+    for (int i = 0; i < n; i++) {
+      held(off + i) = sums[i];
+    }
+    if (energy) {
+      *energy += sums[n];
+    }
+  }
+  on_complement->Assemble();
+  on_ball->Assemble();
+  Vector on_true;
+  ToTrue(*fes_buffer_, *on_complement, on_true);
+  r_u.SetSize(fes_u_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+  if (pextension_) {
+    pextension_->MultTranspose(on_true, r_u);
+  } else
+#endif
+  {
+    extension_->MultTranspose(on_true, r_u);
+  }
+  ToTrue(*fes_zeta_, *on_ball, r_zeta);
+}
+
 bool NonlinearSelfGravitatingProblem::IsParallel() const {
   return detail::IsParallel(*fes_u_);
 }
@@ -463,6 +723,10 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
     ball = 0.0;
     ParSubMesh::Transfer(buffer, ball);
     ParSubMesh::Transfer(u, ball);
+    if (zeta_complement_) {
+      ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta_),
+                           static_cast<ParGridFunction&>(*zeta_complement_));
+    }
     return;
   }
 #endif
@@ -470,15 +734,21 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
   *u_ball_ = 0.0;
   SubMesh::Transfer(*u_buffer_, *u_ball_);
   SubMesh::Transfer(*u_, *u_ball_);
+  if (zeta_complement_) {
+    SubMesh::Transfer(*zeta_, *zeta_complement_);
+  }
 }
 
 std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem>
-NonlinearSelfGravitatingProblem::NewLinear(bool reference) {
+NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
+  // With fluids the reference's potential is the one given; without, the
+  // linear class's own.
+  Coefficient* background =
+      reference ? (fluids_.empty() ? nullptr : zeta0_c_.get()) : zeta_c_.get();
   auto linear =
       std::make_unique<LinearQuasiStaticReferentialSelfGravitatingProblem>(
-          fes_u_, fes_zeta_, *rheology_, *rho_, G_, dtn_degree_,
-          reference ? nullptr : zeta_c_.get(), std::vector<FluidRegion>{},
-          rule_);
+          fes_u_, fes_zeta_, *rheology_, *rho_, G_, dtn_degree_, background,
+          std::vector<FluidRegion>{}, rule_);
   // One rule for every gravity form, given above, and for the elastic
   // stiffness: the rule of the elastic residual and energy. The operator
   // is then the second variation of the energy as that rule integrates
@@ -491,6 +761,34 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference) {
         integrator->SetIntRule(rule_);
       }
     }
+  }
+  if (with_fluid) {
+    // A neutral region with its shift; a stratified one as the profile
+    // it is at the state's coefficients, from whose derivatives the
+    // linear class makes its border.
+    SyncFluids();
+    const int regions = static_cast<int>(fluids_.size());
+    Vector shifts(regions);
+    std::vector<ProfileRegion> at_state(fluids_);
+    for (int k = 0; k < regions; k++) {
+      shifts[k] = fluid_profile_[k] ? 0.0 : gamma_[fluid_offsets_[k]];
+      if (fluid_profile_[k]) {
+        at_state[k].profile = fluid_profile_[k].get();
+      }
+    }
+    linear->SetProfileFluidState(shifts);
+#ifdef MFEM_USE_MPI
+    if (pextension_) {
+      linear->SetProfileFluid(
+          *static_cast<ParFiniteElementSpace*>(fes_buffer_), *pextension_,
+          at_state);
+    } else
+#endif
+    {
+      linear->SetProfileFluid(*fes_buffer_, *extension_, at_state);
+    }
+    linear->SetRelTol(options_.linear_rel_tol);
+    return linear;
   }
 #ifdef MFEM_USE_MPI
   if (pextension_) {
@@ -555,19 +853,39 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
       load_u_ = *load;
     }
   }
-  *zeta0_ = reference->BackgroundPotential();
+  const auto zeta_kept = Vector(*zeta_);
+  if (fluids_.empty()) {
+    *zeta0_ = reference->BackgroundPotential();
+  }
   *zeta_ = *zeta0_;
   auto zeta0 = Vector(fes_zeta_->GetTrueVSize());
   zeta0_->GetTrueDofs(zeta0);
   reference->ApplyPotentialColumn(zeta0, reference_u_, reference_zeta_);
   reference_u_ *= 0.5;
+  if (!fluids_.empty()) {
+    // The fluids at the reference: each region's mass is the one it
+    // holds there on this rule, so that the conservation's residual is
+    // zero at the reference identically; the other rows' fluid terms
+    // join the reference's residual.
+    const auto gamma_kept = Vector(gamma_);
+    gamma_ = 0.0;
+    SyncFields();
+    Vector fluid_u, fluid_zeta;
+    FluidTerms(fluid_u, fluid_zeta, masses_, nullptr);
+    reference_u_ += fluid_u;
+    reference_zeta_ += fluid_zeta;
+    gamma_ = gamma_kept;
+    // The state as it was, where one was set before the first
+    // evaluation.
+    *zeta_ = zeta_kept;
+  }
   *u_ = u_kept;
   reference_ready_ = true;
 }
 
 void NonlinearSelfGravitatingProblem::StateResidual(
     LinearQuasiStaticReferentialSelfGravitatingProblem& at, Vector& r_u,
-    Vector& r_zeta, Vector* a_zeta) {
+    Vector& r_zeta, Vector* a_zeta, Vector* r_gamma) {
   // The gravity terms from the operator at the state: its coupling
   // applied to the potential is twice the first variation of the gravity
   // energy in the displacement, and its potential row applied to the
@@ -592,6 +910,18 @@ void NonlinearSelfGravitatingProblem::StateResidual(
   r_u.Add(0.5, coupling);
   r_u -= reference_u_;
   r_u -= load_u_;
+  if (!fluids_.empty()) {
+    Vector fluid_u, fluid_zeta, held;
+    FluidTerms(fluid_u, fluid_zeta, held, nullptr);
+    r_u += fluid_u;
+    r_zeta += fluid_zeta;
+    if (r_gamma) {
+      *r_gamma = masses_;
+      *r_gamma -= held;
+    }
+  } else if (r_gamma) {
+    r_gamma->SetSize(0);
+  }
 }
 
 void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta) {
@@ -599,6 +929,14 @@ void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta) {
   SyncFields();
   auto at = NewLinear(false);
   StateResidual(*at, r_u, r_zeta);
+}
+
+void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
+                                               Vector& r_gamma) {
+  EnsureReference();
+  SyncFields();
+  auto at = NewLinear(false);
+  StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma);
 }
 
 real_t NonlinearSelfGravitatingProblem::Energy() {
@@ -626,6 +964,13 @@ real_t NonlinearSelfGravitatingProblem::Energy() {
                   pfes->GetComm());
   }
 #endif
+  if (!fluids_.empty()) {
+    // -int Pi(zeta - gamma) J + gamma m.
+    Vector fluid_u, fluid_zeta, held;
+    auto fluid = real_t{0};
+    FluidTerms(fluid_u, fluid_zeta, held, &fluid);
+    energy += fluid + gamma_ * masses_;
+  }
   auto u = Vector(fes_u_->GetTrueVSize());
   u_->GetTrueDofs(u);
   auto zeta = Vector(fes_zeta_->GetTrueVSize());
@@ -638,7 +983,7 @@ LinearQuasiStaticReferentialSelfGravitatingProblem&
 NonlinearSelfGravitatingProblem::Tangent() {
   EnsureReference();
   SyncFields();
-  tangent_ = NewLinear(false);
+  tangent_ = NewLinear(false, !fluids_.empty());
   return *tangent_;
 }
 
@@ -646,8 +991,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
   EnsureReference();
   corrections_.clear();
   const auto print = options_.print && Root(*fes_u_);
-  auto r_u = Vector(), r_zeta = Vector();
+  auto r_u = Vector(), r_zeta = Vector(), r_gamma = Vector();
   auto force = Vector(fes_u_->GetVSize());
+  const auto with_fluid = !fluids_.empty();
   // The tangent is made at the first iteration, and at every one when the
   // method is Newton's proper.
   auto newton = options_.refresh_contraction <= 0.0;
@@ -657,14 +1003,22 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     const auto started = std::chrono::steady_clock::now();
     SyncFields();
     auto at = NewLinear(false);
-    StateResidual(*at, r_u, r_zeta);
+    StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma);
     const auto assembled = std::chrono::steady_clock::now();
     if (refresh) {
-      tangent_ = std::move(at);
+      // With fluids the tangent is a problem of its own, with their
+      // terms; the residual's gravity parts are read from one without.
+      tangent_ = with_fluid ? NewLinear(false, true) : std::move(at);
       tangents_++;
     }
     r_u.Neg();
     r_zeta.Neg();
+    if (with_fluid) {
+      // Before the forces: the potential's right-hand side is balanced
+      // with the border's.
+      r_gamma.Neg();
+      tangent_->SetProfileFluidBorderLoad(r_gamma);
+    }
     // A dual vector on true dofs in the layout the linear class takes.
     if (const auto* R = fes_u_->GetRestrictionMatrix()) {
       R->MultTranspose(r_u, force);
@@ -704,6 +1058,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     }
     *u_ += correction;
     *zeta_ += tangent_->Potential();
+    if (with_fluid) {
+      gamma_ += tangent_->ProfileFluidShifts();
+    }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);
     if (print) {

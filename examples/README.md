@@ -314,6 +314,22 @@ squared. With a uniform load the problem is radial and
 `tests/radial_nonlinear_solid.py` solves it independently.
 `./finite_strain_gravity -a2 0.5 -l 0.1 -n 4`
 
+**`nonlinear_fluid_core`**: a mantle around a fluid core given by its
+pressure profile, under a surface mass at finite amplitude
+(`NonlinearSelfGravitatingProblem` with `SetProfileFluid`), about the
+equilibrium state of `fluid_core_response`: the mantle with the
+quadratic law about its equilibrium stress, the core a neutral fluid
+whose one unknown, the shift of its levels, keeps its mass. Over a
+ladder of loads of both signs: the mean radial displacement of the
+surface and of the core's wall, linear and nonlinear, the shift, and
+the Newton iterations. With `-ex` the core is stably stratified (its
+bulk modulus above the one its density implies), with the equation of
+state its profile and bulk modulus give and a polynomial change of its
+Bernoulli function. With a uniform load the problem is radial and
+`tests/RadialNonlinearReference.hpp` (`RadialStratifiedReference.hpp`
+for a stratified core) solves it independently.
+`./nonlinear_fluid_core -a2 0.5`, `./nonlinear_fluid_core -ex 1`
+
 ### Sea level and rotation
 
 **`rotational_feedback`**: a degree-2 surface mass load without and with

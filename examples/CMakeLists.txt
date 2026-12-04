@@ -24,6 +24,7 @@ set(EXAMPLES
     fluid_reference_state       # a fluid core by its pressure profile: potential, loads, equilibrium stress, pressure datum
     prestress_family            # the family of equilibrium stresses: a self-equilibrated lid stress and the response to a load
     fluid_core_response         # a fluid core by its pressure profile: the linear response about its equilibrium, and against the mantle's pre-stress
+    nonlinear_fluid_core        # a fluid core by its pressure profile at finite amplitude: the nonlinear class with the core's level shift
     hydrostatic_figure          # the hydrostatic figure of a rotating Earth-like body by level matching
     prestress_loading           # does the deviatoric pre-stress matter for loading? (ellipse sweep)
     referential_elastogravity   # general referential problem vs the Eulerian one (self-benchmark)

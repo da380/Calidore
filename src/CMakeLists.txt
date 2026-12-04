@@ -21,6 +21,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
                                        model_export.cpp
                                        poisson.cpp
                                        fluid_forms.cpp
+                                       fluid_equation_of_state.cpp
                                        equilibrium_stress.cpp
                                        harmonic_continuation.cpp
                                        hydrostatic_figure.cpp

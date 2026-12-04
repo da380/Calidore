@@ -70,6 +70,7 @@
 #include "mfem.hpp"
 #include "Calidore/mappings.hpp"
 #include "Calidore/poisson.hpp"
+#include "Calidore/fluid_equation_of_state.hpp"
 #include "Calidore/pressure_profile.hpp"
 
 namespace Calidore {
@@ -86,6 +87,18 @@ struct ProfileRegion {
   /// stratified region takes more (five to seven coefficients reach the
   /// accuracy of a mesh). The equilibrium state does not read it.
   int degree = 0;
+  /// For a stratified region (degree above zero) at finite amplitude
+  /// (NonlinearSelfGravitatingProblem): the fluid's equation of state;
+  /// not owned. Null takes the one the profile and its bulk modulus
+  /// give (HomotheticEquationOfState), continued beyond the pressures
+  /// of the reference state with the derivatives below.
+  const FluidEquationOfState* equation_of_state = nullptr;
+  /// The pressure derivative of the fluid's bulk modulus beyond the
+  /// reference's highest pressure and beyond its lowest, for the
+  /// equation of state made from the profile; zero is the profile's
+  /// own (HomotheticEquationOfState).
+  mfem::real_t continuation_high_pressure = 0.0;
+  mfem::real_t continuation_low_pressure = 0.0;
 };
 
 /** @brief Options of a EquilibriumPotential. */

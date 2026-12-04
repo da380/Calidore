@@ -131,9 +131,12 @@ class AdiabatProfile : public PressureProfile {
   real_t rho_, c_, kappa_, b_, excess_ = 0.0;
 };
 
+// The harmonic of degree two about the last axis, with c the cosine
+// from it: 3 c^2 - 1 on a sphere and 2 c^2 - 1 on a circle (where
+// 3 c^2 - 1 has a mean of one half, and is not a harmonic).
 real_t Degree2(const Vector& x) {
   const real_t c = x[x.Size() - 1] / x.Norml2();
-  return 3.0 * c * c - 1.0;
+  return x.Size() == 2 ? 2.0 * c * c - 1.0 : 3.0 * c * c - 1.0;
 }
 
 }  // namespace
@@ -445,7 +448,11 @@ int main(int argc, char* argv[]) {
   // minimum-deviatoric stress: the same density everywhere, the fluid's
   // bulk modulus raised above the one its density profile implies. A
   // neutral core gives way to the wall by moving along its one adiabat;
-  // a stratified one must also lift denser fluid, and resists.
+  // a stratified one must also lift denser fluid, and resists. On a
+  // spherical body that is a matter of the mean alone: at the degrees
+  // above zero a fluid at rest answers a change of the potential by
+  // moving along its level surfaces, whatever its bulk modulus, and the
+  // degree-2 response does not change with the stratification.
   if (stratifications > 0) {
     examples::CsvTable strat(
         "fluid_core_response_stratification.csv",

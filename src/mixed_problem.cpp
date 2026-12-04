@@ -457,6 +457,27 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::MakeCompatible(
   B_phi.Add(-mass / outer_length_, L_outer_);
 }
 
+// Whether the border's columns take the compatibility gauge of two
+// dimensions (MakeCompatible): when the potential's constant is a null
+// vector of the unbordered operator, and a column must be balanced for
+// its solve to exist. Not with a border of the eliminated fluid regions
+// (level or profile). There the fluid's terms of the operator see the
+// potential's value, so the constant is not null for it; what is null is
+// the constant in the potential together with the border's own, a vector
+// of the bordered system. The gauge would take from each column a
+// uniform flux through the outer circle in proportion to the border's
+// unknown, which is in no equation: the flux is the load's mass alone,
+// the fluid's being kept. With it the response of a disc with a fluid
+// core to a uniform load was 2 per cent from the referential class's
+// (which an independent radial calculation confirms to 1e-5) at order
+// 2, for either border; without it 4e-4. A rotation column together
+// with a fluid border in two dimensions follows the same rule, and has
+// not been tested.
+bool LinearQuasiStaticMixedSelfGravitatingProblem::GaugeBorderColumns()
+    const {
+  return !level_enabled_ && !profile_enabled_;
+}
+
 void LinearQuasiStaticMixedSelfGravitatingProblem::AddPotentialForce(
     const Vector& f) {
   MFEM_VERIFY(f.Size() == fes_phi_->GetVSize(),
@@ -2414,7 +2435,9 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveLinearSystem(
           Coefficient* psi_save = psi_;
           psi_ = nullptr;
           Vector col(rhs[1]);
-          MakeCompatible(col);
+          if (GaugeBorderColumns()) {
+            MakeCompatible(col);
+          }
           B_phi_ = col;
           // A seeded state (the column's solution at the previous
           // operator version) is the initial guess; otherwise start cold.
@@ -2587,7 +2610,9 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveBorderedPicard(
     }
     // The 2-D compatibility fix on the summed border load, as the
     // elimination applies it per column (linear, so equivalent).
-    MakeCompatible(col);
+    if (GaugeBorderColumns()) {
+      MakeCompatible(col);
+    }
     B_phi_ = Bphi_save;
     B_phi_ -= col;
     ok = SolveUnbordered(bu_mod, X);
@@ -2827,7 +2852,9 @@ bool LinearQuasiStaticMixedSelfGravitatingProblem::SolveBorderedMonolithic(
     Vector cphi(cols[j].GetData() + offsets_[1], offsets_[2] - offsets_[1]);
     cu = Bu[j];
     Vector col(Bphi[j]);
-    MakeCompatible(col);
+    if (GaugeBorderColumns()) {
+      MakeCompatible(col);
+    }
     cphi = col;
     projector_block_->Project(cols[j]);
   }

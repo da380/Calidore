@@ -10,6 +10,7 @@
 #include "Calidore/equilibrium_figures.hpp"
 #include "Calidore/equilibrium_stress.hpp"
 #include "Calidore/fault_problem.hpp"
+#include "Calidore/fluid_equation_of_state.hpp"
 #include "Calidore/fluid_forms.hpp"
 #include "Calidore/gradient_coupling.hpp"
 #include "Calidore/harmonic_continuation.hpp"

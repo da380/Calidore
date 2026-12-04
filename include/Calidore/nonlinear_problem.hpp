@@ -237,8 +237,47 @@ class NonlinearClampedProblem {
  * only a solve needs is assembled only where the object is solved. Solve() keeps or refreshes
  * the tangent as NonlinearClampedProblem does (NewtonOptions).
  *
- * Built for a solid body (no fluid regions). Serial or parallel by the
- * spaces.
+ * **Fluid regions** (SetProfileFluid()). A fluid region given by its
+ * pressure profile has no displacement of its own. With the solid's
+ * displacement continued into it (the space and the extension given to
+ * the constructor are then those of everything that is not the body,
+ * the fluid and the buffer together: NewRadialContinuation()), it adds
+ * to the functional
+ * @f[
+ *   -\int_{\Omega_0}\Pi(\zeta - \gamma)\,J\,dX + \gamma\,m_0
+ * @f]
+ * for a neutral region, with one more unknown @f$\gamma@f$, the shift
+ * of the region's levels, conjugate to its mass @f$m_0@f$. The
+ * pressure's follower load on the wall, the wall's buoyancy, the
+ * fluid's source of gravity and the conservation of its mass are the
+ * derivatives of that term (fluid_forms.hpp), and none is coded as
+ * such. The fluid's terms of the residual are assembled from those
+ * forms; the tangent is the linear class with its profile fluid at the
+ * current state. The reference potential is given: the discrete
+ * equilibrium potential of the same fluids (EquilibriumPotential), and
+ * the residual of the reference is subtracted as for a solid body. The
+ * region's mass is that of the reference on this problem's own rule, so
+ * that the conservation's residual vanishes there identically.
+ *
+ * A stably stratified region (ProfileRegion::degree above zero) is a
+ * family of materials ordered by their reference level, with an
+ * equation of state (fluid_equation_of_state.hpp): by default the one
+ * its profile and bulk modulus give. Its unknown is the change of its
+ * Bernoulli function, a polynomial of that degree in the label,
+ * @f$\gamma(s) = \sum_k\gamma_k b_k(s)@f$, and its term of the
+ * functional
+ * @f[
+ *   -\int_{\Omega_0}\Pi_\gamma(\zeta)\,J\,dX + \sum_k\gamma_k m_k,
+ *   \qquad \Pi_\gamma(c) = \max_s P(\gamma(s) - c, s),
+ * @f]
+ * with @f$m_k@f$ the moments of the region's inventory,
+ * @f$\int\hat\rho_0 b_k@f$ over the reference state on this problem's
+ * rule. At given coefficients the fluid is a pressure profile
+ * (StratifiedProfile), and the same forms serve; the border has the
+ * profile's derivatives in the coefficients. A neutral region is the
+ * case of one coefficient.
+ *
+ * Serial or parallel by the spaces.
  */
 class NonlinearSelfGravitatingProblem {
  public:
@@ -307,6 +346,33 @@ class NonlinearSelfGravitatingProblem {
   void SetPotentialLoad(mfem::Coefficient* source,
                         mfem::VectorCoefficient* flux);
 
+  /** @brief Fluid regions given by their pressure profiles: a neutral
+   * one (ProfileRegion::degree zero) with one shift of its levels, a
+   * stratified one with a polynomial of its degree. See the class's
+   * description. The space and the extension of the constructor must be
+   * the complement's and the continuation over it. Once, before the
+   * first evaluation.
+   * @param fluids The regions, by the ball's attributes; the profiles
+   * are not owned, and each must carry the pressure's datum.
+   * @param reference_potential The discrete equilibrium potential of
+   * the reference with these fluids, on the potential's space. */
+  void SetProfileFluid(std::vector<ProfileRegion> fluids,
+                       const mfem::GridFunction& reference_potential);
+  bool HasProfileFluid() const { return !fluids_.empty(); }
+  /** @brief The state's shift of each neutral region's levels and the
+   * coefficients of each stratified region's change of its Bernoulli
+   * function, region after region (FluidOffsets()). */
+  mfem::Vector& LevelShifts() { return gamma_; }
+  /** @brief Where each region's coefficients begin in LevelShifts(),
+   * and their number at the end. */
+  const mfem::Array<int>& FluidOffsets() const { return fluid_offsets_; }
+  /** @brief Each neutral region's mass and each stratified region's
+   * moments of its inventory: the reference's. */
+  const mfem::Vector& FluidMasses();
+  /** @brief A stratified region's fluid as a profile at the current
+   * coefficients; null for a neutral region. */
+  const StratifiedProfile* StratifiedFluid(int region);
+
   NewtonOptions& Options() { return options_; }
   const NewtonOptions& Options() const { return options_; }
 
@@ -332,6 +398,10 @@ class NonlinearSelfGravitatingProblem {
   /** @brief The residual at the state, on the true dofs of the two
    * spaces. */
   void Residual(mfem::Vector& r_u, mfem::Vector& r_zeta);
+  /** @brief The same with the rows of the fluid regions' shifts: each
+   * region's mass less the mass it holds at the state. */
+  void Residual(mfem::Vector& r_u, mfem::Vector& r_zeta,
+                mfem::Vector& r_gamma);
 
   /** @brief The tangent at the state: a linear problem made there, owned
    * by this one until the next call or Solve(). */
@@ -354,13 +424,23 @@ class NonlinearSelfGravitatingProblem {
   void EnsureReference();
   // The copies of the displacement on the buffer and on the ball.
   void SyncFields();
+  // The linear problem at the state (or at the reference): its gravity
+  // forms alone, from which the residual's are read, or with the profile
+  // fluids, as the tangent.
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem>
-  NewLinear(bool reference);
+  NewLinear(bool reference, bool with_fluid = false);
   // The residual at the state from a linear problem made there, and the
   // potential row of its operator applied to the potential.
   void StateResidual(LinearQuasiStaticReferentialSelfGravitatingProblem& at,
                      mfem::Vector& r_u, mfem::Vector& r_zeta,
-                     mfem::Vector* a_zeta = nullptr);
+                     mfem::Vector* a_zeta = nullptr,
+                     mfem::Vector* r_gamma = nullptr);
+  // The fluids' terms at the state: of the two rows, of the shifts' rows
+  // (the mass held, not yet taken from the region's), and of the energy.
+  void FluidTerms(mfem::Vector& r_u, mfem::Vector& r_zeta, mfem::Vector& held,
+                  mfem::real_t* energy);
+  void ToTrue(mfem::FiniteElementSpace& fes, const mfem::Vector& on_dofs,
+              mfem::Vector& on_true) const;
   mfem::real_t Dot(const mfem::Vector& a, const mfem::Vector& b) const;
   mfem::real_t Norm(const mfem::GridFunction& v) const;
 
@@ -403,6 +483,24 @@ class NonlinearSelfGravitatingProblem {
   // rows, true dofs.
   bool reference_ready_ = false;
   mfem::Vector reference_u_, reference_zeta_, load_zeta_, load_u_;
+
+  // The profile fluids: the regions, their markers on the ball and on
+  // the complement, the shifts, the masses, the potential on the
+  // complement's mesh, and the reference's fluid terms.
+  std::vector<ProfileRegion> fluids_;
+  std::vector<mfem::Array<int>> fluid_ball_markers_, fluid_complement_markers_;
+  mfem::Vector gamma_, masses_;
+  mfem::Array<int> fluid_offsets_;
+  // For each stratified region (null for a neutral one): its equation
+  // of state when it is made here, the basis of the change of its
+  // Bernoulli function, and the fluid as a profile at the state.
+  std::vector<std::unique_ptr<FluidEquationOfState>> fluid_eos_;
+  std::vector<std::unique_ptr<BernoulliBasis>> fluid_basis_;
+  std::vector<std::unique_ptr<StratifiedProfile>> fluid_profile_;
+  void SyncFluids();
+  std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
+  std::unique_ptr<mfem::GridFunction> zeta_complement_;
+  std::unique_ptr<mfem::GridFunctionCoefficient> zeta0_c_;
 
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> tangent_;
   int tangents_ = 0;

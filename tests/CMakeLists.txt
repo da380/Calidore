@@ -119,6 +119,8 @@ if(USE_MPI)
     target_link_libraries(TestNonlinearClampedPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearSelfGravitatingPar TestNonlinearSelfGravitatingPar.cpp)
     target_link_libraries(TestNonlinearSelfGravitatingPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestNonlinearProfileFluidPar TestNonlinearProfileFluidPar.cpp)
+    target_link_libraries(TestNonlinearProfileFluidPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestFaultProblemPar TestFaultProblemPar.cpp)
     target_link_libraries(TestFaultProblemPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestViscoelasticPar TestViscoelasticPar.cpp)
@@ -249,6 +251,9 @@ if(USE_MPI)
         add_test(NAME TestNonlinearSelfGravitatingPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearSelfGravitatingPar>)
+        add_test(NAME TestNonlinearProfileFluidPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestNonlinearProfileFluidPar>)
         add_test(NAME TestQuasiStaticProblemPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestQuasiStaticProblemPar>)
@@ -621,6 +626,18 @@ gtest_discover_tests(TestFixedInventory)
 add_executable(TestHydrostaticFigure TestHydrostaticFigure.cpp)
 target_link_libraries(TestHydrostaticFigure PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestHydrostaticFigure)
+
+add_executable(TestNonlinearProfileFluid TestNonlinearProfileFluid.cpp)
+target_link_libraries(TestNonlinearProfileFluid PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestNonlinearProfileFluid)
+
+add_executable(TestFluidEquationOfState TestFluidEquationOfState.cpp)
+target_link_libraries(TestFluidEquationOfState PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestFluidEquationOfState)
+
+add_executable(TestNonlinearStratifiedFluid TestNonlinearStratifiedFluid.cpp)
+target_link_libraries(TestNonlinearStratifiedFluid PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestNonlinearStratifiedFluid)
 
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)

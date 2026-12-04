@@ -807,9 +807,18 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * must be the pressure's (ReferenceEquilibriumStress): the geometric
    * stiffness is weighted by the pressure itself.
    *
-   * Requirements: the SubMesh mode; the equilibrium mapping the
-   * identity; no FluidRegion, water or rotation. Once, before the first
-   * Solve().
+   * **Away from the reference.** A problem that is the tangent of a
+   * nonlinear one (NonlinearSelfGravitatingProblem) has the current
+   * configuration as its equilibrium mapping, the current potential as
+   * its background and each neutral region's level shifted
+   * (SetProfileFluidState()). The terms are then those of the fluid's
+   * forms at that state: the level is the background potential less the
+   * shift, and @f$J@f$ and @f$\mathbf F^{-T}@f$ of the mapping enter as
+   * in fluid_forms.hpp. A region with a degree above zero must be at the
+   * reference: the identity mapping and no shift.
+   *
+   * Requirements: the SubMesh mode; no FluidRegion, water or rotation.
+   * Once, before the first Solve().
    *
    * @param fes_complement A displacement space on the (Par)SubMesh of
    * everything that is not the body. Kept; must outlive the problem.
@@ -826,6 +835,15 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
                        const mfem::HypreParMatrix& E,
                        std::vector<ProfileRegion> fluids);
 #endif
+
+  /** @brief The level shift of each profile region at which its terms
+   * are taken (zero when not called): one number for each region, in
+   * the order of SetProfileFluid()'s regions. Before SetProfileFluid(). */
+  void SetProfileFluidState(const mfem::Vector& shifts);
+  /** @brief The right-hand side of the profile fluids' border rows, one
+   * for each coefficient (zero when not called): for a Newton step,
+   * minus the residual of each region's conservation of mass. */
+  void SetProfileFluidBorderLoad(const mfem::Vector& load);
 
   bool HasProfileFluid() const { return profile_enabled_; }
 
@@ -1010,7 +1028,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   void ComputeBackgroundPotential(mfem::Coefficient* zeta0);
   void ToTrueDofs(const mfem::FiniteElementSpace& fes, const mfem::Vector& L,
                   mfem::Vector& T) const;
-  void MakeCompatible(mfem::Vector& B_zeta) const;
+  /** @brief In two dimensions, balances a right-hand side of the
+   * potential's row by a uniform flux through the outer circle. With
+   * @p with_border the profile fluids' border data are counted with the
+   * row's mass (the problem's own right-hand side). */
+  void MakeCompatible(mfem::Vector& B_zeta, bool with_border = false) const;
   void DistributePotential(const mfem::Vector& Z);
   bool ParallelPotential() const;
 
@@ -1159,7 +1181,9 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   std::vector<mfem::Vector> profile_col_u_, profile_col_z_;
   mfem::DenseMatrix profile_Db_;
   mfem::Array<int> profile_offsets_;
-  mfem::Vector profile_gamma_;
+  mfem::Vector profile_gamma_, profile_shifts_, profile_border_load_;
+  // The coefficients of the constant one in the regions' bases.
+  mfem::Vector profile_constant_;
   mfem::FiniteElementSpace* ext_buffer_fes_ = nullptr;
   mfem::OperatorHandle A_aug_;
   mfem::OperatorHandle A_aug_clean_;  // clean-A augmentation of the

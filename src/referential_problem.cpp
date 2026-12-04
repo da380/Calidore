@@ -1680,11 +1680,23 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::ToTrueDofs(
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeCompatible(
-    Vector& B_zeta) const {
+    Vector& B_zeta, bool with_border) const {
   if (dim_ != 2) {
     return;
   }
-  const real_t mass = Dot(B_zeta, ones_);
+  real_t mass = Dot(B_zeta, ones_);
+  if (with_border && profile_enabled_ && profile_border_load_.Size() > 0) {
+    // With profile fluids the potential's constant is not null by
+    // itself: a constant added to the potential and to every region's
+    // shift (to the change of its Bernoulli function) is. What must be balanced by the flux through the outer
+    // circle is then the right-hand side's pairing with that vector, the
+    // potential row's mass and the border rows' data together. (For a
+    // Newton step the two cancel but for the load's own mass: the
+    // residual's potential row holds the mass the fluid has lost, and
+    // the border row asks for it back.) Applied twice it changes
+    // nothing more.
+    mass += profile_border_load_ * profile_constant_;
+  }
   B_zeta.Add(-mass / outer_length_, L_outer_);
 }
 
@@ -3222,7 +3234,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleForce(real_t t)
       rot_r_[k] = Dot(B_zeta_, rot_psi_true_[k]);
     }
   }
-  MakeCompatible(B_zeta_);
+  MakeCompatible(B_zeta_, true);
   if (sea_enabled_) {
     // The mass-row data int sigma_data dS at this time, along the
     // border's assembly route. NO Jacobian factor here: sigma is per
@@ -3252,7 +3264,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AddPotentialForce(
   MFEM_VERIFY(f.Size() == B_zeta_.Size(),
               "AddPotentialForce: a vector on the potential's true dofs.");
   B_zeta_ += f;
-  MakeCompatible(B_zeta_);
+  MakeCompatible(B_zeta_, true);
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::RegisterFields(DataCollection& dc) {
@@ -3327,12 +3339,36 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileMarkers() {
   }
 }
 
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetProfileFluidState(
+    const Vector& shifts) {
+  MFEM_VERIFY(!profile_enabled_,
+              "SetProfileFluidState: before SetProfileFluid().");
+  profile_shifts_ = shifts;
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    SetProfileFluidBorderLoad(const Vector& load) {
+  profile_border_load_ = load;
+}
+
 void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileStates() {
+  // The state the fluid's forms read: the shift of each region's level
+  // and the configuration, when the problem is not at the reference.
+  const int regions = static_cast<int>(profile_fluids_.size());
+  if (profile_shifts_.Size() == 0) {
+    profile_shifts_.SetSize(regions);
+    profile_shifts_ = 0.0;
+  }
+  MFEM_VERIFY(profile_shifts_.Size() == regions,
+              "SetProfileFluidState: one shift for each region.");
+  Diffeomorphism* map = ref_rheology_->EquilibriumMapping();
   profile_states_c_.clear();
-  for (size_t k = 0; k < profile_fluids_.size(); k++) {
+  for (int k = 0; k < regions; k++) {
     ProfileFluidState state;
     state.profile = profile_fluids_[k].profile;
     state.potential = zeta0_buffer_.get();
+    state.gamma = &profile_shifts_[k];
+    state.map = map->IsIdentity() ? nullptr : map;
     state.attributes = &profile_markers_[k];
     profile_states_c_.push_back(state);
   }
@@ -3368,11 +3404,30 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   MFEM_VERIFY(fluids_.empty() && !glue_set_ && !sea_enabled_ && !rot_enabled_,
               "SetProfileFluid: not with a FluidRegion, the water load or "
               "rotation.");
-  MFEM_VERIFY(ref_rheology_->EquilibriumMapping()->IsIdentity(),
-              "SetProfileFluid: the equilibrium mapping must be the "
-              "identity.");
   const int regions = static_cast<int>(profile_fluids_.size());
   MFEM_VERIFY(regions > 0, "SetProfileFluid: no regions.");
+  Diffeomorphism* mapping = ref_rheology_->EquilibriumMapping();
+  // A region whose profile is a StratifiedProfile is a stratified fluid
+  // at the state the profile holds: its border is made from the
+  // profile's own derivatives in its coefficients, at whatever
+  // configuration. Any other region with a degree above zero is the
+  // linear theory about the reference.
+  auto stratified = [&](int k) {
+    return dynamic_cast<const StratifiedProfile*>(profile_fluids_[k].profile);
+  };
+  for (int k = 0; k < regions; k++) {
+    MFEM_VERIFY(stratified(k) || profile_fluids_[k].degree == 0 ||
+                    (mapping->IsIdentity() && profile_shifts_[k] == 0.0),
+                "SetProfileFluid: region "
+                    << k << " has a degree above zero, which is built at "
+                    << "the reference only: the identity mapping and no "
+                    << "shift of its levels. (Away from it, give the "
+                    << "region as a StratifiedProfile.)");
+    MFEM_VERIFY(!stratified(k) || profile_shifts_[k] == 0.0,
+                "SetProfileFluid: region "
+                    << k << " is a StratifiedProfile, which holds its own "
+                    << "state: no shift of its levels.");
+  }
 
   // The potential block's term, int rho^' eta eta' over the fluids'
   // elements of the ball.
@@ -3383,6 +3438,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
     ProfileFluidState state;
     state.profile = profile_fluids_[k].profile;
     state.potential = zeta0_.get();
+    state.gamma = &profile_shifts_[k];
+    state.map = mapping->IsIdentity() ? nullptr : mapping;
     state.attributes = &profile_markers_[k];
     profile_states_ball_.push_back(state);
     profile_dmass_.push_back(std::make_unique<ProfileFluidCoefficient>(
@@ -3416,9 +3473,13 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
     MFEM_VERIFY(profile_fluids_[r].degree >= 0,
                 "SetProfileFluid: a region's degree is not negative.");
     profile_offsets_[r + 1] =
-        profile_offsets_[r] + profile_fluids_[r].degree + 1;
+        profile_offsets_[r] +
+        (stratified(r) ? stratified(r)->Size() : profile_fluids_[r].degree + 1);
   }
   const int total = profile_offsets_[regions];
+  // The coefficients of the constant one in each region's basis.
+  profile_constant_.SetSize(total);
+  profile_constant_ = 0.0;
   profile_col_u_.assign(total, Vector());
   profile_col_z_.assign(total, Vector());
   profile_Db_.SetSize(total);
@@ -3428,7 +3489,85 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   const IntegrationRule* rule = gravity_rule_;
   for (int r = 0; r < regions; r++) {
     const PressureProfile* profile = profile_fluids_[r].profile;
-    const int n = profile_fluids_[r].degree + 1, off = profile_offsets_[r];
+    const int off = profile_offsets_[r], n = profile_offsets_[r + 1] - off;
+
+    if (const StratifiedProfile* fluid = stratified(r)) {
+      // K_u gamma_k = -int d_k Pi J tr H_V (folded), K_zeta gamma_k =
+      // -int d_k d_c Pi J eta, K_gamma gamma = -int d_k d_l Pi J, with
+      // the derivatives of the fluid's pressure in the coefficients of
+      // the change of its Bernoulli function, at each point's level.
+      Vector constant;
+      fluid->Basis().Constant(constant);
+      for (int k = 0; k < n; k++) {
+        profile_constant_[off + k] = constant[k];
+        StratifiedFluidStressCoefficient stress(dim_, profile_states_c_[r], k);
+        auto on_complement = detail::MakeLinearForm(complement);
+        on_complement->AddDomainIntegrator(
+            new DomainLFDeformationGradientIntegrator(stress, rule));
+        on_complement->Assemble();
+        Vector on_true;
+        ToTrueDofs(*complement, *on_complement, on_true);
+        Vector& col_u = profile_col_u_[off + k];
+        col_u.SetSize(fes_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+        if (pext_E_) {
+          pext_E_->MultTranspose(on_true, col_u);
+        } else
+#endif
+        {
+          ext_E_->MultTranspose(on_true, col_u);
+        }
+        col_u.Neg();
+
+        StratifiedFluidCoefficient in_level(
+            profile_states_ball_[r],
+            StratifiedFluidCoefficient::Kind::GammaLevel, k);
+        auto on_ball = detail::MakeLinearForm(fes_zeta_);
+        auto* integrator = new DomainLFIntegrator(in_level);
+        if (rule) {
+          integrator->SetIntRule(rule);
+        }
+        on_ball->AddDomainIntegrator(integrator, profile_markers_[r]);
+        on_ball->Assemble();
+        ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[off + k]);
+        profile_col_z_[off + k].Neg();
+      }
+      DenseMatrix block(n);
+      block = 0.0;
+      const ProfileFluidState& state = profile_states_ball_[r];
+      for (int e = 0; e < ball->GetNE(); e++) {
+        if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+          continue;
+        }
+        auto* T = ball->GetElementTransformation(e);
+        const IntegrationRule& ir =
+            rule ? *rule
+                 : IntRules.Get(T->GetGeometryType(),
+                                2 * fes_zeta_->GetMaxElementOrder() + 2);
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+          const IntegrationPoint& ip = ir.IntPoint(q);
+          T->SetIntPoint(&ip);
+          const real_t w = ip.weight * T->Weight();
+          const real_t c = state.potential->GetValue(*T, ip);
+          const real_t J = state.map ? state.map->Jacobian(*T, ip) : 1.0;
+          block.Add(-w * J, fluid->At(c).d_gamma_gamma);
+        }
+      }
+#ifdef MFEM_USE_MPI
+      if (pfes_zeta_) {
+        MPI_Allreduce(MPI_IN_PLACE, block.Data(), n * n,
+                      MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                      pfes_zeta_->GetComm());
+      }
+#endif
+      for (int k = 0; k < n; k++) {
+        for (int l = 0; l < n; l++) {
+          profile_Db_(off + k, off + l) = block(k, l);
+        }
+      }
+      continue;
+    }
+    profile_constant_[off] = 1.0;  // b_0 = 1
 
     // The region's range of levels and its least stratification, over
     // the points of the rule.
@@ -3493,6 +3632,72 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
       }
       db *= 2.0 / (hi - lo);
     };
+
+    if (n == 1) {
+      // A neutral region, at whatever state: the forms of fluid_forms.hpp
+      // with the shift and the configuration. K_u gamma = -int rho^ J
+      // tr H_V (folded), K_zeta gamma = -int rho^' J eta, K_gamma gamma =
+      // int rho^' J.
+      ProfileFluidStressCoefficient density_stress(
+          dim_, profile_states_c_[r],
+          ProfileFluidStressCoefficient::Kind::Density);
+      auto on_complement = detail::MakeLinearForm(complement);
+      on_complement->AddDomainIntegrator(
+          new DomainLFDeformationGradientIntegrator(density_stress, rule));
+      on_complement->Assemble();
+      Vector on_true;
+      ToTrueDofs(*complement, *on_complement, on_true);
+      Vector& col_u = profile_col_u_[off];
+      col_u.SetSize(fes_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+      if (pext_E_) {
+        pext_E_->MultTranspose(on_true, col_u);
+      } else
+#endif
+      {
+        ext_E_->MultTranspose(on_true, col_u);
+      }
+      col_u.Neg();
+
+      ProfileFluidCoefficient dmass(
+          profile_states_ball_[r],
+          ProfileFluidCoefficient::Kind::MassDerivative);
+      auto on_ball = detail::MakeLinearForm(fes_zeta_);
+      auto* integrator = new DomainLFIntegrator(dmass);
+      if (rule) {
+        integrator->SetIntRule(rule);
+      }
+      on_ball->AddDomainIntegrator(integrator, profile_markers_[r]);
+      on_ball->Assemble();
+      ToTrueDofs(*fes_zeta_, *on_ball, profile_col_z_[off]);
+      profile_col_z_[off].Neg();
+
+      real_t block = 0.0;
+      for (int e = 0; e < ball->GetNE(); e++) {
+        if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+          continue;
+        }
+        auto* T = ball->GetElementTransformation(e);
+        const IntegrationRule& ir =
+            rule ? *rule
+                 : IntRules.Get(T->GetGeometryType(),
+                                2 * fes_zeta_->GetMaxElementOrder() + 2);
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+          const IntegrationPoint& ip = ir.IntPoint(q);
+          T->SetIntPoint(&ip);
+          const real_t w = ip.weight * T->Weight();
+          block += w * dmass.Eval(*T, ip);
+        }
+      }
+#ifdef MFEM_USE_MPI
+      if (pfes_zeta_) {
+        MPI_Allreduce(MPI_IN_PLACE, &block, 1, MPITypeMap<real_t>::mpi_type,
+                      MPI_SUM, pfes_zeta_->GetComm());
+      }
+#endif
+      profile_Db_(off, off) = block;
+      continue;
+    }
 
     for (int k = 0; k < n; k++) {
       // varpi_k and its derivative in the level, as fields.
@@ -3973,10 +4178,24 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
                                  BorderedElimination::State& xs) mutable {
           B_zeta_.Swap(zwork);
           B_zeta_ = rhs[1];
-          // 2-D: the level border's nu columns need the compatibility
-          // gauge, as in the mixed class (no-op in 3-D, where the
-          // sea/rotation borders live).
-          MakeCompatible(B_zeta_);
+          // The columns are NOT given the compatibility gauge of two
+          // dimensions (MakeCompatible), which the right-hand side has.
+          // The only borders there are the level border and the profile
+          // fluids'. With either, the potential's constant is not null
+          // for the unbordered operator, whose fluid terms see the
+          // potential's value; what is null is the constant in the
+          // potential together with the border's own (the level's
+          // values, or every region's shift), a vector of the bordered
+          // system. The gauge would take from each column a uniform flux
+          // through the outer circle in proportion to the border's
+          // unknown, which is in no equation. With it (as the mixed
+          // class has it, where the fluid's density changes by a
+          // divergence and the constant is null) the response of a disc
+          // to a uniform load was 13 per cent off an independent radial
+          // calculation at the surface and 19 at the core's wall,
+          // whatever the mesh, for both borders; without it 2e-5 and
+          // 1e-6 for the profile fluid, 4e-5 and 2e-4 for the level
+          // border.
           xs[0].SetSize(rhs[0].Size());
           xs[0] = 0.0;
           const bool converged = SolveUnbordered(rhs[0], xs[0]);
@@ -4052,6 +4271,11 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   // column (K_u gamma, K_zeta gamma), and the block K_gamma gamma; the
   // rows carry no data.
   for (int k = 0; k < np; k++) {
+    if (profile_border_load_.Size() > 0) {
+      MFEM_VERIFY(profile_border_load_.Size() == np,
+                  "SetProfileFluidBorderLoad: one for each coefficient.");
+      r[nb0 + nl + k] = profile_border_load_[k];
+    }
     columns[nb0 + nl + k] = {profile_col_u_[k], profile_col_z_[k]};
     for (int l = 0; l < np; l++) {
       Db(nb0 + nl + k, nb0 + nl + l) = profile_Db_(k, l);
