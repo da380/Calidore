@@ -213,6 +213,13 @@ struct FluidRegion {
                   ///< coupling dropped (both halves): buoyancy only.
   };
 
+  /// The region's domain attributes. One fluid is one region: layers
+  /// of a model that adjoin with no jump of the density (a fluid cut
+  /// where its stratification changes) belong together here, their
+  /// ends declared to a border as its layers' ends. Given as regions
+  /// of their own, each is closed by a border of its own and nothing
+  /// holds the pressure continuous where they meet: the response of
+  /// degree 0 is then wrong by several per cent.
   mfem::Array<int> attributes;
   mfem::Coefficient* density = nullptr;
   mfem::Coefficient* density_gradient = nullptr;

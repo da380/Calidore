@@ -909,21 +909,55 @@ class Case {
     // The fluid layers: the density on the parent's fluid elements, and on
     // the solid's boundary elements the density of the fluid beyond them.
     const int n_bdr = solid->bdr_attributes.Max();
+    // The radii where two fluid layers of one region meet.
+    std::vector<double> fluid_joins;
     if (method == "dahlen" || ref_eliminated) {
       fluid_side_ = FluidSideDensity(manifest, n_bdr);
       rho_interface_c_ = std::make_unique<PWConstCoefficient>(fluid_side_);
       const int first = manifest.Interfaces().front().attribute;
-      for (const int attribute : fluid_attributes) {
+      // The fluid regions. Fluid layers that adjoin with no jump of the
+      // density are one fluid, cut where its stratification changes, and
+      // one region: as regions of their own each would close on itself,
+      // with nothing to hold the pressure continuous where they meet
+      // (the response of degree 0 is then wrong by several per cent).
+      std::vector<Array<int>> fluid_groups;
+      {
+        Array<int> sorted(fluid_attributes);
+        sorted.Sort();
+        for (const int a : sorted) {
+          bool joins = false;
+          if (!fluid_groups.empty()) {
+            const int below = fluid_groups.back().Last();
+            for (const auto& itf : manifest.Interfaces()) {
+              if (itf.BelowAttribute() == below && itf.AboveAttribute() == a) {
+                const double lo = itf.ValueBeside("rho", below);
+                const double hi = itf.ValueBeside("rho", a);
+                joins = std::abs(hi - lo) < 1e-8 * std::abs(hi);
+                if (joins) {
+                  fluid_joins.push_back(itf.radius);
+                }
+              }
+            }
+          }
+          if (joins) {
+            fluid_groups.back().Append(a);
+          } else {
+            fluid_groups.push_back(Array<int>({a}));
+          }
+        }
+      }
+      for (const Array<int>& group : fluid_groups) {
+        const int attribute = group[0];
         FluidRegion f;
-        f.attributes = Array<int>({attribute});
+        f.attributes = group;
         // Unmeshed (folded) solids join the region of an adjacent fluid,
         // so their background density sources Phi_0 through it.
         for (const int s : folded_attributes) {
           for (const auto& itf : manifest.Interfaces()) {
             if ((itf.BelowAttribute() == s &&
-                 itf.AboveAttribute() == attribute) ||
+                 group.Find(itf.AboveAttribute()) >= 0) ||
                 (itf.AboveAttribute() == s &&
-                 itf.BelowAttribute() == attribute)) {
+                 group.Find(itf.BelowAttribute()) >= 0)) {
               f.attributes.Append(s);
               break;
             }
@@ -935,19 +969,24 @@ class Case {
         // Only interfaces with a meshed solid side assemble: a folded
         // inner core's ICB is interior to the unmeshed region.
         Array<int> region_interfaces;
-        for (const int b : manifest.FluidSolidInterfaces(attribute)) {
-          const auto& itf = manifest.Interfaces()[b - first];
-          if (solid_attributes.Find(itf.BelowAttribute()) >= 0 ||
-              solid_attributes.Find(itf.AboveAttribute()) >= 0) {
-            region_interfaces.Append(b);
+        for (const int member : group) {
+          for (const int b : manifest.FluidSolidInterfaces(member)) {
+            const auto& itf = manifest.Interfaces()[b - first];
+            if (solid_attributes.Find(itf.BelowAttribute()) >= 0 ||
+                solid_attributes.Find(itf.AboveAttribute()) >= 0) {
+              region_interfaces.Append(b);
+            }
           }
+        }
+        bool stated = model_file_.has_value();
+        for (const int member : group) {
+          stated = stated && model_file_->HasField(member - 1, kStratification);
         }
         f.interface_marker = Marker(region_interfaces, n_bdr);
         if (options.no_fluid_gradient && cmb == "full") {
           f.density_gradient = &zero_;
         }
-        if (method == "dahlen" && model_file_ &&
-            model_file_->HasField(attribute - 1, kStratification)) {
+        if (method == "dahlen" && stated) {
           // The stratification the model states for the layer: the class
           // takes d rho / d Phi_0 from it, with no derivative on the
           // mesh, and the profile border its layers.
@@ -982,11 +1021,13 @@ class Case {
           // fluid-side value at the region's outermost interface (the
           // core-top density for a core).
           real_t rho_c = 0.0, r_max = -1.0;
-          for (const int b : manifest.FluidSolidInterfaces(attribute)) {
-            const auto& itf = manifest.Interfaces()[b - first];
-            if (itf.radius > r_max) {
-              r_max = itf.radius;
-              rho_c = itf.ValueBeside("rho", attribute);
+          for (const int member : group) {
+            for (const int b : manifest.FluidSolidInterfaces(member)) {
+              const auto& itf = manifest.Interfaces()[b - first];
+              if (itf.radius > r_max) {
+                r_max = itf.radius;
+                rho_c = itf.ValueBeside("rho", member);
+              }
             }
           }
           f.uniform_density = rho_c;
@@ -1038,7 +1079,9 @@ class Case {
           // The layers the model declares: the level of the background
           // potential at each radius where a fluid layer's
           // stratification changes.
-          std::vector<double> radii;
+          // And where two fluid layers of one region meet, which is
+          // where a fluid cut into layers has such a change.
+          std::vector<double> radii(fluid_joins);
           for (const int attribute : fluid_attributes) {
             if (model_file_->HasField(attribute - 1, kStratification)) {
               const auto changes =
