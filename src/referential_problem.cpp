@@ -2292,6 +2292,8 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSurfaceLoad(
     ExternalLoad().AddBoundaryIntegrator(
         new VectorBoundaryLFIntegrator(*force), marker);
     applied_vectors_.push_back(std::move(force));
+  }
+  if (spin_enabled_) {
     spin_loads_.emplace_back(minus_sigma.get(), bdr_marker);
   }
   load_coefs_.push_back(std::move(minus_sigma));
@@ -2360,8 +2362,10 @@ class SpinFluidForce : public VectorCoefficient {
     MappedPosition(state_.map, T, ip, x_);
     rate_->Gradient(x_, V);
     V *= J * state_.profile->Density(c);
-    state_.applied->Gradient(x_, g_);
-    V.Add(J * state_.profile->DensityDerivative(c) * rate_->Value(x_), g_);
+    if (state_.applied) {
+      state_.applied->Gradient(x_, g_);
+      V.Add(J * state_.profile->DensityDerivative(c) * rate_->Value(x_), g_);
+    }
   }
 
  private:
@@ -2373,18 +2377,49 @@ class SpinFluidForce : public VectorCoefficient {
 }  // namespace
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSpin(
-    const CentrifugalSpatialPotential& psi, real_t angular_momentum) {
+    const CentrifugalSpatialPotential& psi, real_t angular_momentum,
+    bool free_centre, real_t mass) {
   MFEM_VERIFY(dim_ == 3, "SetSpin: three dimensions.");
-  MFEM_VERIFY(psi.Centre().Norml2() == 0.0,
-              "SetSpin: the axis through the origin.");
   SetAppliedPotential(psi);
   spin_enabled_ = true;
   spin_psi_ = &psi;
   spin_h_ = angular_momentum;
+  spin_free_centre_ = free_centre;
+  spin_mass_ = mass;
+  spin_omega_.SetSize(3);
+  spin_omega_ = 0.0;
+  spin_centre_.SetSize(3);
+  spin_centre_ = 0.0;
+  spin_r_.SetSize(free_centre ? 6 : 3);
+  spin_r_ = 0.0;
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSpinFromData(
+    const CentrifugalSpatialPotential& psi, const Vector& principal_moments) {
+  MFEM_VERIFY(dim_ == 3, "SetSpinFromData: three dimensions.");
+  MFEM_VERIFY(!spin_enabled_ && !applied_ && !profile_enabled_ && !ext_set_ &&
+                  load_markers_.empty(),
+              "SetSpinFromData: once, before SetProfileFluid, the vacuum "
+              "extension and SetSurfaceLoad, and not with SetAppliedPotential "
+              "or SetSpin.");
+  MFEM_VERIFY(fluids_.empty() && !sea_enabled_ && !rot_enabled_,
+              "SetSpinFromData: not with a FluidRegion, the water load or "
+              "the older rotation borders.");
+  const Vector& omega = psi.AngularVelocity();
+  MFEM_VERIFY(psi.Centre().Norml2() == 0.0 && omega(0) == 0.0 &&
+                  omega(1) == 0.0 && omega(2) != 0.0,
+              "SetSpinFromData: the rate about the third axis, through the "
+              "origin.");
+  MFEM_VERIFY(principal_moments.Size() == 3,
+              "SetSpinFromData: three principal moments.");
+  spin_enabled_ = true;
+  spin_psi_ = &psi;
+  spin_moments_ = principal_moments;
   spin_omega_.SetSize(3);
   spin_omega_ = 0.0;
   spin_r_.SetSize(3);
   spin_r_ = 0.0;
+  MarkOperatorDirty();
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SpinMoments(
@@ -2471,8 +2506,9 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
   }
   Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
   Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
-  // The part's inertia and its relative angular momentum.
-  Vector sums(12);
+  // The part's inertia, its relative angular momentum, its momentum, its
+  // mass and its first moment.
+  Vector sums(19);
   sums = 0.0;
   Vector x, u;
   for (int e = 0; e < body->GetNE(); e++) {
@@ -2498,11 +2534,16 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
       sums(9) += w * (x(1) * u(2) - x(2) * u(1));
       sums(10) += w * (x(2) * u(0) - x(0) * u(2));
       sums(11) += w * (x(0) * u(1) - x(1) * u(0));
+      for (int i = 0; i < 3; i++) {
+        sums(12 + i) += w * u(i);
+        sums(16 + i) += w * x(i);
+      }
+      sums(15) += w;
     }
   }
 #ifdef MFEM_USE_MPI
   if (pfes_) {
-    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), 12,
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), 19,
                   MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
   }
 #endif
@@ -2526,7 +2567,41 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
   Vector turned(3);
   theta.cross3D(spin_psi_->AngularVelocity(), turned);
   spin_omega_ += turned;
+  if (spin_free_centre_) {
+    // And no net translation of the part: the displacement and the
+    // centre shifted together (the centre turned with the frame first).
+    theta.cross3D(spin_psi_->Centre(), turned);
+    spin_centre_ += turned;
+    // The rotation's own momentum is the part's first moment turned,
+    // which the shift takes out with the displacement's.
+    Vector moment(sums.GetData() + 16, 3), shift(3);
+    theta.cross3D(moment, shift);
+    for (int i = 0; i < 3; i++) {
+      shift(i) = -(sums(12 + i) + shift(i)) / sums(15);
+    }
+    VectorConstantCoefficient translation(shift);
+    rotation->ProjectCoefficient(translation);
+    *u_ += *rotation;
+    spin_centre_ += shift;
+  }
   return theta;
+}
+
+// The potentials of the rate's border: the derivatives of the
+// centrifugal potential in its parameters, the three components of the
+// rate and (with a free centre) of the point the axis passes through.
+std::vector<QuadraticSpatialPotential>
+LinearQuasiStaticReferentialSelfGravitatingProblem::SpinPotentials() const {
+  std::vector<QuadraticSpatialPotential> first;
+  for (int k = 0; k < 3; k++) {
+    first.push_back(spin_psi_->RateDerivative(k));
+  }
+  if (spin_free_centre_) {
+    for (int k = 0; k < 3; k++) {
+      first.push_back(spin_psi_->CentreDerivative(k));
+    }
+  }
+  return first;
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
@@ -2538,23 +2613,24 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
   Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
   Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
   const Vector& omega = spin_psi_->AngularVelocity();
+  const Vector& centre = spin_psi_->Centre();
   const real_t rate_size = omega.Norml2();
   MFEM_VERIFY(rate_size > 0.0, "SetSpin: the rate is zero.");
-  if (spin_h_ <= 0.0) {
+  const bool from_data = spin_moments_.Size() == 3;
+  if (!from_data && spin_h_ <= 0.0) {
     spin_h_ = ModelAngularMomentum().Norml2();
   }
-  QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
-                                       spin_psi_->RateDerivative(1),
-                                       spin_psi_->RateDerivative(2)};
+  const std::vector<QuadraticSpatialPotential> first = SpinPotentials();
+  const int nq = static_cast<int>(first.size());
   const int regions = profile_enabled_
                           ? static_cast<int>(profile_states_ball_.size())
                           : 0;
   const int np = profile_enabled_ ? profile_Db_.Height() : 0;
-  spin_col_u_.assign(3, Vector());
-  spin_col_z_.assign(3, Vector());
-  spin_cross_.SetSize(3, np);
+  spin_col_u_.assign(nq, Vector());
+  spin_col_z_.assign(nq, Vector());
+  spin_cross_.SetSize(nq, np);
   spin_cross_ = 0.0;
-  spin_D_.SetSize(3);
+  spin_D_.SetSize(nq);
   spin_D_ = 0.0;
   FiniteElementSpace* complement = ext_buffer_fes_;
 #ifdef MFEM_USE_MPI
@@ -2570,17 +2646,17 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
   Mesh* body = fes_->GetMesh();
   Mesh* ball = fes_zeta_->GetMesh();
 
-  for (int k = 0; k < 3; k++) {
+  for (int k = 0; k < nq; k++) {
     // The column in the displacement: the solid's, a surface mass's (a
     // tangent's), and the fluids', folded.
-    SpatialPotentialGradientCoefficient on_solid(dim_, rate[k], map, rho_);
+    SpatialPotentialGradientCoefficient on_solid(dim_, first[k], map, rho_);
     auto solid = detail::MakeLinearForm(fes_);
     solid->AddDomainIntegrator(
         WithGravityRule(new VectorDomainLFIntegrator(on_solid)));
     std::unique_ptr<SpatialPotentialGradientCoefficient> on_surface;
     if (applied_sigma_) {
       on_surface = std::make_unique<SpatialPotentialGradientCoefficient>(
-          dim_, rate[k], map, applied_sigma_);
+          dim_, first[k], map, applied_sigma_);
       solid->AddBoundaryIntegrator(new VectorBoundaryLFIntegrator(*on_surface),
                                    applied_sigma_marker_);
     }
@@ -2601,11 +2677,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
       const ProfileFluidState& on_b = profile_states_ball_[r];
       // int (rho^ J p_k + rho^' J psi_k p) . V + int rho^ psi_k J tr H_V.
       vectors.push_back(
-          std::make_unique<SpinFluidForce>(dim_, on_c, rate[k]));
+          std::make_unique<SpinFluidForce>(dim_, on_c, first[k]));
       on_complement->AddDomainIntegrator(
           WithGravityRule(new VectorDomainLFIntegrator(*vectors.back())));
       scalars.push_back(
-          std::make_unique<SpatialPotentialCoefficient>(rate[k], on_c.map));
+          std::make_unique<SpatialPotentialCoefficient>(first[k], on_c.map));
       matrices.push_back(std::make_unique<ProfileFluidStressCoefficient>(
           dim_, on_c, ProfileFluidStressCoefficient::Kind::Density));
       auto* density_stress = matrices.back().get();
@@ -2619,7 +2695,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
           on_b, ProfileFluidCoefficient::Kind::MassDerivative));
       auto* slope = scalars.back().get();
       scalars.push_back(
-          std::make_unique<SpatialPotentialCoefficient>(rate[k], on_b.map));
+          std::make_unique<SpatialPotentialCoefficient>(first[k], on_b.map));
       auto* value = scalars.back().get();
       scalars.push_back(std::make_unique<ProductCoefficient>(*slope, *value));
       on_ball->AddDomainIntegrator(
@@ -2642,28 +2718,42 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
     ToTrueDofs(*fes_zeta_, *on_ball, spin_col_z_[k]);
   }
 
-  // The dense blocks. D = int rho~ psi_kl + int (rho^ psi_kl + rho^'
-  // psi_k psi_l) J [+ int sigma psi_kl] + h (1 - n n) / |Omega|; against
-  // the fluids' border, -int rho^' J psi_k (a stratified region's
-  // -int d_i d_c Pi J psi_k).
-  DenseMatrix sums(3, 3 + np);
+  // The dense blocks. Of the parameters a, b: int rho~ psi_ab + int (rho^
+  // psi_ab + rho^' psi_a psi_b) J [+ int sigma psi_ab], psi_ab the second
+  // derivatives of the potential; against the fluids' border,
+  // -int rho^' J psi_a (a stratified region's -int d_i d_c Pi J psi_a).
+  // The last column of the sums is the mass.
+  DenseMatrix sums(nq, nq + np + 1);
   sums = 0.0;
-  Vector x;
-  real_t second[3][3];
-  auto add_second = [&](real_t w) {
+  Vector x, d(3);
+  DenseMatrix second(nq);
+  // The second derivatives at a place, d = x - c:
+  //   rate, rate      -(delta_kl |d|^2 - d_k d_l)
+  //   centre, rate    (A_l d)_k = 2 Omega_l d_k - delta_kl Omega.d
+  //                               - Omega_k d_l
+  //   centre, centre  -A_kl
+  auto eval_second = [&]() {
+    d = x;
+    d -= centre;
+    const real_t d2 = d * d, od = omega * d;
     for (int k = 0; k < 3; k++) {
       for (int l = 0; l < 3; l++) {
-        sums(k, l) += w * second[k][l];
+        second(k, l) = -((k == l ? d2 : 0.0) - d(k) * d(l));
+        if (nq == 6) {
+          second(3 + k, l) = second(l, 3 + k) =
+              2.0 * omega(l) * d(k) - (k == l ? od : 0.0) - omega(k) * d(l);
+          second(3 + k, 3 + l) = -spin_psi_->Matrix()(k, l);
+        }
       }
     }
   };
-  auto eval_second = [&]() {
-    for (int k = 0; k < 3; k++) {
-      for (int l = 0; l < 3; l++) {
-        second[k][l] =
-            CentrifugalSpatialPotential::RateSecondDerivative(k, l).Value(x);
+  auto add_second = [&](real_t w) {
+    for (int a = 0; a < nq; a++) {
+      for (int b = 0; b < nq; b++) {
+        sums(a, b) += w * second(a, b);
       }
     }
+    sums(0, nq + np) += w;
   };
   for (int e = 0; e < body->GetNE(); e++) {
     auto* T = body->GetElementTransformation(e);
@@ -2671,8 +2761,13 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
     for (int q = 0; q < ir.GetNPoints(); q++) {
       const IntegrationPoint& ip = ir.IntPoint(q);
       MappedPosition(map, *T, ip, x);
+      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      if (from_data) {
+        sums(0, nq + np) += w;
+        continue;
+      }
       eval_second();
-      add_second(ip.weight * T->Weight() * rho_->Eval(*T, ip));
+      add_second(w);
     }
   }
   if (applied_sigma_) {
@@ -2691,6 +2786,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
       }
     }
   }
+  Vector value(nq);
   for (int r = 0; r < regions; r++) {
     const ProfileFluidState& state = profile_states_ball_[r];
     const auto* stratified =
@@ -2712,24 +2808,27 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
         const real_t w = ip.weight * T->Weight() * J;
         const real_t density = state.profile->Density(c);
         const real_t slope = state.profile->DensityDerivative(c);
-        real_t value[3];
-        for (int k = 0; k < 3; k++) {
-          value[k] = rate[k].Value(x);
+        for (int a = 0; a < nq; a++) {
+          value(a) = first[a].Value(x);
         }
-        eval_second();
-        add_second(w * density);
-        for (int k = 0; k < 3; k++) {
-          for (int l = 0; l < 3; l++) {
-            sums(k, l) += w * slope * value[k] * value[l];
+        if (from_data) {
+          sums(0, nq + np) += w * density;
+        } else {
+          eval_second();
+          add_second(w * density);
+        }
+        for (int a = 0; a < nq; a++) {
+          for (int b = 0; b < nq; b++) {
+            sums(a, b) += w * slope * value(a) * value(b);
           }
           if (stratified) {
             const StratifiedPressureValue& v =
                 stratified->At(state.Potential(*T, ip));
             for (int i = 0; i < n; i++) {
-              sums(k, 3 + off + i) -= w * v.d_gamma_level[i] * value[k];
+              sums(a, nq + off + i) -= w * v.d_gamma_level[i] * value(a);
             }
           } else {
-            sums(k, 3 + off) -= w * slope * value[k];
+            sums(a, nq + off) -= w * slope * value(a);
           }
         }
       }
@@ -2737,19 +2836,45 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
   }
 #ifdef MFEM_USE_MPI
   if (pfes_) {
-    MPI_Allreduce(MPI_IN_PLACE, sums.Data(), 3 * (3 + np),
+    MPI_Allreduce(MPI_IN_PLACE, sums.Data(), nq * (nq + np + 1),
                   MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
   }
 #endif
-  for (int k = 0; k < 3; k++) {
-    for (int l = 0; l < 3; l++) {
-      spin_D_(k, l) = sums(k, l) + spin_h_ / rate_size *
-                                       ((k == l ? 1.0 : 0.0) -
-                                        omega(k) * omega(l) /
-                                            (rate_size * rate_size));
+  if (spin_mass_ <= 0.0) {
+    spin_mass_ = sums(0, nq + np);
+  }
+  for (int a = 0; a < nq; a++) {
+    for (int b = 0; b < nq; b++) {
+      spin_D_(a, b) = sums(a, b);
     }
     for (int i = 0; i < np; i++) {
-      spin_cross_(k, i) = sums(k, 3 + i);
+      spin_cross_(a, i) = sums(a, nq + i);
+    }
+  }
+  for (int k = 0; k < 3; k++) {
+    for (int l = 0; l < 3; l++) {
+      if (!from_data) {
+        // h (1 - n n) / |Omega|, of h |Omega|.
+        spin_D_(k, l) += spin_h_ / rate_size *
+                         ((k == l ? 1.0 : 0.0) -
+                          omega(k) * omega(l) / (rate_size * rate_size));
+      }
+      if (nq == 6) {
+        // Of -M (c . Omega)^2 / 2, which holds the centre's part along
+        // the axis, where the potential does not.
+        const real_t co = centre * omega;
+        spin_D_(k, l) -= spin_mass_ * centre(k) * centre(l);
+        spin_D_(3 + k, 3 + l) -= spin_mass_ * omega(k) * omega(l);
+        const real_t mixed =
+            -spin_mass_ * ((k == l ? co : 0.0) + omega(k) * centre(l));
+        spin_D_(3 + k, l) += mixed;
+        spin_D_(l, 3 + k) += mixed;
+      }
+    }
+    if (from_data) {
+      // The usual theory's block, of the moments given.
+      spin_D_(k, k) += k < 2 ? spin_moments_(2) - spin_moments_(k)
+                             : -spin_moments_(2);
     }
   }
 }
@@ -4002,10 +4127,9 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleForce(real_t t)
     // The rate's rows: -int sigma psi_k dS, the loads' own inertia.
     Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
     Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
-    QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
-                                         spin_psi_->RateDerivative(1),
-                                         spin_psi_->RateDerivative(2)};
-    spin_r_.SetSize(3);
+    const std::vector<QuadraticSpatialPotential> rate = SpinPotentials();
+    const int nq = static_cast<int>(rate.size());
+    spin_r_.SetSize(nq);
     spin_r_ = 0.0;
     Mesh* body = fes_->GetMesh();
     Vector x;
@@ -4021,7 +4145,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleForce(real_t t)
           const IntegrationPoint& ip = ir.IntPoint(q);
           MappedPosition(map, *T, ip, x);
           const real_t w = ip.weight * T->Weight() * load.first->Eval(*T, ip);
-          for (int k = 0; k < 3; k++) {
+          for (int k = 0; k < nq; k++) {
             spin_r_(k) += w * rate[k].Value(x);
           }
         }
@@ -4029,7 +4153,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleForce(real_t t)
     }
 #ifdef MFEM_USE_MPI
     if (pfes_) {
-      MPI_Allreduce(MPI_IN_PLACE, spin_r_.GetData(), 3,
+      MPI_Allreduce(MPI_IN_PLACE, spin_r_.GetData(), nq,
                     MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
     }
 #endif
@@ -5074,7 +5198,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     nl += L.size;
   }
   const int np = profile_enabled_ ? profile_Db_.Height() : 0;
-  const int nsp = spin_enabled_ ? 3 : 0;
+  const int nsp = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
   const int nb = nb0 + nl + np + nsp;
   if (spin_enabled_) {
     BuildSpinBorder();
@@ -5200,7 +5324,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   for (int k = 0; k < nsp; k++) {
     const int row = nb0 + nl + np + k;
     columns[row] = {spin_col_u_[k], spin_col_z_[k]};
-    r[row] = spin_load_.Size() == 3 ? spin_load_[k] : spin_r_[k];
+    r[row] = spin_load_.Size() == nsp ? spin_load_[k] : spin_r_[k];
     for (int l = 0; l < nsp; l++) {
       Db(row, nb0 + nl + np + l) = spin_D_(k, l);
     }
@@ -5219,7 +5343,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     profile_gamma_[k] = y[nb0 + nl + k];
   }
   for (int k = 0; k < nsp; k++) {
-    spin_omega_[k] = y[nb0 + nl + np + k];
+    (k < 3 ? spin_omega_[k] : spin_centre_[k - 3]) = y[nb0 + nl + np + k];
   }
   phi_g_ = sea_enabled_ ? y[0] : 0.0;
   for (int k = 0; k < nw; k++) {

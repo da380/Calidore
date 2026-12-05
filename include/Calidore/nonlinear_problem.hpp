@@ -392,20 +392,58 @@ class NonlinearSelfGravitatingProblem {
    * axis of greatest moment, which a sphere is not. The rigid motions
    * are removed from the displacement as before, a choice of frame.
    *
+   * With @p free_centre the point the axis passes through is part of
+   * the state as well, and at the state the axis is through the centre
+   * of mass of the body as deformed and loaded (see
+   * LinearQuasiStaticReferentialSelfGravitatingProblem::SetSpin()).
+   *
    * @param angular_velocity Of the reference, three components. In
    * place of SetAppliedPotential(); before SetProfileFluid().
    */
-  void SetRotation(const mfem::Vector& angular_velocity);
+  void SetRotation(const mfem::Vector& angular_velocity,
+                   bool free_centre = true);
+  /** @brief The point the axis passes through at the state (a part of
+   * the state with a free centre; the origin at the reference). */
+  mfem::Vector& RotationCentre() { return centre_; }
+  const mfem::Vector& RotationCentre() const { return centre_; }
   /** @brief The angular velocity of the body's frame at the state (a
    * part of the state: writing to it sets it). */
   mfem::Vector& AngularVelocity() { return Omega_; }
   const mfem::Vector& AngularVelocity() const { return Omega_; }
   /** @brief @f$h@f$, the size of the reference's angular momentum. */
   mfem::real_t AngularMomentum();
+  /**
+   * @brief The state in the frame of a part of the solid (the mantle):
+   * the frame in which that part's displacement from the reference has
+   * no net rotation, @f$\int\tilde\rho\,\boldsymbol\varphi_e\times
+   * \mathbf u = 0@f$ over it, and with a free centre no net
+   * translation either.
+   *
+   * The class's own frame is the one its solves make (no net rigid
+   * motion of each correction, in the dof vector's measure). Nothing
+   * that can be measured depends on the frame; this one is for
+   * reporting the rotation's axis and the centre against the mantle.
+   * The state is moved along the null vectors: the configuration
+   * turned by @f$\boldsymbol\theta@f$ (the displacement by
+   * @f$\boldsymbol\theta\times\boldsymbol\varphi@f$), the rate and
+   * the centre with it, and the configuration and the centre shifted
+   * together. The move is the linearised one, for a small
+   * @f$\boldsymbol\theta@f$, which the class's frame gives; a larger
+   * one is refused. After Solve().
+   *
+   * @param solid_attributes The part, by the body's domain attributes.
+   * @param theta If not null, the rotation of the move.
+   * @param shift If not null, the translation of the move.
+   */
+  void MoveToFrame(const mfem::Array<int>& solid_attributes,
+                   mfem::Vector* theta = nullptr,
+                   mfem::Vector* shift = nullptr);
   /** @brief The residual with the rate's rows:
    * @f$-\mathbf I\boldsymbol\Omega + h\,\boldsymbol\Omega/|
    * \boldsymbol\Omega|@f$ at the state (less the reference's, if that
-   * is steady only to the mesh's error). */
+   * is steady only to the mesh's error); and after them, with a free
+   * centre, the centre's three, @f$\mathbf A@f$ on the mass's first
+   * moment about the centre. */
   void Residual(mfem::Vector& r_u, mfem::Vector& r_zeta,
                 mfem::Vector& r_gamma, mfem::Vector& r_omega);
 
@@ -596,9 +634,11 @@ class NonlinearSelfGravitatingProblem {
   // The rate of rotation as an unknown (SetRotation()).
   bool spin_ = false;
   std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;
-  mfem::Vector Omega_, spin_c0_;
-  mfem::real_t spin_h_ = 0.0;
-  void SpinMoments(mfem::Vector& S, bool with_load);
+  mfem::Vector Omega_, spin_c0_, centre_, spin_cc0_;
+  mfem::real_t spin_h_ = 0.0, spin_mass_ = 0.0;
+  bool free_centre_ = false;
+  void SpinMoments(mfem::Vector& S, bool with_load,
+                   mfem::real_t* mass = nullptr);
   void ReferenceSpin();
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
   std::unique_ptr<mfem::GridFunction> zeta_complement_;

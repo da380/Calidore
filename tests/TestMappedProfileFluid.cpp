@@ -665,10 +665,13 @@ Spec OblateSpec() {
 // axis moves by ten degrees and the rate falls by eight per cent, more
 // than twice what the linear theory gives; the solve takes six
 // iterations and the state conserves the angular momentum as here.)
+// And a part of degree one, which moves the centre of mass: the axis
+// then goes with it.
 real_t TiltingLoad(const Vector& x) {
-  const real_t r2 = x * x;
+  const real_t r2 = x * x, r = std::sqrt(r2);
   return 0.004 * (1.0 + 1.5 * x(0) * x(2) / r2 + 0.8 * x(1) * x(2) / r2 +
-                  0.5 * (3.0 * x(2) * x(2) / r2 - 1.0));
+                  0.5 * (3.0 * x(2) * x(2) / r2 - 1.0) + 0.6 * x(0) / r -
+                  0.4 * x(1) / r + 0.3 * x(2) / r);
 }
 
 // The nonlinear problem of the mapped body with the rate an unknown.
@@ -732,9 +735,12 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
   chi.ProjectCoefficient(chi_c);
   eta.ProjectCoefficient(eta_c);
   const real_t gamma0 = 0.03, v_gamma = 0.7, w_gamma = -1.3;
+  // The rate and the centre: six numbers, the rate's three first.
   Vector omega0(p.spec.AngularVelocity(3));
   omega0.Add(1.0, Vector({0.03, -0.02, 0.04}));
-  const Vector v_omega({0.6, -0.9, 0.4}), w_omega({-0.5, 0.3, 0.8});
+  const Vector centre0({0.01, -0.02, 0.015});
+  const Vector v_omega({0.6, -0.9, 0.4, 0.5, 0.2, -0.7}),
+      w_omega({-0.5, 0.3, 0.8, -0.4, 0.9, 0.3});
   auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
                  real_t dgamma, const Vector& domega) {
     problem.Displacement() = u0;
@@ -742,8 +748,10 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
     problem.Potential() = z0;
     problem.Potential().Add(step, dz);
     problem.LevelShifts()(0) = gamma0 + step * dgamma;
-    problem.AngularVelocity() = omega0;
-    problem.AngularVelocity().Add(step, domega);
+    for (int k = 0; k < 3; k++) {
+      problem.AngularVelocity()(k) = omega0(k) + step * domega(k);
+      problem.RotationCentre()(k) = centre0(k) + step * domega(3 + k);
+    }
   };
   const real_t h = 1e-4;
   auto derivative = [&](const GridFunction& du, const GridFunction& dz,
@@ -765,7 +773,7 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
   // The rate's rows alone, for their own check.
   const real_t d_omega = derivative(v, chi, 0.0, v_omega, [&] {
     return problem.Energy();
-  }) - derivative(v, chi, 0.0, Vector({0.0, 0.0, 0.0}), [&] {
+  }) - derivative(v, chi, 0.0, Vector({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}), [&] {
     return problem.Energy();
   });
   set(0.0, v, chi, v_gamma, v_omega);
@@ -780,14 +788,14 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
   real_t k_gamma = tangent.ProfileFluidColumnU(0) * w +
                    tangent.ProfileFluidColumnZeta(0) * eta +
                    tangent.ProfileFluidBlock()(0, 0) * w_gamma;
-  Vector k_omega(3);
-  for (int k = 0; k < 3; k++) {
+  Vector k_omega(6);
+  for (int k = 0; k < 6; k++) {
     k_u.Add(w_omega(k), tangent.SpinColumnU(k));
     k_zeta.Add(w_omega(k), tangent.SpinColumnZeta(k));
     k_gamma += tangent.SpinProfileBlock()(k, 0) * w_omega(k);
     k_omega(k) = tangent.SpinColumnU(k) * w + tangent.SpinColumnZeta(k) * eta +
                  tangent.SpinProfileBlock()(k, 0) * w_gamma;
-    for (int l = 0; l < 3; l++) {
+    for (int l = 0; l < 6; l++) {
       k_omega(k) += tangent.SpinBlock()(k, l) * w_omega(l);
     }
   }
@@ -798,9 +806,8 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
     problem.Residual(a_u, a_zeta, a_gamma, a_omega);
     return a_u * v + a_zeta * chi + a_gamma(0) * v_gamma + a_omega * v_omega;
   });
-  // The rate's part of the tangent by itself: the residual's change with
-  // the rate alone.
-  const Vector none({0.0, 0.0, 0.0});
+  // The rate's and the centre's part of the tangent by itself: the
+  // residual's change with them alone.
   GridFunction zero_u(&b.fes_u), zero_z(&b.fes_zeta);
   zero_u = 0.0;
   zero_z = 0.0;
@@ -811,17 +818,19 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
   });
   set(0.0, v, chi, v_gamma, v_omega);
   real_t vKw_omega = 0.0;
-  for (int k = 0; k < 3; k++) {
+  for (int k = 0; k < 6; k++) {
     vKw_omega += w_omega(k) * (tangent.SpinColumnU(k) * v +
                                tangent.SpinColumnZeta(k) * chi +
                                tangent.SpinProfileBlock()(k, 0) * v_gamma);
-    for (int l = 0; l < 3; l++) {
+    for (int l = 0; l < 6; l++) {
       vKw_omega += v_omega(k) * tangent.SpinBlock()(k, l) * w_omega(l);
     }
   }
-  std::cout << "dL " << dE << " against " << pairing << "; in the rate alone "
+  std::cout << "dL " << dE << " against " << pairing
+            << "; in the rate and the centre alone "
             << d_omega << " against " << r_omega * v_omega << "; v K w " << vKw
-            << " against " << dr << "; the rate's part " << vKw_omega
+            << " against " << dr << "; the rate's and the centre's part "
+            << vKw_omega
             << " against " << dr_omega << "; h " << problem.AngularMomentum()
             << "\n";
   EXPECT_NEAR(dr, vKw, 1e-6 * std::abs(vKw));
@@ -920,67 +929,102 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   problem.Options().refresh_contraction = 0.0;
   ASSERT_TRUE(problem.Solve());
   const Vector omega = problem.AngularVelocity();
+  const Vector centre = problem.RotationCentre();
   const real_t h = problem.AngularMomentum();
 
-  // The inertia tensor of the state.
-  DenseMatrix inertia(3);
-  inertia = 0.0;
-  Vector x;
-  auto add = [&](real_t w) {
-    const real_t r2 = x * x;
-    for (int i = 0; i < 3; i++) {
-      inertia(i, i) += w * r2;
-      for (int j = 0; j < 3; j++) {
-        inertia(i, j) -= w * x(i) * x(j);
+  // The inertia tensor of a state about the point the axis passes
+  // through, and the mass and its first moment about that point: the
+  // solid's from the displacement, the load's, the fluid's from its
+  // density at its level in the continued configuration.
+  struct Measured {
+    DenseMatrix inertia;
+    Vector moment;
+    real_t mass = 0.0;
+  };
+  auto measure = [&](const GridFunction& displacement,
+                     const GridFunction& potential_on_ball, real_t shift,
+                     const Vector& rate, const Vector& about, bool with_load) {
+    Measured m;
+    m.inertia.SetSize(3);
+    m.inertia = 0.0;
+    m.moment.SetSize(3);
+    m.moment = 0.0;
+    Vector x;
+    auto add = [&](real_t w) {
+      x -= about;
+      const real_t r2 = x * x;
+      m.mass += w;
+      m.moment.Add(w, x);
+      for (int i = 0; i < 3; i++) {
+        m.inertia(i, i) += w * r2;
+        for (int j = 0; j < 3; j++) {
+          m.inertia(i, j) -= w * x(i) * x(j);
+        }
+      }
+    };
+    GridFunction on_body(&b.fes_u), continued(&b.fes_c);
+    on_body = displacement;
+    p.E->Mult(on_body, continued);
+    DisplacedDiffeomorphism state(static_cast<Diffeomorphism&>(p.map));
+    state.AddField(on_body);
+    state.AddField(continued);
+    for (int e = 0; e < b.body.GetNE(); e++) {
+      auto* T = b.body.GetElementTransformation(e);
+      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule.IntPoint(q);
+        MappedPosition(&state, *T, ip, x);
+        add(ip.weight * T->Weight() * spinning.s.rho->Eval(*T, ip));
       }
     }
+    for (int be = 0; be < b.body.GetNBE() && with_load; be++) {
+      if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = b.body.GetBdrElementTransformation(be);
+      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule.IntPoint(q);
+        MappedPosition(&state, *T, ip, x);
+        add(ip.weight * T->Weight() * spinning.sigma.Eval(*T, ip));
+      }
+    }
+    FiniteElementSpace fes_level(&b.complement, &b.fec);
+    GridFunction potential(&fes_level);
+    SubMesh::Transfer(potential_on_ball, potential);
+    CentrifugalSpatialPotential psi(3, rate);
+    psi.SetCentre(about);
+    for (int e = 0; e < b.complement.GetNE(); e++) {
+      if (b.complement.GetAttribute(e) != b.core[0]) {
+        continue;
+      }
+      auto* T = b.complement.GetElementTransformation(e);
+      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule.IntPoint(q);
+        MappedPosition(&state, *T, ip, x);
+        const real_t level = potential.GetValue(*T, ip) + psi.Value(x) - shift;
+        const real_t J = state.Jacobian(*T, ip);
+        T->SetIntPoint(&ip);
+        add(ip.weight * T->Weight() * J * spinning.s.profile.Density(level));
+      }
+    }
+    return m;
   };
-  GridFunction continued(&b.fes_c);
-  p.E->Mult(problem.Displacement(), continued);
-  DisplacedDiffeomorphism state(static_cast<Diffeomorphism&>(p.map));
-  state.AddField(problem.Displacement());
-  state.AddField(continued);
-  for (int e = 0; e < b.body.GetNE(); e++) {
-    auto* T = b.body.GetElementTransformation(e);
-    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
-    for (int q = 0; q < rule.GetNPoints(); q++) {
-      const IntegrationPoint& ip = rule.IntPoint(q);
-      MappedPosition(&state, *T, ip, x);
-      add(ip.weight * T->Weight() * spinning.s.rho->Eval(*T, ip));
-    }
-  }
-  for (int be = 0; be < b.body.GetNBE(); be++) {
-    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
-      continue;
-    }
-    auto* T = b.body.GetBdrElementTransformation(be);
-    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
-    for (int q = 0; q < rule.GetNPoints(); q++) {
-      const IntegrationPoint& ip = rule.IntPoint(q);
-      MappedPosition(&state, *T, ip, x);
-      add(ip.weight * T->Weight() * spinning.sigma.Eval(*T, ip));
-    }
-  }
-  FiniteElementSpace fes_level(&b.complement, &b.fec);
-  GridFunction potential(&fes_level);
-  SubMesh::Transfer(problem.Potential(), potential);
-  CentrifugalSpatialPotential psi(3, omega);
-  for (int e = 0; e < b.complement.GetNE(); e++) {
-    if (b.complement.GetAttribute(e) != b.core[0]) {
-      continue;
-    }
-    auto* T = b.complement.GetElementTransformation(e);
-    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
-    for (int q = 0; q < rule.GetNPoints(); q++) {
-      const IntegrationPoint& ip = rule.IntPoint(q);
-      MappedPosition(&state, *T, ip, x);
-      const real_t level = potential.GetValue(*T, ip) + psi.Value(x) -
-                           problem.LevelShifts()(0);
-      const real_t J = state.Jacobian(*T, ip);
-      T->SetIntPoint(&ip);
-      add(ip.weight * T->Weight() * J * spinning.s.profile.Density(level));
-    }
-  }
+  const Measured at_state =
+      measure(problem.Displacement(), problem.Potential(),
+              problem.LevelShifts()(0), omega, centre, true);
+  // The reference, whose own centre of mass is at the origin to the
+  // mesh's error only: the class drops what that leaves.
+  GridFunction no_displacement(&b.fes_u);
+  no_displacement = 0.0;
+  Vector origin(3);
+  origin = 0.0;
+  const Measured at_reference =
+      measure(no_displacement, problem.ReferencePotential(), 0.0, omega0,
+              origin, false);
+  const DenseMatrix& inertia = at_state.inertia;
+  const real_t mass = at_state.mass;
   Vector momentum(3), along(omega);
   inertia.Mult(omega, momentum);
   along *= h / omega.Norml2();
@@ -988,6 +1032,19 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   difference -= along;
   Vector change(omega);
   change -= omega0;
+  // The centre of mass off the axis: A on the first moment about the
+  // centre, which vanishes when the axis is through the centre of mass,
+  // less the same of the reference; over M Omega^2, a length.
+  CentrifugalSpatialPotential at(3, omega), before(3, omega0);
+  Vector across(3), across_reference(3);
+  at.Matrix().Mult(at_state.moment, across);
+  before.Matrix().Mult(at_reference.moment, across_reference);
+  const real_t reference_off =
+      across_reference.Norml2() / (mass * (omega0 * omega0));
+  across -= across_reference;
+  across /= mass * (omega * omega);
+  Vector centre_across(centre);
+  centre_across.Add(-(centre * omega) / (omega * omega), omega);
 
   // One step, and the linear class with the rate's border.
   Spinning first(p, true);
@@ -1014,7 +1071,12 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
             << "), its change over the rate (" << change(0) / omega0(2) << ", "
             << change(1) / omega0(2) << ", " << change(2) / omega0(2)
             << "); I Omega against h n: " << difference.Norml2() / h << " (h "
-            << h << "); " << problem.Iterations()
+            << h << "); the centre (" << centre(0) << ", " << centre(1) << ", "
+            << centre(2) << "), the centre of mass off the axis by "
+            << across.Norml2() << " (the reference's own by " << reference_off
+            << "), the centre along the axis "
+            << (centre * omega) / omega.Norml2() << "; "
+            << problem.Iterations()
             << " iterations; one step against the linear class: u "
             << RelDiff(first.problem.Displacement(), linear.Displacement())
             << ", the rate's change "
@@ -1022,6 +1084,11 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
             << "; what is not linear in the rate's change "
             << RelDiff(change, linear.SpinChange()) << "\n";
   EXPECT_LT(difference.Norml2() / h, 1e-5);
+  // The axis is through the centre of mass, which the load moved.
+  EXPECT_GT(centre_across.Norml2(), 1e-4);
+  EXPECT_LT(across.Norml2(), 1e-4 * centre_across.Norml2());
+  EXPECT_LT(std::abs(centre * omega) / omega.Norml2(),
+            1e-3 * centre_across.Norml2());
   // The axis moved and the rate changed: the load was seen. And not as
   // the linear theory has it: the rotation follows the figure.
   EXPECT_GT(std::abs(change(0)) / omega0(2), 1e-3);
@@ -1034,6 +1101,53 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   const auto& steps = problem.Corrections();
   ASSERT_GE(steps.size(), 3u);
   EXPECT_LT(steps[2] / steps[1], 0.05);
+
+  // The state in the mantle's frame: the mantle's displacement from the
+  // reference then has no net rotation or translation, and what no
+  // frame touches is what it was: the size of the rate, and the axis's
+  // distance from the centre of mass.
+  {
+    const real_t rate_before = problem.AngularVelocity().Norml2();
+    Vector theta_state, shift_state;
+    problem.MoveToFrame(b.body_attr, &theta_state, &shift_state);
+    Vector spin(3), push(3);
+    spin = 0.0;
+    push = 0.0;
+    real_t size = 0.0, weight = 0.0;
+    Vector xe, ue;
+    for (int e = 0; e < b.body.GetNE(); e++) {
+      auto* T = b.body.GetElementTransformation(e);
+      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule.IntPoint(q);
+        MappedPosition(&p.map, *T, ip, xe);
+        problem.Displacement().GetVectorValue(*T, ip, ue);
+        T->SetIntPoint(&ip);
+        const real_t w = ip.weight * T->Weight() * spinning.s.rho->Eval(*T, ip);
+        spin(0) += w * (xe(1) * ue(2) - xe(2) * ue(1));
+        spin(1) += w * (xe(2) * ue(0) - xe(0) * ue(2));
+        spin(2) += w * (xe(0) * ue(1) - xe(1) * ue(0));
+        push.Add(w, ue);
+        size += w * xe.Norml2() * ue.Norml2();
+        weight += w * ue.Norml2();
+      }
+    }
+    std::cout << "the state in the mantle's frame: turned by ("
+              << theta_state(0) << ", " << theta_state(1) << ", "
+              << theta_state(2) << "), shifted by (" << shift_state(0) << ", "
+              << shift_state(1) << ", " << shift_state(2)
+              << "); the mantle's net rotation " << spin.Norml2() / size
+              << " and translation " << push.Norml2() / weight
+              << " of their scales; the rate (" << problem.AngularVelocity()(0)
+              << ", " << problem.AngularVelocity()(1) << ", "
+              << problem.AngularVelocity()(2) << "), the centre ("
+              << problem.RotationCentre()(0) << ", "
+              << problem.RotationCentre()(1) << ", "
+              << problem.RotationCentre()(2) << ")\n";
+    EXPECT_LT(spin.Norml2(), 1e-8 * size);
+    EXPECT_LT(push.Norml2(), 1e-8 * weight);
+    EXPECT_NEAR(problem.AngularVelocity().Norml2() / rate_before, 1.0, 1e-8);
+  }
 
   // The linear solution in the mantle's Tisserand frame: the mantle's
   // displacement then has no net rotation, the rate's axial change is

@@ -429,7 +429,7 @@ void NonlinearSelfGravitatingProblem::SetAppliedPotential(
 }
 
 void NonlinearSelfGravitatingProblem::SetRotation(
-    const Vector& angular_velocity) {
+    const Vector& angular_velocity, bool free_centre) {
   const int dim = fes_u_->GetMesh()->SpaceDimension();
   MFEM_VERIFY(dim == 3 && angular_velocity.Size() == 3,
               "NonlinearSelfGravitatingProblem::SetRotation: three "
@@ -445,6 +445,9 @@ void NonlinearSelfGravitatingProblem::SetRotation(
   applied_ = spin_psi_.get();
   applied_reference_ = spin_reference_.get();
   Omega_ = angular_velocity;
+  centre_.SetSize(3);
+  centre_ = 0.0;
+  free_centre_ = free_centre;
   spin_ = true;
 }
 
@@ -454,26 +457,147 @@ real_t NonlinearSelfGravitatingProblem::AngularMomentum() {
   return spin_h_;
 }
 
-// S_k = int rho psi_k(phi) [+ int sigma psi_k(phi) dS] + int rho^ J psi_k:
-// minus the angular momentum of the body at rest in the frame, at the
-// state.
-void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load) {
-  S.SetSize(3);
-  S = 0.0;
-  QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
-                                       spin_psi_->RateDerivative(1),
-                                       spin_psi_->RateDerivative(2)};
+void NonlinearSelfGravitatingProblem::MoveToFrame(
+    const Array<int>& solid_attributes, Vector* theta_out, Vector* shift_out) {
+  MFEM_VERIFY(spin_, "MoveToFrame: SetRotation first.");
+  Mesh* mesh = fes_u_->GetMesh();
+  Array<int> marker(mesh->attributes.Max());
+  marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= marker.Size(),
+                "MoveToFrame: no such attribute of the body's mesh.");
+    marker[a - 1] = 1;
+  }
+  Vector theta_total(3), shift_total(3);
+  theta_total = 0.0;
+  shift_total = 0.0;
+  // The condition is on the state; the move is the linearised one,
+  // repeated until it is met (twice is enough for a small rotation).
+  for (int pass = 0; pass < 4; pass++) {
+    SyncFields();
+    // The part's mass, the inertia of its reference about the origin,
+    // and its displacement's momentum and angular momentum.
+    Vector sums(16);
+    sums = 0.0;
+    Vector x0, x;
+    for (int e = 0; e < mesh->GetNE(); e++) {
+      if (!marker[mesh->GetAttribute(e) - 1]) {
+        continue;
+      }
+      auto* T = mesh->GetElementTransformation(e);
+      const auto& rule =
+          rule_ ? *rule_
+                : IntRules.Get(T->GetGeometryType(),
+                               2 * fes_u_->GetMaxElementOrder() + 2);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const auto& ip = rule.IntPoint(q);
+        MappedPosition(base_map_, *T, ip, x0);
+        MappedPosition(map_.get(), *T, ip, x);
+        x -= x0;  // the displacement
+        T->SetIntPoint(&ip);
+        const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+        const real_t r2 = x0 * x0;
+        for (int i = 0; i < 3; i++) {
+          sums(4 * i) += w * r2;
+          for (int j = 0; j < 3; j++) {
+            sums(3 * i + j) -= w * x0(i) * x0(j);
+          }
+          sums(12 + i) += w * x(i);
+        }
+        sums(9) += w * (x0(1) * x(2) - x0(2) * x(1));
+        sums(10) += w * (x0(2) * x(0) - x0(0) * x(2));
+        sums(11) += w * (x0(0) * x(1) - x0(1) * x(0));
+        sums(15) += w;
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+      MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), 16,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes->GetComm());
+    }
+#endif
+    DenseMatrix inertia(3);
+    Vector momentum(3), theta(3), shift(3);
+    for (int i = 0; i < 3; i++) {
+      momentum(i) = -sums(9 + i);
+      shift(i) = free_centre_ ? -sums(12 + i) / sums(15) : 0.0;
+      for (int j = 0; j < 3; j++) {
+        inertia(i, j) = sums(3 * i + j);
+      }
+    }
+    inertia.Invert();
+    inertia.Mult(momentum, theta);
+    theta_total += theta;
+    shift_total += shift;
+    MFEM_VERIFY(theta_total.Norml2() < 1e-2,
+                "MoveToFrame: the rotation to the frame is not a small one ("
+                    << theta_total.Norml2()
+                    << "), and the move is the linearised one.");
+    // u + theta x phi + t, with the rate and the centre.
+    auto rotation = detail::MakeGridFunction(fes_u_);
+    auto change = detail::MakeGridFunction(fes_u_);
+    *change = 0.0;
+    for (int c = 0; c < 3; c++) {
+      MappedRotation about(*map_, c);
+      rotation->ProjectCoefficient(about);
+      change->Add(theta(c), *rotation);
+    }
+    VectorConstantCoefficient translation(shift);
+    rotation->ProjectCoefficient(translation);
+    *change += *rotation;
+    *u_ += *change;
+    Vector turned(3);
+    theta.cross3D(Omega_, turned);
+    Omega_ += turned;
+    theta.cross3D(centre_, turned);
+    centre_ += turned;
+    centre_ += shift;
+    if (theta.Norml2() < 1e-14 && shift.Norml2() < 1e-14) {
+      break;
+    }
+  }
+  SyncFields();
+  if (theta_out) {
+    *theta_out = theta_total;
+  }
+  if (shift_out) {
+    *shift_out = shift_total;
+  }
+}
+
+// S_a = int rho psi_a(phi) [+ int sigma psi_a(phi) dS] + int rho^ J psi_a,
+// psi_a the derivatives of the centrifugal potential in the rate's three
+// components and (with a free centre) the centre's three: minus the
+// angular momentum of the body at rest in the frame, and A on the first
+// moment of its mass about the centre. And the mass.
+void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
+                                                  real_t* mass) {
+  std::vector<QuadraticSpatialPotential> first;
+  for (int k = 0; k < 3; k++) {
+    first.push_back(spin_psi_->RateDerivative(k));
+  }
+  if (free_centre_) {
+    for (int k = 0; k < 3; k++) {
+      first.push_back(spin_psi_->CentreDerivative(k));
+    }
+  }
+  const int nq = static_cast<int>(first.size());
+  Vector sums(nq + 1);
+  sums = 0.0;
   auto* mesh = fes_u_->GetMesh();
   Vector x;
+  auto add = [&](real_t w) {
+    for (int a = 0; a < nq; a++) {
+      sums(a) += w * first[a].Value(x);
+    }
+    sums(nq) += w;
+  };
   for (auto e = 0; e < mesh->GetNE(); e++) {
     auto* T = mesh->GetElementTransformation(e);
     for (auto q = 0; q < rule_->GetNPoints(); q++) {
       const auto& ip = rule_->IntPoint(q);
       MappedPosition(map_.get(), *T, ip, x);
-      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
-      for (int k = 0; k < 3; k++) {
-        S(k) += w * rate[k].Value(x);
-      }
+      add(ip.weight * T->Weight() * rho_->Eval(*T, ip));
     }
   }
   if (with_load && sigma_) {
@@ -487,10 +611,7 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load) {
       for (auto q = 0; q < rule.GetNPoints(); q++) {
         const auto& ip = rule.IntPoint(q);
         MappedPosition(map_.get(), *T, ip, x);
-        const real_t w = ip.weight * T->Weight() * sigma_->Eval(*T, ip);
-        for (int k = 0; k < 3; k++) {
-          S(k) += w * rate[k].Value(x);
-        }
+        add(ip.weight * T->Weight() * sigma_->Eval(*T, ip));
       }
     }
   }
@@ -504,7 +625,7 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load) {
     on_b.map = map_.get();
     on_b.attributes = &fluid_ball_markers_[r];
     on_b.applied = applied_;
-    ProfileFluidCoefficient mass(on_b, ProfileFluidCoefficient::Kind::Mass);
+    ProfileFluidCoefficient density(on_b, ProfileFluidCoefficient::Kind::Mass);
     for (int e = 0; e < ball->GetNE(); e++) {
       if (!fluid_ball_markers_[r][ball->GetAttribute(e) - 1]) {
         continue;
@@ -513,41 +634,63 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load) {
       for (int q = 0; q < rule_->GetNPoints(); q++) {
         const IntegrationPoint& ip = rule_->IntPoint(q);
         T->SetIntPoint(&ip);
-        const real_t w = ip.weight * T->Weight() * mass.Eval(*T, ip);
+        const real_t w = ip.weight * T->Weight() * density.Eval(*T, ip);
         MappedPosition(map_.get(), *T, ip, x);
-        for (int k = 0; k < 3; k++) {
-          S(k) += w * rate[k].Value(x);
-        }
+        add(w);
       }
     }
   }
 #ifdef MFEM_USE_MPI
   if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
-    MPI_Allreduce(MPI_IN_PLACE, S.GetData(), 3, MPITypeMap<real_t>::mpi_type,
-                  MPI_SUM, pfes->GetComm());
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), nq + 1,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes->GetComm());
   }
 #endif
+  S.SetSize(nq);
+  for (int a = 0; a < nq; a++) {
+    S(a) = sums(a);
+  }
+  if (mass) {
+    *mass = sums(nq);
+  }
 }
 
 // At the reference (nothing displaced, its potential, no shift, no
 // load): h the size of its angular momentum, and what is left of the
 // rate's rows there, which is dropped with the reference's other terms.
 void NonlinearSelfGravitatingProblem::ReferenceSpin() {
-  const Vector kept(Omega_);
+  const Vector kept(Omega_), kept_centre(centre_);
   Omega_ = spin_reference_->AngularVelocity();
+  centre_ = 0.0;
   spin_psi_->SetAngularVelocity(Omega_);
+  spin_psi_->SetCentre(centre_);
   Vector S;
   SpinMoments(S, false);
-  spin_h_ = S.Norml2();
-  spin_c0_ = S;
+  Vector rate(S.GetData(), 3);
+  spin_h_ = rate.Norml2();
+  spin_c0_ = rate;
   spin_c0_.Add(spin_h_ / Omega_.Norml2(), Omega_);
   MFEM_VERIFY(spin_c0_.Norml2() < 1e-2 * spin_h_,
               "NonlinearSelfGravitatingProblem::SetRotation: the angular "
               "velocity is not along a principal axis of the reference (I "
               "Omega is off it by "
                   << spin_c0_.Norml2() / spin_h_ << " of its size).");
+  // The centre's rows at the reference (its centre of mass is at the
+  // origin to the mesh's error only), dropped with the rest; and the
+  // mass, the body's and the load's.
+  spin_cc0_.SetSize(3);
+  spin_cc0_ = 0.0;
+  if (free_centre_) {
+    for (int k = 0; k < 3; k++) {
+      spin_cc0_(k) = S(3 + k);
+    }
+  }
+  Vector unused;
+  SpinMoments(unused, true, &spin_mass_);
   Omega_ = kept;
+  centre_ = kept_centre;
   spin_psi_->SetAngularVelocity(Omega_);
+  spin_psi_->SetCentre(centre_);
 }
 
 // The solid's and the surface mass's terms of an applied potential, less
@@ -937,6 +1080,7 @@ real_t NonlinearSelfGravitatingProblem::Norm(const GridFunction& v) const {
 void NonlinearSelfGravitatingProblem::SyncFields() {
   if (spin_) {
     spin_psi_->SetAngularVelocity(Omega_);
+    spin_psi_->SetCentre(centre_);
   }
 #ifdef MFEM_USE_MPI
   if (pextension_) {
@@ -995,7 +1139,7 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
     // configuration, with the surface mass's second variation; and with
     // the rate an unknown, its border.
     if (spin_) {
-      linear->SetSpin(*spin_psi_, spin_h_);
+      linear->SetSpin(*spin_psi_, spin_h_, free_centre_, spin_mass_);
     } else {
       linear->SetAppliedPotential(*applied_);
     }
@@ -1140,10 +1284,19 @@ void NonlinearSelfGravitatingProblem::StateResidual(
     LinearQuasiStaticReferentialSelfGravitatingProblem& at, Vector& r_u,
     Vector& r_zeta, Vector* a_zeta, Vector* r_gamma, Vector* r_omega) {
   if (spin_ && r_omega) {
-    // -I Omega + h Omega / |Omega|, less what the reference leaves.
+    // -I Omega + h Omega / |Omega|, less what the reference leaves; with
+    // a free centre A on the first moment about it, and the term that
+    // holds the centre along the axis, of -M (c . Omega)^2 / 2.
     SpinMoments(*r_omega, true);
-    r_omega->Add(spin_h_ / Omega_.Norml2(), Omega_);
-    *r_omega -= spin_c0_;
+    const real_t along = centre_ * Omega_;
+    for (int k = 0; k < 3; k++) {
+      (*r_omega)(k) += spin_h_ / Omega_.Norml2() * Omega_(k) - spin_c0_(k);
+      if (free_centre_) {
+        (*r_omega)(k) -= spin_mass_ * along * centre_(k);
+        (*r_omega)(3 + k) -=
+            spin_cc0_(k) + spin_mass_ * along * Omega_(k);
+      }
+    }
   }
   // The gravity terms from the operator at the state: its coupling
   // applied to the potential is twice the first variation of the gravity
@@ -1249,8 +1402,14 @@ real_t NonlinearSelfGravitatingProblem::Energy() {
     AppliedTerms(unused, &energy);
   }
   if (spin_) {
-    // h |Omega|, with what the reference leaves of the rate's rows.
+    // h |Omega|, with what the reference leaves of the rate's rows and
+    // of the centre's, and the term that holds the centre along the
+    // axis.
     energy += spin_h_ * Omega_.Norml2() - (spin_c0_ * Omega_);
+    if (free_centre_) {
+      const real_t along = centre_ * Omega_;
+      energy -= (spin_cc0_ * centre_) + 0.5 * spin_mass_ * along * along;
+    }
   }
   auto u = Vector(fes_u_->GetTrueVSize());
   u_->GetTrueDofs(u);
@@ -1349,6 +1508,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     }
     if (spin_) {
       Omega_ += tangent_->SpinChange();
+      if (free_centre_) {
+        centre_ += tangent_->SpinCentreChange();
+      }
     }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);

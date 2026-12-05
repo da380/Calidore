@@ -30,24 +30,35 @@ class SpatialPotential {
   virtual void Hessian(const mfem::Vector& x, mfem::DenseMatrix& H) const = 0;
 };
 
-/** @brief A quadratic about the origin, @f$\psi = -\tfrac12\,\mathbf
- * x\cdot\mathbf A\,\mathbf x@f$, @f$\mathbf A@f$ symmetric. */
+/** @brief A quadratic, @f$\psi = -\tfrac12\,\mathbf d\cdot\mathbf A\,
+ * \mathbf d + \mathbf b\cdot\mathbf d + k@f$ with @f$\mathbf d =
+ * \mathbf x - \mathbf c@f$, @f$\mathbf A@f$ symmetric. */
 class QuadraticSpatialPotential : public SpatialPotential {
  public:
   QuadraticSpatialPotential() = default;
-  explicit QuadraticSpatialPotential(const mfem::DenseMatrix& A) : A_(A) {}
-  void SetMatrix(const mfem::DenseMatrix& A) { A_ = A; }
-  const mfem::DenseMatrix& Matrix() const { return A_; }
+  explicit QuadraticSpatialPotential(const mfem::DenseMatrix& A)
+      : A_(A), centre_(A.Height()), b_(A.Height()) {
+    centre_ = 0.0;
+    b_ = 0.0;
+  }
+  QuadraticSpatialPotential(const mfem::DenseMatrix& A,
+                            const mfem::Vector& centre, const mfem::Vector& b,
+                            mfem::real_t constant)
+      : A_(A), centre_(centre), b_(b), k_(constant) {}
 
   mfem::real_t Value(const mfem::Vector& x) const override {
-    mfem::Vector Ax(x.Size());
-    A_.Mult(x, Ax);
-    return -0.5 * (x * Ax);
+    mfem::Vector d(x), Ad(x.Size());
+    d -= centre_;
+    A_.Mult(d, Ad);
+    return -0.5 * (d * Ad) + (b_ * d) + k_;
   }
   void Gradient(const mfem::Vector& x, mfem::Vector& g) const override {
+    mfem::Vector d(x);
+    d -= centre_;
     g.SetSize(x.Size());
-    A_.Mult(x, g);
+    A_.Mult(d, g);
     g.Neg();
+    g += b_;
   }
   void Hessian(const mfem::Vector&, mfem::DenseMatrix& H) const override {
     H = A_;
@@ -56,6 +67,8 @@ class QuadraticSpatialPotential : public SpatialPotential {
 
  private:
   mfem::DenseMatrix A_;
+  mfem::Vector centre_, b_;
+  mfem::real_t k_ = 0.0;
 };
 
 /**
@@ -102,29 +115,28 @@ class CentrifugalSpatialPotential : public SpatialPotential {
   const mfem::Vector& AngularVelocity() const { return omega_; }
   const mfem::Vector& Centre() const { return centre_; }
 
-  /** @brief @f$\partial\psi/\partial\Omega_k@f$ (three dimensions, the
-   * axis through the origin): the quadratic of @f$\mathbf A_k =
-   * 2\Omega_k\mathbf 1 - \mathbf e_k\otimes\boldsymbol\Omega -
-   * \boldsymbol\Omega\otimes\mathbf e_k@f$. Its integral against a
-   * density is minus the @f$k@f$-th component of the angular momentum
-   * of matter at rest in the frame. */
+  /** @brief The matrix @f$\mathbf A = \Omega^2\mathbf 1 -
+   * \boldsymbol\Omega\otimes\boldsymbol\Omega@f$. */
+  const mfem::DenseMatrix& Matrix() const { return A_; }
+
+  // The derivatives of the potential in its parameters, the angular
+  // velocity and the point c the axis passes through (three
+  // dimensions), each a quadratic in d = x - c.
+
+  /** @brief @f$\partial\psi/\partial\Omega_k = -\tfrac12\,\mathbf
+   * d\cdot\mathbf A_k\mathbf d@f$, @f$\mathbf A_k = 2\Omega_k\mathbf 1
+   * - \mathbf e_k\otimes\boldsymbol\Omega - \boldsymbol\Omega\otimes
+   * \mathbf e_k@f$. Its integral against a density is minus the
+   * @f$k@f$-th component of the angular momentum, about @f$\mathbf
+   * c@f$, of matter at rest in the frame. */
   QuadraticSpatialPotential RateDerivative(int k) const {
-    MFEM_VERIFY(dim_ == 3, "CentrifugalSpatialPotential::RateDerivative: "
-                           "three dimensions.");
-    mfem::DenseMatrix A(3);
-    A = 0.0;
-    for (int i = 0; i < 3; i++) {
-      A(i, i) += 2.0 * omega_(k);
-      A(k, i) -= omega_(i);
-      A(i, k) -= omega_(i);
-    }
-    return QuadraticSpatialPotential(A);
+    return QuadraticSpatialPotential(RateMatrix(k), centre_, Zero(), 0.0);
   }
   /** @brief @f$\partial^2\psi/\partial\Omega_k\partial\Omega_l@f$: the
    * quadratic of @f$2\delta_{kl}\mathbf 1 - \mathbf e_k\otimes\mathbf
    * e_l - \mathbf e_l\otimes\mathbf e_k@f$, whose integral against a
    * density is minus the inertia tensor's @f$kl@f$ component. */
-  static QuadraticSpatialPotential RateSecondDerivative(int k, int l) {
+  QuadraticSpatialPotential RateSecondDerivative(int k, int l) const {
     mfem::DenseMatrix A(3);
     A = 0.0;
     for (int i = 0; i < 3; i++) {
@@ -132,7 +144,28 @@ class CentrifugalSpatialPotential : public SpatialPotential {
     }
     A(k, l) -= 1.0;
     A(l, k) -= 1.0;
-    return QuadraticSpatialPotential(A);
+    return QuadraticSpatialPotential(A, centre_, Zero(), 0.0);
+  }
+  /** @brief @f$\partial\psi/\partial c_k = (\mathbf A\mathbf d)_k@f$:
+   * linear in the place. Its integral against a density is
+   * @f$\mathbf A@f$ on the mass's first moment about @f$\mathbf c@f$,
+   * which vanishes when the axis is through the centre of mass. */
+  QuadraticSpatialPotential CentreDerivative(int k) const {
+    mfem::Vector b(3);
+    A_.GetColumn(k, b);
+    return QuadraticSpatialPotential(ZeroMatrix(), centre_, b, 0.0);
+  }
+  /** @brief @f$\partial^2\psi/\partial c_k\partial c_l = -A_{kl}@f$. */
+  QuadraticSpatialPotential CentreSecondDerivative(int k, int l) const {
+    return QuadraticSpatialPotential(ZeroMatrix(), centre_, Zero(),
+                                     -A_(k, l));
+  }
+  /** @brief @f$\partial^2\psi/\partial c_k\partial\Omega_l =
+   * (\mathbf A_l\mathbf d)_k@f$. */
+  QuadraticSpatialPotential CentreRateDerivative(int k, int l) const {
+    mfem::Vector b(3);
+    RateMatrix(l).GetColumn(k, b);
+    return QuadraticSpatialPotential(ZeroMatrix(), centre_, b, 0.0);
   }
 
   mfem::real_t Value(const mfem::Vector& x) const override {
@@ -154,6 +187,29 @@ class CentrifugalSpatialPotential : public SpatialPotential {
   }
 
  private:
+  mfem::DenseMatrix RateMatrix(int k) const {
+    MFEM_VERIFY(dim_ == 3, "CentrifugalSpatialPotential: the derivatives in "
+                           "the rate are of three dimensions.");
+    mfem::DenseMatrix A(3);
+    A = 0.0;
+    for (int i = 0; i < 3; i++) {
+      A(i, i) += 2.0 * omega_(k);
+      A(k, i) -= omega_(i);
+      A(i, k) -= omega_(i);
+    }
+    return A;
+  }
+  static mfem::Vector Zero() {
+    mfem::Vector z(3);
+    z = 0.0;
+    return z;
+  }
+  static mfem::DenseMatrix ZeroMatrix() {
+    mfem::DenseMatrix z(3);
+    z = 0.0;
+    return z;
+  }
+
   int dim_;
   mfem::Vector omega_;
   mfem::DenseMatrix A_;

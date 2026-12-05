@@ -609,23 +609,71 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * Calls SetAppliedPotential(); the same order of calls. Not with the
    * water load or the older rotation borders.
    *
-   * @param psi The centrifugal potential at the reference's rate; not
-   * owned, and read as it is when the solver is set up.
+   * **The centre.** A body free of forces turns about an axis through
+   * its centre of mass, and a load, an inner core or a fluid may move
+   * that centre in the frame the displacement is given in. With
+   * @p free_centre the point @f$\mathbf c@f$ the axis passes through
+   * is three more unknowns (the centre of Maitra & Al-Attar's frame):
+   * the function is then stationary in it as well, which puts the axis
+   * through the centre of mass, @f$\mathbf A(\bar{\mathbf x} -
+   * \mathbf c) = 0@f$. The potential does not hold the centre's part
+   * along the axis; @f$-\tfrac12 M(\mathbf c\cdot\boldsymbol
+   * \Omega)^2@f$ is added to the function to hold it at nothing.
+   * Without it the axis stays where the potential has it, and a load
+   * with a part of degree one is met with a centrifugal force that is
+   * off by the centre's shift.
+   *
+   * @param psi The centrifugal potential at the reference's rate and
+   * centre; not owned, and read as it is when the solver is set up.
    * @param angular_momentum @f$h@f$; zero or less takes the size of the
    * reference's own, as the mesh integrates it.
+   * @param free_centre The centre as unknowns.
+   * @param mass @f$M@f$ of the term that holds the centre along the
+   * axis; zero or less takes the body's as the mesh integrates it.
    */
   void SetSpin(const CentrifugalSpatialPotential& psi,
-               mfem::real_t angular_momentum = 0.0);
+               mfem::real_t angular_momentum = 0.0, bool free_centre = true,
+               mfem::real_t mass = 0.0);
+  /** @brief The change of the point the axis passes through, of the
+   * last solve (zero without a free centre). */
+  const mfem::Vector& SpinCentreChange() const { return spin_centre_; }
+
+  /**
+   * @brief The rate of rotation as an unknown in the usual theory's
+   * form: a model that does not turn, with inertia given as data.
+   *
+   * For a spherical model, whose own inertia holds no axis, and for
+   * comparison with codes that have the theory in this form. The
+   * reference is the body at rest: no centrifugal potential is in the
+   * operator, in a fluid's level or in a load's weight. The rate's
+   * change enters as in SetSpin(), through the centrifugal loads of
+   * its own change on the solid and on the profile fluids and the
+   * loads' own inertia on its rows, and its block is
+   * @f$\operatorname{diag}(C_3 - C_1, C_3 - C_2, -C_3)@f$ of the
+   * moments given (with a profile fluid's own change of density under
+   * the change of the potential). The two-model split of that theory
+   * is then in the block alone. On a model that is not spherical the
+   * balance of forces has a net torque and this form has no meaning
+   * (use SetSpin()).
+   *
+   * @param psi The centrifugal potential at the rate, about the third
+   * axis; not owned.
+   * @param principal_moments @f$(C_1, C_2, C_3)@f$, data.
+   */
+  void SetSpinFromData(const CentrifugalSpatialPotential& psi,
+                       const mfem::Vector& principal_moments);
 
   /** @brief The change of @f$\boldsymbol\Omega@f$ of the last solve. */
   const mfem::Vector& SpinChange() const { return spin_omega_; }
-  /** @brief The data of the rate's rows, in place of the surface
-   * loads' (for a problem that is the tangent of a nonlinear one). */
+  /** @brief The data of the rate's rows (and after them the centre's,
+   * with a free centre), in place of the surface loads' (for a problem
+   * that is the tangent of a nonlinear one). */
   void SetSpinBorderLoad(const mfem::Vector& load) { spin_load_ = load; }
   /** @brief The rate's border as assembled (after the solver is set
    * up): its columns on the true dofs of the displacement and of the
    * potential, its own block, and its block against the profile
-   * fluids' border (3 by their number of coefficients). */
+   * fluids' border (by their number of coefficients). The rate's three
+   * come first, then with a free centre the centre's three. */
   const mfem::Vector& SpinColumnU(int k) { BuildSpinBorder(); return spin_col_u_[k]; }
   const mfem::Vector& SpinColumnZeta(int k) { BuildSpinBorder(); return spin_col_z_[k]; }
   const mfem::DenseMatrix& SpinBlock() { BuildSpinBorder(); return spin_D_; }
@@ -1406,9 +1454,13 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   bool spin_enabled_ = false;
   const CentrifugalSpatialPotential* spin_psi_ = nullptr;
   mfem::real_t spin_h_ = 0.0;
+  mfem::Vector spin_moments_;  // given as data (SetSpinFromData()), or empty
   std::vector<mfem::Vector> spin_col_u_, spin_col_z_;
   mfem::DenseMatrix spin_D_, spin_cross_;
-  mfem::Vector spin_r_, spin_load_, spin_omega_;
+  mfem::Vector spin_r_, spin_load_, spin_omega_, spin_centre_;
+  bool spin_free_centre_ = false;
+  mfem::real_t spin_mass_ = 0.0;
+  std::vector<QuadraticSpatialPotential> SpinPotentials() const;
   long spin_version_ = -1;
   mfem::Coefficient* applied_sigma_ = nullptr;  // the tangent's surface mass
   mfem::Array<int> applied_sigma_marker_;
