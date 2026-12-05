@@ -341,6 +341,7 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   map_->AddField(*u_);
   map_->AddField(*u_buffer_);
   map_->AddField(*u_ball_);
+  base_map_ = base.IsIdentity() ? nullptr : &base;
 
   energy_c_ = std::make_unique<StrainEnergyDensityCoefficient>(
       *about_mesh, *map_, &base);
@@ -418,6 +419,223 @@ void NonlinearSelfGravitatingProblem::SetPotentialLoad(
   potential_flux_ = flux;
 }
 
+void NonlinearSelfGravitatingProblem::SetAppliedPotential(
+    const SpatialPotential& psi) {
+  MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
+              "NonlinearSelfGravitatingProblem::SetAppliedPotential: once, "
+              "before SetProfileFluid and the first evaluation.");
+  applied_ = &psi;
+  applied_reference_ = &psi;
+}
+
+void NonlinearSelfGravitatingProblem::SetRotation(
+    const Vector& angular_velocity) {
+  const int dim = fes_u_->GetMesh()->SpaceDimension();
+  MFEM_VERIFY(dim == 3 && angular_velocity.Size() == 3,
+              "NonlinearSelfGravitatingProblem::SetRotation: three "
+              "dimensions.");
+  MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
+              "NonlinearSelfGravitatingProblem::SetRotation: once, in place "
+              "of SetAppliedPotential, before SetProfileFluid and the first "
+              "evaluation.");
+  spin_psi_ =
+      std::make_unique<CentrifugalSpatialPotential>(dim, angular_velocity);
+  spin_reference_ =
+      std::make_unique<CentrifugalSpatialPotential>(dim, angular_velocity);
+  applied_ = spin_psi_.get();
+  applied_reference_ = spin_reference_.get();
+  Omega_ = angular_velocity;
+  spin_ = true;
+}
+
+real_t NonlinearSelfGravitatingProblem::AngularMomentum() {
+  MFEM_VERIFY(spin_, "AngularMomentum: SetRotation first.");
+  EnsureReference();
+  return spin_h_;
+}
+
+// S_k = int rho psi_k(phi) [+ int sigma psi_k(phi) dS] + int rho^ J psi_k:
+// minus the angular momentum of the body at rest in the frame, at the
+// state.
+void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load) {
+  S.SetSize(3);
+  S = 0.0;
+  QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
+                                       spin_psi_->RateDerivative(1),
+                                       spin_psi_->RateDerivative(2)};
+  auto* mesh = fes_u_->GetMesh();
+  Vector x;
+  for (auto e = 0; e < mesh->GetNE(); e++) {
+    auto* T = mesh->GetElementTransformation(e);
+    for (auto q = 0; q < rule_->GetNPoints(); q++) {
+      const auto& ip = rule_->IntPoint(q);
+      MappedPosition(map_.get(), *T, ip, x);
+      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      for (int k = 0; k < 3; k++) {
+        S(k) += w * rate[k].Value(x);
+      }
+    }
+  }
+  if (with_load && sigma_) {
+    for (auto be = 0; be < mesh->GetNBE(); be++) {
+      if (!surface_marker_[mesh->GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = mesh->GetBdrElementTransformation(be);
+      const auto& rule = IntRules.Get(T->GetGeometryType(),
+                                      2 * fes_u_->GetMaxElementOrder() + 2);
+      for (auto q = 0; q < rule.GetNPoints(); q++) {
+        const auto& ip = rule.IntPoint(q);
+        MappedPosition(map_.get(), *T, ip, x);
+        const real_t w = ip.weight * T->Weight() * sigma_->Eval(*T, ip);
+        for (int k = 0; k < 3; k++) {
+          S(k) += w * rate[k].Value(x);
+        }
+      }
+    }
+  }
+  Mesh* ball = fes_zeta_->GetMesh();
+  for (int r = 0; r < static_cast<int>(fluids_.size()); r++) {
+    const StratifiedProfile* stratified = fluid_stratified_[r].profile.get();
+    ProfileFluidState on_b;
+    on_b.profile = stratified ? stratified : fluids_[r].profile;
+    on_b.potential = zeta_.get();
+    on_b.gamma = stratified ? nullptr : &gamma_[fluid_offsets_[r]];
+    on_b.map = map_.get();
+    on_b.attributes = &fluid_ball_markers_[r];
+    on_b.applied = applied_;
+    ProfileFluidCoefficient mass(on_b, ProfileFluidCoefficient::Kind::Mass);
+    for (int e = 0; e < ball->GetNE(); e++) {
+      if (!fluid_ball_markers_[r][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      auto* T = ball->GetElementTransformation(e);
+      for (int q = 0; q < rule_->GetNPoints(); q++) {
+        const IntegrationPoint& ip = rule_->IntPoint(q);
+        T->SetIntPoint(&ip);
+        const real_t w = ip.weight * T->Weight() * mass.Eval(*T, ip);
+        MappedPosition(map_.get(), *T, ip, x);
+        for (int k = 0; k < 3; k++) {
+          S(k) += w * rate[k].Value(x);
+        }
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, S.GetData(), 3, MPITypeMap<real_t>::mpi_type,
+                  MPI_SUM, pfes->GetComm());
+  }
+#endif
+}
+
+// At the reference (nothing displaced, its potential, no shift, no
+// load): h the size of its angular momentum, and what is left of the
+// rate's rows there, which is dropped with the reference's other terms.
+void NonlinearSelfGravitatingProblem::ReferenceSpin() {
+  const Vector kept(Omega_);
+  Omega_ = spin_reference_->AngularVelocity();
+  spin_psi_->SetAngularVelocity(Omega_);
+  Vector S;
+  SpinMoments(S, false);
+  spin_h_ = S.Norml2();
+  spin_c0_ = S;
+  spin_c0_.Add(spin_h_ / Omega_.Norml2(), Omega_);
+  MFEM_VERIFY(spin_c0_.Norml2() < 1e-2 * spin_h_,
+              "NonlinearSelfGravitatingProblem::SetRotation: the angular "
+              "velocity is not along a principal axis of the reference (I "
+              "Omega is off it by "
+                  << spin_c0_.Norml2() / spin_h_ << " of its size).");
+  Omega_ = kept;
+  spin_psi_->SetAngularVelocity(Omega_);
+}
+
+// The solid's and the surface mass's terms of an applied potential, less
+// the reference's (which the reference's stress balances):
+//   energy  int rho [psi(phi) - psi(phi_e) - grad psi(phi_e) . u]
+//           + int sigma [psi(phi) - psi(phi_e)],
+//   r_u     int rho [grad psi(phi) - grad psi(phi_e)] . v
+//           + int sigma grad psi(phi) . v.
+void NonlinearSelfGravitatingProblem::AppliedTerms(Vector& r_u,
+                                                   real_t* energy) {
+  const int dim = fes_u_->GetMesh()->SpaceDimension();
+  SpatialPotentialGradientCoefficient at_state(dim, *applied_, map_.get(),
+                                               rho_);
+  SpatialPotentialGradientCoefficient at_reference(dim, *applied_reference_,
+                                                   base_map_, rho_);
+  VectorSumCoefficient change(at_state, at_reference, 1.0, -1.0);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* body = new VectorDomainLFIntegrator(change);
+  if (rule_) {
+    body->SetIntRule(rule_);
+  }
+  form->AddDomainIntegrator(body);
+  std::unique_ptr<SpatialPotentialGradientCoefficient> weight;
+  if (sigma_) {
+    weight = std::make_unique<SpatialPotentialGradientCoefficient>(
+        dim, *applied_, map_.get(), sigma_);
+    form->AddBoundaryIntegrator(new VectorBoundaryLFIntegrator(*weight),
+                                surface_marker_);
+  }
+  form->Assemble();
+  auto on_true = Vector(fes_u_->GetTrueVSize());
+  if (const auto* P = fes_u_->GetProlongationMatrix()) {
+    P->MultTranspose(*form, on_true);
+  } else {
+    on_true = *form;
+  }
+  r_u += on_true;
+  if (!energy) {
+    return;
+  }
+  auto* mesh = fes_u_->GetMesh();
+  auto sum = real_t{0};
+  Vector x, x0, g0, u;
+  for (auto e = 0; e < mesh->GetNE(); e++) {
+    auto* T = mesh->GetElementTransformation(e);
+    const auto& rule =
+        rule_ ? *rule_
+              : IntRules.Get(T->GetGeometryType(),
+                             2 * fes_u_->GetMaxElementOrder() + 2);
+    for (auto q = 0; q < rule.GetNPoints(); q++) {
+      const auto& ip = rule.IntPoint(q);
+      MappedPosition(map_.get(), *T, ip, x);
+      MappedPosition(base_map_, *T, ip, x0);
+      applied_reference_->Gradient(x0, g0);
+      u = x;
+      u -= x0;
+      T->SetIntPoint(&ip);
+      sum += ip.weight * T->Weight() * rho_->Eval(*T, ip) *
+             (applied_->Value(x) - applied_reference_->Value(x0) - g0 * u);
+    }
+  }
+  if (sigma_) {
+    for (auto be = 0; be < mesh->GetNBE(); be++) {
+      if (!surface_marker_[mesh->GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = mesh->GetBdrElementTransformation(be);
+      const auto& rule = IntRules.Get(
+          T->GetGeometryType(), 2 * fes_u_->GetMaxElementOrder() + 2);
+      for (auto q = 0; q < rule.GetNPoints(); q++) {
+        const auto& ip = rule.IntPoint(q);
+        MappedPosition(map_.get(), *T, ip, x);
+        MappedPosition(base_map_, *T, ip, x0);
+        T->SetIntPoint(&ip);
+        sum += ip.weight * T->Weight() * sigma_->Eval(*T, ip) *
+               (applied_->Value(x) - applied_reference_->Value(x0));
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type,
+                  MPI_SUM, pfes->GetComm());
+  }
+#endif
+  *energy += sum;
+}
+
 void NonlinearSelfGravitatingProblem::SetProfileFluid(
     std::vector<ProfileRegion> fluids, const GridFunction& reference_potential) {
   MFEM_VERIFY(fluids_.empty() && !reference_ready_,
@@ -476,13 +694,21 @@ void NonlinearSelfGravitatingProblem::SetProfileFluid(
       if (!fluid_ball_markers_[k][ball->GetAttribute(e) - 1]) {
         continue;
       }
-      fes_zeta_->GetElementDofs(e, dofs);
-      reference_potential.GetSubVector(dofs, values);
-      lo = std::min(lo, values.Min());
-      hi = std::max(hi, values.Max());
+      if (!applied_) {
+        fes_zeta_->GetElementDofs(e, dofs);
+        reference_potential.GetSubVector(dofs, values);
+        lo = std::min(lo, values.Min());
+        hi = std::max(hi, values.Max());
+      }
       auto* T = ball->GetElementTransformation(e);
+      Vector x;
       for (int q = 0; q < rule_->GetNPoints(); q++) {
-        const real_t c = reference_potential.GetValue(*T, rule_->IntPoint(q));
+        real_t c = reference_potential.GetValue(*T, rule_->IntPoint(q));
+        if (applied_) {
+          // The level is the geopotential's, at the point's place.
+          MappedPosition(base_map_, *T, rule_->IntPoint(q), x);
+          c += applied_->Value(x);
+        }
         lo = std::min(lo, c);
         hi = std::max(hi, c);
       }
@@ -568,6 +794,7 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
   auto on_ball = detail::MakeLinearForm(fes_zeta_);
   std::vector<std::unique_ptr<ProfileFluidStressCoefficient>> pressures;
   std::vector<std::unique_ptr<ProfileFluidCoefficient>> masses;
+  std::vector<std::unique_ptr<ProfileFluidAppliedForceCoefficient>> weights;
   held.SetSize(gamma_.Size());
   held = 0.0;
   if (energy) {
@@ -586,6 +813,7 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
     on_c.gamma = stratified ? nullptr : &gamma_[off];
     on_c.map = map_.get();
     on_c.attributes = &fluid_complement_markers_[k];
+    on_c.applied = applied_;
     ProfileFluidState on_b(on_c);
     on_b.potential = zeta_.get();
     on_b.attributes = &fluid_ball_markers_[k];
@@ -596,6 +824,15 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
     on_complement->AddDomainIntegrator(
         new DomainLFDeformationGradientIntegrator(*pressures.back(), rule_),
         fluid_complement_markers_[k]);
+    if (applied_) {
+      // + int rho^ J grad psi . V: the fluid's weight in the applied
+      // potential, on the continued displacement.
+      weights.push_back(std::make_unique<ProfileFluidAppliedForceCoefficient>(
+          dim, on_c, ProfileFluidAppliedForceCoefficient::Kind::Mass));
+      auto* force = new VectorDomainLFIntegrator(*weights.back());
+      force->SetIntRule(rule_);
+      on_complement->AddDomainIntegrator(force, fluid_complement_markers_[k]);
+    }
     // r_zeta: int rho^ J eta.
     masses.push_back(std::make_unique<ProfileFluidCoefficient>(
         on_b, ProfileFluidCoefficient::Kind::Mass));
@@ -619,7 +856,7 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
         T->SetIntPoint(&ip);
         const real_t w = ip.weight * T->Weight();
         if (stratified) {
-          const real_t c = zeta_->GetValue(*T, ip);
+          const real_t c = on_b.Potential(*T, ip);
           const real_t J = map_ ? map_->Jacobian(*T, ip) : 1.0;
           const StratifiedPressureValue& v = stratified->At(c);
           for (int i = 0; i < n; i++) {
@@ -698,6 +935,9 @@ real_t NonlinearSelfGravitatingProblem::Norm(const GridFunction& v) const {
 }
 
 void NonlinearSelfGravitatingProblem::SyncFields() {
+  if (spin_) {
+    spin_psi_->SetAngularVelocity(Omega_);
+  }
 #ifdef MFEM_USE_MPI
   if (pextension_) {
     auto& u = static_cast<ParGridFunction&>(*u_);
@@ -750,6 +990,19 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
       }
     }
   }
+  if (applied_ && !reference) {
+    // The tangent at a state: the applied potential at the state's
+    // configuration, with the surface mass's second variation; and with
+    // the rate an unknown, its border.
+    if (spin_) {
+      linear->SetSpin(*spin_psi_, spin_h_);
+    } else {
+      linear->SetAppliedPotential(*applied_);
+    }
+    if (sigma_) {
+      linear->SetAppliedPotentialSurfaceMass(*sigma_, surface_marker_);
+    }
+  }
   if (with_fluid) {
     // A neutral region with its shift; a stratified one as the profile
     // it is at the state's coefficients, from whose derivatives the
@@ -778,6 +1031,9 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
     }
     for (const auto& region : free_rotations_) {
       linear->AddRegionRotations(region);
+    }
+    for (const auto& region : soft_regions_) {
+      linear->AddSoftRegionMotions(region);
     }
     linear->SetRelTol(options_.linear_rel_tol);
     return linear;
@@ -866,10 +1122,15 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
     FluidTerms(fluid_u, fluid_zeta, masses_, nullptr);
     reference_u_ += fluid_u;
     reference_zeta_ += fluid_zeta;
+    if (spin_) {
+      ReferenceSpin();
+    }
     gamma_ = gamma_kept;
     // The state as it was, where one was set before the first
     // evaluation.
     *zeta_ = zeta_kept;
+  } else if (spin_) {
+    ReferenceSpin();
   }
   *u_ = u_kept;
   reference_ready_ = true;
@@ -877,7 +1138,13 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
 
 void NonlinearSelfGravitatingProblem::StateResidual(
     LinearQuasiStaticReferentialSelfGravitatingProblem& at, Vector& r_u,
-    Vector& r_zeta, Vector* a_zeta, Vector* r_gamma) {
+    Vector& r_zeta, Vector* a_zeta, Vector* r_gamma, Vector* r_omega) {
+  if (spin_ && r_omega) {
+    // -I Omega + h Omega / |Omega|, less what the reference leaves.
+    SpinMoments(*r_omega, true);
+    r_omega->Add(spin_h_ / Omega_.Norml2(), Omega_);
+    *r_omega -= spin_c0_;
+  }
   // The gravity terms from the operator at the state: its coupling
   // applied to the potential is twice the first variation of the gravity
   // energy in the displacement, and its potential row applied to the
@@ -902,6 +1169,9 @@ void NonlinearSelfGravitatingProblem::StateResidual(
   r_u.Add(0.5, coupling);
   r_u -= reference_u_;
   r_u -= load_u_;
+  if (applied_) {
+    AppliedTerms(r_u, nullptr);
+  }
   if (!fluids_.empty()) {
     Vector fluid_u, fluid_zeta, held;
     FluidTerms(fluid_u, fluid_zeta, held, nullptr);
@@ -929,6 +1199,16 @@ void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
   SyncFields();
   auto at = NewLinear(false);
   StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma);
+}
+
+void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
+                                               Vector& r_gamma,
+                                               Vector& r_omega) {
+  MFEM_VERIFY(spin_, "Residual: the rate's rows are SetRotation's.");
+  EnsureReference();
+  SyncFields();
+  auto at = NewLinear(false);
+  StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
 }
 
 real_t NonlinearSelfGravitatingProblem::Energy() {
@@ -963,6 +1243,15 @@ real_t NonlinearSelfGravitatingProblem::Energy() {
     FluidTerms(fluid_u, fluid_zeta, held, &fluid);
     energy += fluid + gamma_ * masses_;
   }
+  if (applied_) {
+    auto unused = Vector(fes_u_->GetTrueVSize());
+    unused = 0.0;
+    AppliedTerms(unused, &energy);
+  }
+  if (spin_) {
+    // h |Omega|, with what the reference leaves of the rate's rows.
+    energy += spin_h_ * Omega_.Norml2() - (spin_c0_ * Omega_);
+  }
   auto u = Vector(fes_u_->GetTrueVSize());
   u_->GetTrueDofs(u);
   auto zeta = Vector(fes_zeta_->GetTrueVSize());
@@ -984,6 +1273,7 @@ bool NonlinearSelfGravitatingProblem::Solve() {
   corrections_.clear();
   const auto print = options_.print && Root(*fes_u_);
   auto r_u = Vector(), r_zeta = Vector(), r_gamma = Vector();
+  auto r_omega = Vector();
   auto force = Vector(fes_u_->GetVSize());
   const auto with_fluid = !fluids_.empty();
   // The tangent is made at the first iteration, and at every one when the
@@ -995,7 +1285,7 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     const auto started = std::chrono::steady_clock::now();
     SyncFields();
     auto at = NewLinear(false);
-    StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma);
+    StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
     const auto assembled = std::chrono::steady_clock::now();
     if (refresh) {
       // With fluids the tangent is a problem of its own, with their
@@ -1010,6 +1300,10 @@ bool NonlinearSelfGravitatingProblem::Solve() {
       // with the border's.
       r_gamma.Neg();
       tangent_->SetProfileFluidBorderLoad(r_gamma);
+    }
+    if (spin_) {
+      r_omega.Neg();
+      tangent_->SetSpinBorderLoad(r_omega);
     }
     // A dual vector on true dofs in the layout the linear class takes.
     if (const auto* R = fes_u_->GetRestrictionMatrix()) {
@@ -1052,6 +1346,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     *zeta_ += tangent_->Potential();
     if (with_fluid) {
       gamma_ += tangent_->ProfileFluidShifts();
+    }
+    if (spin_) {
+      Omega_ += tangent_->SpinChange();
     }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);

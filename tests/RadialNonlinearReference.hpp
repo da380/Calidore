@@ -41,6 +41,16 @@
   second unknown, found (within each trial of the first) so that the
   ball's surface carries the fluid's pressure there on its deformed
   area, P(a_i) = -p_i (r_i / a_i)^(d-1).
+
+  With rotation (omega2 above zero), in two dimensions: a disc turning
+  in its plane at a steady rate, in the frame that turns with it. The
+  centrifugal potential -Omega^2 r^2 / 2 has the circle's symmetry, so
+  the problem stays radial: wherever gravity acts on matter it is
+  g - Omega^2 r, at the radius the matter has reached. The fluid's level
+  is the geopotential's (dc/dr = g - Omega^2 r), the solids' body force
+  and reference pressures have the centrifugal part, and so has the
+  load's weight. (In three dimensions the centrifugal potential is not
+  radial and this has no meaning.)
 */
 
 #pragma once
@@ -64,6 +74,8 @@ struct RadialNonlinearReference {
   int steps = 4000;
   // An inner core: its radius (zero: none) and density.
   real_t inner_radius = 0.0, rho_inner = 0.0;
+  // The square of the rate of rotation (two dimensions).
+  real_t omega2 = 0.0;
 
   // Of the reference, filled by Prepare(): the mass within the wall (an
   // inner core's included), the pressure at the wall and at an inner
@@ -74,6 +86,11 @@ struct RadialNonlinearReference {
   real_t Gravity(real_t m, real_t r) const {
     return r > 0.0 ? 4.0 * M_PI * G * m / (Area() * std::pow(r, dim - 1))
                    : 0.0;
+  }
+  // What acts on matter at the radius r: gravity less the centrifugal
+  // acceleration.
+  real_t Weight(real_t m, real_t r) const {
+    return Gravity(m, r) - omega2 * r;
   }
   // The mass within the particle of reference radius R >= a.
   real_t MassWithin(real_t R) const {
@@ -86,7 +103,8 @@ struct RadialNonlinearReference {
         4.0 * M_PI * G * (core_mass / Area() - rho_shell * std::pow(a, dim) / dim);
     const real_t I1 = dim == 2 ? std::log(b / R) : 1.0 / R - 1.0 / b;
     return rho_shell *
-           (K * I1 + 4.0 * M_PI * G * rho_shell * (b * b - R * R) / (2.0 * dim));
+           (K * I1 + 4.0 * M_PI * G * rho_shell * (b * b - R * R) / (2.0 * dim) -
+            0.5 * omega2 * (b * b - R * R));
   }
 
   real_t InnerMass() const {
@@ -94,9 +112,9 @@ struct RadialNonlinearReference {
   }
   // The inner core's reference pressure.
   real_t BallPressure(real_t R) const {
-    return inner_pressure + rho_inner * 4.0 * M_PI * G * rho_inner *
-                                (inner_radius * inner_radius - R * R) /
-                                (2.0 * dim);
+    return inner_pressure +
+           rho_inner * (4.0 * M_PI * G * rho_inner / (2.0 * dim) - 0.5 * omega2) *
+               (inner_radius * inner_radius - R * R);
   }
 
   struct Core {
@@ -109,7 +127,7 @@ struct RadialNonlinearReference {
   Core IntegrateCore(real_t c0, bool to_mass, real_t target,
                      real_t r0 = 0.0) const {
     auto rhs = [&](real_t r, real_t c, real_t m, real_t& dc, real_t& dm) {
-      dc = Gravity(m, r);
+      dc = Weight(m, r);
       dm = Area() * std::pow(r, dim - 1) * profile->Density(c);
     };
     auto step = [&](real_t r, real_t h, real_t& c, real_t& m) {
@@ -205,7 +223,7 @@ struct RadialNonlinearReference {
       dr = lr;
       dP = -(dim - 1) * (P_ - Pt) / R_ +
            rho_inner *
-               Gravity(rho_inner * Area() * std::pow(R_, dim) / dim, r_);
+               Weight(rho_inner * Area() * std::pow(R_, dim) / dim, r_);
     };
     const real_t h = (inner_radius - R) / steps;
     for (int i = 0; i < steps; i++) {
@@ -258,7 +276,7 @@ struct RadialNonlinearReference {
       real_t lr, Pt;
       Stretch(P_, r_ / R, ShellPressure(R), lr, Pt);
       dr = lr;
-      dP = -(dim - 1) * (P_ - Pt) / R + rho_shell * Gravity(MassWithin(R), r_);
+      dP = -(dim - 1) * (P_ - Pt) / R + rho_shell * Weight(MassWithin(R), r_);
     };
     const real_t h = (b - a) / steps;
     real_t R = a;
@@ -290,7 +308,7 @@ struct RadialNonlinearReference {
       const real_t own = 4.0 * M_PI * G * sigma *
                          std::pow(b / shell.surface_radius, dim - 1);
       return shell.surface_stress +
-             sigma * (Gravity(MassWithin(b), shell.surface_radius) +
+             sigma * (Weight(MassWithin(b), shell.surface_radius) +
                       0.5 * own);
     };
     Shell s0, s1;

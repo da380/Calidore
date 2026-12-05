@@ -12,6 +12,7 @@
 #include "Calidore/fault_problem.hpp"
 #include "Calidore/fluid_equation_of_state.hpp"
 #include "Calidore/fluid_forms.hpp"
+#include "Calidore/spatial_potential.hpp"
 #include "Calidore/gradient_coupling.hpp"
 #include "Calidore/harmonic_continuation.hpp"
 #include "Calidore/hydrostatic_figure.hpp"

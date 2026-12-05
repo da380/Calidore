@@ -647,6 +647,10 @@ add_executable(TestMappedProfileFluid TestMappedProfileFluid.cpp)
 target_link_libraries(TestMappedProfileFluid PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestMappedProfileFluid)
 
+add_executable(TestRotatingProfileFluid TestRotatingProfileFluid.cpp)
+target_link_libraries(TestRotatingProfileFluid PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestRotatingProfileFluid)
+
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestMappedReferenceState)

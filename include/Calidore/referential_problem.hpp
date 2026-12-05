@@ -540,6 +540,120 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   void SetTidalLoad(mfem::VectorCoefficient& grad_psi);
 
   /**
+   * @brief A potential given in space that acts on the body's matter
+   * where it is: the centrifugal potential of a frame turning steadily
+   * at a given rate (CentrifugalSpatialPotential), with which the
+   * problem is that of a body at rest in that frame.
+   *
+   * The reference must be the equilibrium of that frame: the
+   * background potential the equilibrium potential solved with the
+   * applied one (EquilibriumPotential::SetAppliedPotential), the
+   * solid's stress the equilibrium stress under it. The operator then
+   * has, at the equilibrium mapping's image, the solid's
+   * @f$\int\tilde\rho\,\mathbf u\cdot\nabla\nabla\psi\,\mathbf v@f$,
+   * the profile fluids' terms with the level the geopotential's
+   * (fluid_forms.hpp), and a surface load's weight in the potential as
+   * a force, @f$-\int\sigma\,\nabla\psi\cdot\mathbf v\,dS@f$.
+   *
+   * The body's rigid motions are removed as without it. Under a
+   * potential fixed in space they are not all null vectors (a body
+   * moved off the axis, or tilted, is not in the same state), and what
+   * the removal then does is hold the body in its frame: the response
+   * is that at the given rate about the given axis, with no change of
+   * the rotation. The change of the rotation is the rotation border's
+   * business.
+   *
+   * Before SetProfileFluid(), SetSurfaceLoad() and the first Solve().
+   * Not owned.
+   */
+  void SetAppliedPotential(const SpatialPotential& psi);
+
+  /**
+   * @brief With an applied potential, for a problem that is the tangent
+   * of a nonlinear one: the second variation of a surface mass's
+   * energy in it, @f$\int\sigma\,\mathbf u\cdot\nabla\nabla\psi\,
+   * \mathbf v\,dS@f$, which is of second order in the load and no part
+   * of the linear problem. After SetAppliedPotential().
+   */
+  void SetAppliedPotentialSurfaceMass(mfem::Coefficient& sigma,
+                                      const mfem::Array<int>& bdr_marker);
+
+  /**
+   * @brief The rate of rotation as an unknown: the body free of torque,
+   * its angular momentum conserved (three dimensions).
+   *
+   * With @f$E_\Omega@f$ the energy in a frame turning at
+   * @f$\boldsymbol\Omega@f$ (SetAppliedPotential() with the centrifugal
+   * potential) and @f$h@f$ the size of the angular momentum, the
+   * equilibria are the stationary points of @f$E_\Omega + h|
+   * \boldsymbol\Omega|@f$ in the fields and in
+   * @f$\boldsymbol\Omega@f$: the rotation is then about a principal
+   * axis, at @f$h@f$ over that axis's moment. This is that function's
+   * second variation: the three columns of a change of
+   * @f$\boldsymbol\Omega@f$ (the centrifugal loads on the solid and on
+   * a profile fluid, through its level), their cross block with the
+   * fluids' own border, and the block @f$-\mathbf I + (h/\Omega)(\mathbf
+   * 1 - \mathbf n\otimes\mathbf n)@f$, which about a principal axis is
+   * @f$\operatorname{diag}(C_3 - C_1, C_3 - C_2, -C_3)@f$: the secular
+   * balance of Maitra & Al-Attar (2024), with the body's own inertia,
+   * its fluids' included by their density at their levels. A surface
+   * load's own inertia is the rows' data.
+   *
+   * The body's rigid motions are removed from the displacement as
+   * before. With the rate an unknown that is a choice of frame: the
+   * operator is unchanged when the configuration and
+   * @f$\boldsymbol\Omega@f$ are turned together, and the solution in
+   * another frame differs by such a pair. The axis is through the
+   * origin.
+   *
+   * Calls SetAppliedPotential(); the same order of calls. Not with the
+   * water load or the older rotation borders.
+   *
+   * @param psi The centrifugal potential at the reference's rate; not
+   * owned, and read as it is when the solver is set up.
+   * @param angular_momentum @f$h@f$; zero or less takes the size of the
+   * reference's own, as the mesh integrates it.
+   */
+  void SetSpin(const CentrifugalSpatialPotential& psi,
+               mfem::real_t angular_momentum = 0.0);
+
+  /** @brief The change of @f$\boldsymbol\Omega@f$ of the last solve. */
+  const mfem::Vector& SpinChange() const { return spin_omega_; }
+  /** @brief The data of the rate's rows, in place of the surface
+   * loads' (for a problem that is the tangent of a nonlinear one). */
+  void SetSpinBorderLoad(const mfem::Vector& load) { spin_load_ = load; }
+  /** @brief The rate's border as assembled (after the solver is set
+   * up): its columns on the true dofs of the displacement and of the
+   * potential, its own block, and its block against the profile
+   * fluids' border (3 by their number of coefficients). */
+  const mfem::Vector& SpinColumnU(int k) { BuildSpinBorder(); return spin_col_u_[k]; }
+  const mfem::Vector& SpinColumnZeta(int k) { BuildSpinBorder(); return spin_col_z_[k]; }
+  const mfem::DenseMatrix& SpinBlock() { BuildSpinBorder(); return spin_D_; }
+  const mfem::DenseMatrix& SpinProfileBlock() { BuildSpinBorder(); return spin_cross_; }
+  /** @brief @f$\mathbf I\boldsymbol\Omega@f$ of the body as the mesh
+   * integrates it, the solid's and the profile fluids' (no load's):
+   * the angular momentum of the body at rest in the frame. */
+  mfem::Vector ModelAngularMomentum();
+  /**
+   * @brief The last solution in the Tisserand frame of a part of the
+   * solid: the frame in which that part's displacement has no net
+   * rotation, @f$\int\tilde\rho\,\boldsymbol\varphi_e\times\mathbf
+   * u = 0@f$ over it. For the mantle of a body with a fluid core and
+   * an inner core this is the mantle's frame of Earth-rotation theory.
+   *
+   * The solution is moved along the null vectors: the displacement by
+   * the rotation @f$\boldsymbol\theta\times\boldsymbol\varphi_e@f$
+   * and the change of the rate by @f$\boldsymbol\theta\times
+   * \boldsymbol\Omega@f$, whose axial part is the same in every
+   * frame. After Solve(); the displacement and SpinChange() are
+   * changed in place.
+   *
+   * @param solid_attributes The part, by the body's domain attributes.
+   * @return @f$\boldsymbol\theta@f$.
+   */
+  mfem::Vector SpinSolutionToFrame(const mfem::Array<int>& solid_attributes);
+
+  /**
    * @brief The monolithic sea-level solve, referential form: in the
    * referential variables the water feedback collapses to a single
    * boundary mass @f$-\int w\,\zeta'\zeta\,J_\Sigma\,dS@f$ on the
@@ -649,6 +763,37 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * body's (Sub)Mesh.
    */
   void AddRegionRotations(const mfem::Array<int>& solid_attributes);
+
+  /**
+   * @brief The rigid motions of a solid region enclosed by fluid (an
+   * inner core) as soft modes of the solve: kept in the problem, and
+   * given to the preconditioner as a coarse space.
+   *
+   * Such a region is held in place by the fluid's buoyancy and, on a
+   * body that is not a sphere, in orientation by its figure against the
+   * rest's: weakly, beside elasticity. Its translations and rotations
+   * are then vectors of the operator with very small stiffness, which
+   * a Krylov solve resolves slowly. Unlike AddRegionRotations(), which
+   * removes rotations that cost nothing on a spherical body, nothing
+   * is removed here: the motions are physical and the solve finds
+   * them. Each is paired with the potential's response to it (one
+   * solve of the potential's block for each, when the solver is set
+   * up), and the preconditioner is corrected on their span,
+   * @f$M^{-1} + W(W^TKW)^{-1}W^T@f$. Where @f$W^TKW@f$ is not positive
+   * definite (the region is not stably held) the correction is left
+   * out, and SoftModeStiffness() shows it.
+   *
+   * @param solid_attributes The region's domain attributes on the
+   * body's (Sub)Mesh.
+   */
+  void AddSoftRegionMotions(const mfem::Array<int>& solid_attributes,
+                            bool rotations = true, bool translations = true);
+
+  /** @brief @f$W^TKW@f$ of the soft modes at the last set-up of the
+   * solver (empty before it), and whether the coarse correction is in
+   * use. */
+  const mfem::DenseMatrix& SoftModeStiffness() const { return soft_E_; }
+  bool SoftModesDeflated() const { return soft_prec_ != nullptr; }
 
   /**
    * @brief Ball-wide mode: regularise the pure-gauge vacuum-extension
@@ -854,6 +999,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * in fluid_forms.hpp. A stratified region is there given as the
    * StratifiedProfile it is at that state, which holds its own
    * coefficients.
+   *
+   * With an applied potential (SetAppliedPotential(), before this) the
+   * fluid's level is the potential with the applied one at the point's
+   * place, and the displacement enters the fluid's terms through it as
+   * well (fluid_forms.hpp).
    *
    * Requirements: the SubMesh mode; no FluidRegion, water or rotation.
    * Once, before the first Solve().
@@ -1252,6 +1402,32 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   std::vector<ProfileRegion> profile_fluids_;
   std::vector<mfem::Array<int>> profile_markers_;
   std::vector<ProfileFluidState> profile_states_c_, profile_states_ball_;
+  // The rate of rotation as an unknown (SetSpin()).
+  bool spin_enabled_ = false;
+  const CentrifugalSpatialPotential* spin_psi_ = nullptr;
+  mfem::real_t spin_h_ = 0.0;
+  std::vector<mfem::Vector> spin_col_u_, spin_col_z_;
+  mfem::DenseMatrix spin_D_, spin_cross_;
+  mfem::Vector spin_r_, spin_load_, spin_omega_;
+  long spin_version_ = -1;
+  mfem::Coefficient* applied_sigma_ = nullptr;  // the tangent's surface mass
+  mfem::Array<int> applied_sigma_marker_;
+  // The surface loads, as (minus sigma, marker): the rows' data.
+  std::vector<std::pair<mfem::Coefficient*, mfem::Array<int>>> spin_loads_;
+  void BuildSpinBorder();
+  void SpinMoments(mfem::Vector& S);
+  // The soft modes (AddSoftRegionMotions()): the displacements on true
+  // dofs, their stiffness and the corrected preconditioner.
+  std::vector<mfem::Vector> soft_u_;
+  mfem::DenseMatrix soft_E_;
+  std::unique_ptr<mfem::Solver> soft_prec_;
+  void BuildSoftModeCorrection(mfem::Solver& base);
+  // The applied potential (SetAppliedPotential()), and what is made of
+  // it.
+  const SpatialPotential* applied_ = nullptr;
+  std::vector<std::unique_ptr<mfem::Coefficient>> applied_scalars_;
+  std::vector<std::unique_ptr<mfem::VectorCoefficient>> applied_vectors_;
+  std::vector<std::unique_ptr<mfem::MatrixCoefficient>> applied_matrices_;
   std::vector<std::unique_ptr<ProfileFluidCoefficient>> profile_dmass_;
   std::unique_ptr<mfem::BilinearForm> profile_mass_form_;
   mfem::OperatorHandle profile_M_;

@@ -36,6 +36,23 @@
  * The forms are derivatives of one another when all are on one
  * quadrature rule. Nothing here refers to the geometry of the level
  * surfaces or to the wall.
+ *
+ * **With an applied potential** @f$\psi@f$ given in space (the
+ * centrifugal potential of a rotating frame, SpatialPotential) the
+ * level is @f$c = \zeta + \psi(\mathbf X + \mathbf U) - \gamma@f$:
+ * the fluid lies on the levels of the geopotential where it is. The
+ * forms above are then at that level, and the displacement enters
+ * through @f$\psi@f$ as well. With @f$\mathbf g = \nabla\psi@f$ and
+ * @f$\mathbf H = \nabla\nabla\psi@f$ at the point's place, the terms
+ * further to those above:
+ *
+ * | | form | made of |
+ * |---|---|---|
+ * | @f$r_u@f$ | @f$\int\hat\rho J\,\mathbf g\cdot\mathbf V@f$ | ProfileFluidAppliedForceCoefficient (Mass) in mfem::VectorDomainLFIntegrator |
+ * | @f$K_{uu}@f$ | @f$\int[\hat\rho' J(\mathbf g\cdot\mathbf V)(\mathbf g\cdot\mathbf V') + \hat\rho J\,\mathbf V\cdot\mathbf H\mathbf V' + \hat\rho J((\mathbf g\cdot\mathbf V)\operatorname{tr}\mathbf H_{V'} + (\mathbf g\cdot\mathbf V')\operatorname{tr}\mathbf H_V)]@f$ | ProfileFluidGeometricIntegrator, which adds them |
+ * | @f$K_{u\zeta}@f$ | @f$\int\hat\rho' J(\mathbf g\cdot\mathbf V)\eta@f$ | ProfileFluidCouplingIntegrator, which adds it |
+ * | @f$K_{u\gamma}@f$ | @f$-\int\hat\rho' J\,\mathbf g\cdot\mathbf V@f$ | ProfileFluidAppliedForceCoefficient (MassDerivative), negated |
+ * | @f$K_{u\gamma_k}@f$ | @f$-\int\partial_k\partial_c\Pi\,J\,\mathbf g\cdot\mathbf V@f$ | ProfileFluidAppliedForceCoefficient (GammaLevel), negated |
  */
 
 #pragma once
@@ -44,6 +61,7 @@
 #include "Calidore/fluid_equation_of_state.hpp"
 #include "Calidore/mappings.hpp"
 #include "Calidore/pressure_profile.hpp"
+#include "Calidore/spatial_potential.hpp"
 
 namespace Calidore {
 
@@ -68,6 +86,10 @@ struct ProfileFluidState {
   /// integrators add nothing, so that a form over a larger mesh needs no
   /// marker of its own.
   const mfem::Array<int>* attributes = nullptr;
+  /// A potential given in space, added to the potential in the level at
+  /// the point's place (its image under the configuration); null is
+  /// none.
+  const SpatialPotential* applied = nullptr;
 
   /// Whether an element is the fluid's.
   bool Holds(const mfem::ElementTransformation& T) const {
@@ -75,11 +97,50 @@ struct ProfileFluidState {
                            (*attributes)[T.Attribute - 1]);
   }
 
+  /// The potential that acts on the fluid at a point: the referential
+  /// potential, with the applied one at the point's place.
+  mfem::real_t Potential(mfem::ElementTransformation& T,
+                         const mfem::IntegrationPoint& ip) const {
+    mfem::real_t c = potential->GetValue(T, ip);
+    if (applied) {
+      mfem::Vector x;
+      MappedPosition(map, T, ip, x);
+      c += applied->Value(x);
+    }
+    return c;
+  }
+
   /// The level at a point.
   mfem::real_t Level(mfem::ElementTransformation& T,
                      const mfem::IntegrationPoint& ip) const {
-    return potential->GetValue(T, ip) - (gamma ? *gamma : 0.0);
+    return Potential(T, ip) - (gamma ? *gamma : 0.0);
   }
+};
+
+/**
+ * @brief The fluid's weight in an applied potential, as a force on the
+ * continued displacement: @f$w\,J\,\nabla\psi@f$ at the point's place,
+ * @f$w@f$ the density, its derivative in the level, or (a stratified
+ * fluid's) @f$\partial_k\partial_c\Pi@f$. Zero outside the fluid and
+ * without an applied potential.
+ */
+class ProfileFluidAppliedForceCoefficient : public mfem::VectorCoefficient {
+ public:
+  enum class Kind {
+    Mass,            ///< @f$\hat\rho J\,\mathbf g@f$
+    MassDerivative,  ///< @f$\hat\rho' J\,\mathbf g@f$
+    GammaLevel,      ///< @f$\partial_k\partial_c\Pi\,J\,\mathbf g@f$
+  };
+  ProfileFluidAppliedForceCoefficient(int dim, const ProfileFluidState& state,
+                                      Kind kind, int k = 0);
+  void Eval(mfem::Vector& V, mfem::ElementTransformation& T,
+            const mfem::IntegrationPoint& ip) override;
+
+ private:
+  ProfileFluidState state_;
+  Kind kind_;
+  int k_;
+  mfem::Vector x_;
 };
 
 /** @brief A scalar density of the fluid's forms at a point. */
@@ -144,7 +205,8 @@ class ProfileFluidGeometricIntegrator : public mfem::BilinearFormIntegrator {
 
  private:
   ProfileFluidState state_;
-  mfem::DenseMatrix dshape_, g_, F_, Finv_;
+  mfem::DenseMatrix dshape_, g_, F_, Finv_, hessian_;
+  mfem::Vector shape_, x_, gradient_;
 };
 
 /**
@@ -176,7 +238,7 @@ class ProfileFluidCouplingIntegrator : public mfem::BilinearFormIntegrator {
   ProfileFluidState state_;
   bool potential_is_trial_;
   mfem::DenseMatrix dshape_, g_, F_, Finv_;
-  mfem::Vector shape_;
+  mfem::Vector shape_, u_shape_, x_, gradient_;
 };
 
 /**

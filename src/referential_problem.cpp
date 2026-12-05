@@ -2064,6 +2064,209 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AddRegionRotations(
   MarkOperatorDirty();
 }
 
+void LinearQuasiStaticReferentialSelfGravitatingProblem::AddSoftRegionMotions(
+    const Array<int>& solid_attributes, bool rotations, bool translations) {
+  Mesh* mesh = fes_->GetMesh();
+  Array<int> attr_marker(mesh->attributes.Max());
+  attr_marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= attr_marker.Size(),
+                "AddSoftRegionMotions: no such attribute of the body's mesh.");
+    attr_marker[a - 1] = 1;
+  }
+  Array<int> in_region(fes_->GetVSize());
+  in_region = 0;
+  Array<int> vdofs;
+  for (int e = 0; e < mesh->GetNE(); e++) {
+    if (attr_marker[mesh->GetAttribute(e) - 1]) {
+      fes_->GetElementVDofs(e, vdofs);
+      for (const int v : vdofs) {
+        in_region[FiniteElementSpace::DecodeDof(v)] = 1;
+      }
+    }
+  }
+  auto gf = detail::MakeGridFunction(fes_);
+  auto add = [&](VectorCoefficient& c) {
+    gf->ProjectCoefficient(c);
+    for (int i = 0; i < in_region.Size(); i++) {
+      if (!in_region[i]) {
+        (*gf)[i] = 0.0;
+      }
+    }
+    Vector t;
+    gf->GetTrueDofs(t);
+    soft_u_.push_back(t);
+  };
+  auto& map = *ref_rheology_->EquilibriumMapping();
+  if (translations) {
+    for (int c = 0; c < dim_; c++) {
+      Vector e(dim_);
+      e = 0.0;
+      e(c) = 1.0;
+      VectorConstantCoefficient shift(e);
+      add(shift);
+    }
+  }
+  if (rotations) {
+    if (dim_ == 2) {
+      MappedRotation rot(map, 2);
+      add(rot);
+    } else {
+      for (int c = 0; c < 3; c++) {
+        MappedRotation rot(map, c);
+        add(rot);
+      }
+    }
+  }
+  MarkOperatorDirty();
+}
+
+namespace {
+
+// M^-1 + W E^-1 W^T: a preconditioner corrected on the span of a few
+// vectors, E = W^T K W given by its Cholesky factor.
+class CoarseCorrectedSolver : public Solver {
+ public:
+  CoarseCorrectedSolver(Solver& base, std::vector<Vector> W,
+                        const DenseMatrix& cholesky,
+                        std::function<real_t(const Vector&, const Vector&)> dot)
+      : Solver(base.Height(), false),
+        base_(&base),
+        W_(std::move(W)),
+        L_(cholesky),
+        dot_(std::move(dot)) {}
+  void SetOperator(const Operator&) override {}
+  void Mult(const Vector& r, Vector& y) const override {
+    base_->Mult(r, y);
+    const int m = static_cast<int>(W_.size());
+    Vector c(m);
+    for (int k = 0; k < m; k++) {
+      c(k) = dot_(W_[k], r);
+    }
+    // L L^T d = c.
+    for (int i = 0; i < m; i++) {
+      for (int j = 0; j < i; j++) {
+        c(i) -= L_(i, j) * c(j);
+      }
+      c(i) /= L_(i, i);
+    }
+    for (int i = m - 1; i >= 0; i--) {
+      for (int j = i + 1; j < m; j++) {
+        c(i) -= L_(j, i) * c(j);
+      }
+      c(i) /= L_(i, i);
+    }
+    for (int k = 0; k < m; k++) {
+      y.Add(c(k), W_[k]);
+    }
+  }
+
+ private:
+  Solver* base_;
+  std::vector<Vector> W_;
+  DenseMatrix L_;
+  std::function<real_t(const Vector&, const Vector&)> dot_;
+};
+
+}  // namespace
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSoftModeCorrection(
+    Solver& base) {
+  soft_prec_.reset();
+  const int m = static_cast<int>(soft_u_.size());
+  soft_E_.SetSize(m);
+  soft_E_ = 0.0;
+  if (m == 0) {
+    return;
+  }
+  auto block_dot = [this](const Vector& a, const Vector& b) {
+    const int nu = offsets_[1], nz = offsets_[2] - offsets_[1];
+    Vector au(const_cast<Vector&>(a), 0, nu), bu(const_cast<Vector&>(b), 0, nu);
+    Vector az(const_cast<Vector&>(a), nu, nz), bz(const_cast<Vector&>(b), nu, nz);
+    return Dot(au, bu) + Dot(az, bz);
+  };
+  // Each motion with the potential's response to it: zeta_w solves the
+  // potential's block against the coupling's row of the motion, so that
+  // K (w, zeta_w) has no potential part and W^T K W is the motion's
+  // stiffness with the potential let go.
+  const Operator& A_zz = block_op_->GetBlock(1, 1);
+  const Operator& C_t = block_op_->GetBlock(1, 0);
+  std::unique_ptr<IterativeSolver> potential;
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    potential = std::make_unique<MINRESSolver>(pfes_->GetComm());
+  } else
+#endif
+  {
+    potential = std::make_unique<MINRESSolver>();
+  }
+  potential->SetOperator(A_zz);
+  potential->SetPreconditioner(*prec_zeta_);
+  potential->SetRelTol(1e-10);
+  potential->SetAbsTol(0.0);
+  potential->SetMaxIter(5000);
+  potential->SetPrintLevel(-1);
+  std::vector<Vector> W(m), KW(m);
+  for (int k = 0; k < m; k++) {
+    BlockVector w(offsets_);
+    w.GetBlock(0) = soft_u_[k];
+    Vector rhs(w.GetBlock(1).Size());
+    C_t.Mult(soft_u_[k], rhs);
+    rhs.Neg();
+    w.GetBlock(1) = 0.0;
+    potential->Mult(rhs, w.GetBlock(1));
+    projector_block_->Project(w);
+    // Independent of the ones before it, and of unit size.
+    for (int j = 0; j < k; j++) {
+      w.Add(-block_dot(W[j], w), W[j]);
+    }
+    const real_t size = std::sqrt(block_dot(w, w));
+    MFEM_VERIFY(size > 0.0, "AddSoftRegionMotions: a motion is not "
+                            "independent of the others.");
+    w *= 1.0 / size;
+    W[k] = w;
+    KW[k].SetSize(w.Size());
+    projected_op_->Mult(W[k], KW[k]);
+  }
+  for (int i = 0; i < m; i++) {
+    for (int j = 0; j < m; j++) {
+      soft_E_(i, j) = block_dot(W[i], KW[j]);
+    }
+  }
+  // The Cholesky factor, where there is one.
+  DenseMatrix L(m);
+  L = 0.0;
+  bool positive = true;
+  for (int i = 0; i < m && positive; i++) {
+    for (int j = 0; j <= i; j++) {
+      real_t sum = 0.5 * (soft_E_(i, j) + soft_E_(j, i));
+      for (int l = 0; l < j; l++) {
+        sum -= L(i, l) * L(j, l);
+      }
+      if (i == j) {
+        positive = sum > 0.0;
+        L(i, i) = positive ? std::sqrt(sum) : 0.0;
+      } else {
+        L(i, j) = sum / L(j, j);
+      }
+    }
+  }
+  if (!positive) {
+    bool root = true;
+#ifdef MFEM_USE_MPI
+    root = !pfes_ || Mpi::Root();
+#endif
+    if (root) {
+      mfem::out << "AddSoftRegionMotions: the soft modes' stiffness is not "
+                   "positive definite (the region is not stably held); the "
+                   "preconditioner is left as it is.\n";
+    }
+    return;
+  }
+  soft_prec_ = std::make_unique<CoarseCorrectedSolver>(base, std::move(W), L,
+                                                       block_dot);
+}
+
 // ---------------------------------------------------------------------------
 // Loads
 
@@ -2080,7 +2283,475 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSurfaceLoad(
   // by the change of variables.
   b_zeta_->AddBoundaryIntegrator(new BoundaryLFIntegrator(*minus_sigma),
                                  marker);
+  if (applied_) {
+    // The load's weight in the applied potential, a force on the
+    // displacement: -int sigma grad psi . v at the image.
+    Diffeomorphism* map = ref_rheology_->EquilibriumMapping();
+    auto force = std::make_unique<SpatialPotentialGradientCoefficient>(
+        dim_, *applied_, map->IsIdentity() ? nullptr : map, minus_sigma.get());
+    ExternalLoad().AddBoundaryIntegrator(
+        new VectorBoundaryLFIntegrator(*force), marker);
+    applied_vectors_.push_back(std::move(force));
+    spin_loads_.emplace_back(minus_sigma.get(), bdr_marker);
+  }
   load_coefs_.push_back(std::move(minus_sigma));
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetAppliedPotential(
+    const SpatialPotential& psi) {
+  MFEM_VERIFY(!applied_, "SetAppliedPotential: already set.");
+  MFEM_VERIFY(!profile_enabled_ && !ext_set_ && load_markers_.empty(),
+              "SetAppliedPotential: before SetProfileFluid, the vacuum "
+              "extension and SetSurfaceLoad.");
+  MFEM_VERIFY(fluids_.empty() && !sea_enabled_ && !rot_enabled_,
+              "SetAppliedPotential: not with a FluidRegion, the water load "
+              "or the rotation border.");
+  applied_ = &psi;
+  // The solid's term, int rho~ u . (grad grad psi) v at the image.
+  Diffeomorphism* map = ref_rheology_->EquilibriumMapping();
+  auto hessian = std::make_unique<SpatialPotentialHessianCoefficient>(
+      dim_, psi, map->IsIdentity() ? nullptr : map, rho_);
+  StiffnessIntegrators().AddDomainIntegrator(
+      WithGravityRule(new VectorMassIntegrator(*hessian)));
+  applied_matrices_.push_back(std::move(hessian));
+  MarkOperatorDirty();
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    SetAppliedPotentialSurfaceMass(Coefficient& sigma,
+                                   const Array<int>& bdr_marker) {
+  MFEM_VERIFY(applied_ && !applied_sigma_,
+              "SetAppliedPotentialSurfaceMass: once, after "
+              "SetAppliedPotential.");
+  applied_sigma_ = &sigma;
+  applied_sigma_marker_ = bdr_marker;
+  Diffeomorphism* map = ref_rheology_->EquilibriumMapping();
+  auto hessian = std::make_unique<SpatialPotentialHessianCoefficient>(
+      dim_, *applied_, map->IsIdentity() ? nullptr : map, &sigma);
+  StiffnessIntegrators().AddBoundaryIntegrator(
+      new VectorMassIntegrator(*hessian), applied_sigma_marker_);
+  applied_matrices_.push_back(std::move(hessian));
+  MarkOperatorDirty();
+}
+
+// ---------------------------------------------------------------------------
+// The rate of rotation as an unknown
+
+namespace {
+
+// The fluid's part of a column of the rate, as a force on the continued
+// displacement: (rho^ J p_k + rho^' J psi_k p) at the point's place, p
+// the gradient of the applied potential and psi_k, p_k its derivative
+// in a component of the rate and that derivative's gradient.
+class SpinFluidForce : public VectorCoefficient {
+ public:
+  SpinFluidForce(int dim, const ProfileFluidState& state,
+                 const SpatialPotential& rate)
+      : VectorCoefficient(dim), state_(state), rate_(&rate) {}
+  void Eval(Vector& V, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    V.SetSize(vdim);
+    V = 0.0;
+    if (!state_.Holds(T)) {
+      return;
+    }
+    const real_t c = state_.Level(T, ip);
+    const real_t J = state_.map ? state_.map->Jacobian(T, ip) : 1.0;
+    MappedPosition(state_.map, T, ip, x_);
+    rate_->Gradient(x_, V);
+    V *= J * state_.profile->Density(c);
+    state_.applied->Gradient(x_, g_);
+    V.Add(J * state_.profile->DensityDerivative(c) * rate_->Value(x_), g_);
+  }
+
+ private:
+  ProfileFluidState state_;
+  const SpatialPotential* rate_;
+  Vector x_, g_;
+};
+
+}  // namespace
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetSpin(
+    const CentrifugalSpatialPotential& psi, real_t angular_momentum) {
+  MFEM_VERIFY(dim_ == 3, "SetSpin: three dimensions.");
+  MFEM_VERIFY(psi.Centre().Norml2() == 0.0,
+              "SetSpin: the axis through the origin.");
+  SetAppliedPotential(psi);
+  spin_enabled_ = true;
+  spin_psi_ = &psi;
+  spin_h_ = angular_momentum;
+  spin_omega_.SetSize(3);
+  spin_omega_ = 0.0;
+  spin_r_.SetSize(3);
+  spin_r_ = 0.0;
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SpinMoments(
+    Vector& S) {
+  // S_k = int rho~ psi_k + int rho^ J psi_k = -(I Omega)_k, the solid's
+  // and the profile fluids'.
+  S.SetSize(3);
+  S = 0.0;
+  Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+  Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
+  QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
+                                       spin_psi_->RateDerivative(1),
+                                       spin_psi_->RateDerivative(2)};
+  Vector x;
+  auto rule_of = [this](ElementTransformation& T, int order) {
+    return gravity_rule_
+               ? gravity_rule_
+               : &IntRules.Get(T.GetGeometryType(), 2 * order + 2);
+  };
+  Mesh* body = fes_->GetMesh();
+  for (int e = 0; e < body->GetNE(); e++) {
+    auto* T = body->GetElementTransformation(e);
+    const IntegrationRule& ir = *rule_of(*T, fes_->GetMaxElementOrder());
+    for (int q = 0; q < ir.GetNPoints(); q++) {
+      const IntegrationPoint& ip = ir.IntPoint(q);
+      MappedPosition(map, *T, ip, x);
+      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      for (int k = 0; k < 3; k++) {
+        S(k) += w * rate[k].Value(x);
+      }
+    }
+  }
+  if (profile_enabled_) {
+    Mesh* ball = fes_zeta_->GetMesh();
+    for (size_t r = 0; r < profile_states_ball_.size(); r++) {
+      ProfileFluidCoefficient mass(profile_states_ball_[r],
+                                   ProfileFluidCoefficient::Kind::Mass);
+      for (int e = 0; e < ball->GetNE(); e++) {
+        if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+          continue;
+        }
+        auto* T = ball->GetElementTransformation(e);
+        const IntegrationRule& ir =
+            *rule_of(*T, fes_zeta_->GetMaxElementOrder());
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+          const IntegrationPoint& ip = ir.IntPoint(q);
+          T->SetIntPoint(&ip);
+          const real_t w = ip.weight * T->Weight() * mass.Eval(*T, ip);
+          MappedPosition(map, *T, ip, x);
+          for (int k = 0; k < 3; k++) {
+            S(k) += w * rate[k].Value(x);
+          }
+        }
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    MPI_Allreduce(MPI_IN_PLACE, S.GetData(), 3, MPITypeMap<real_t>::mpi_type,
+                  MPI_SUM, pfes_->GetComm());
+  }
+#endif
+}
+
+Vector LinearQuasiStaticReferentialSelfGravitatingProblem::
+    ModelAngularMomentum() {
+  MFEM_VERIFY(spin_enabled_, "ModelAngularMomentum: SetSpin first.");
+  Vector S;
+  SpinMoments(S);
+  S.Neg();
+  return S;
+}
+
+Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
+    const Array<int>& solid_attributes) {
+  MFEM_VERIFY(spin_enabled_, "SpinSolutionToFrame: SetSpin first.");
+  Mesh* body = fes_->GetMesh();
+  Array<int> marker(body->attributes.Max());
+  marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= marker.Size(),
+                "SpinSolutionToFrame: no such attribute of the body's mesh.");
+    marker[a - 1] = 1;
+  }
+  Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+  Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
+  // The part's inertia and its relative angular momentum.
+  Vector sums(12);
+  sums = 0.0;
+  Vector x, u;
+  for (int e = 0; e < body->GetNE(); e++) {
+    if (!marker[body->GetAttribute(e) - 1]) {
+      continue;
+    }
+    auto* T = body->GetElementTransformation(e);
+    const IntegrationRule& ir = IntRules.Get(
+        T->GetGeometryType(), 2 * fes_->GetMaxElementOrder() + 2);
+    for (int q = 0; q < ir.GetNPoints(); q++) {
+      const IntegrationPoint& ip = ir.IntPoint(q);
+      MappedPosition(map, *T, ip, x);
+      u_->GetVectorValue(*T, ip, u);
+      T->SetIntPoint(&ip);
+      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      const real_t r2 = x * x;
+      for (int i = 0; i < 3; i++) {
+        sums(4 * i) += w * r2;
+        for (int j = 0; j < 3; j++) {
+          sums(3 * i + j) -= w * x(i) * x(j);
+        }
+      }
+      sums(9) += w * (x(1) * u(2) - x(2) * u(1));
+      sums(10) += w * (x(2) * u(0) - x(0) * u(2));
+      sums(11) += w * (x(0) * u(1) - x(1) * u(0));
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), 12,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
+  }
+#endif
+  DenseMatrix inertia(3);
+  Vector momentum(3), theta(3);
+  for (int i = 0; i < 3; i++) {
+    momentum(i) = -sums(9 + i);
+    for (int j = 0; j < 3; j++) {
+      inertia(i, j) = sums(3 * i + j);
+    }
+  }
+  inertia.Invert();
+  inertia.Mult(momentum, theta);
+  // u + theta x phi_e, and the rate's change with theta x Omega.
+  auto rotation = detail::MakeGridFunction(fes_);
+  for (int c = 0; c < 3; c++) {
+    MappedRotation about(*image, c);
+    rotation->ProjectCoefficient(about);
+    u_->Add(theta(c), *rotation);
+  }
+  Vector turned(3);
+  theta.cross3D(spin_psi_->AngularVelocity(), turned);
+  spin_omega_ += turned;
+  return theta;
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
+  MFEM_VERIFY(spin_enabled_, "The rate's border: SetSpin first.");
+  if (spin_version_ == OperatorVersion() && !spin_col_u_.empty()) {
+    return;
+  }
+  spin_version_ = OperatorVersion();
+  Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+  Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
+  const Vector& omega = spin_psi_->AngularVelocity();
+  const real_t rate_size = omega.Norml2();
+  MFEM_VERIFY(rate_size > 0.0, "SetSpin: the rate is zero.");
+  if (spin_h_ <= 0.0) {
+    spin_h_ = ModelAngularMomentum().Norml2();
+  }
+  QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
+                                       spin_psi_->RateDerivative(1),
+                                       spin_psi_->RateDerivative(2)};
+  const int regions = profile_enabled_
+                          ? static_cast<int>(profile_states_ball_.size())
+                          : 0;
+  const int np = profile_enabled_ ? profile_Db_.Height() : 0;
+  spin_col_u_.assign(3, Vector());
+  spin_col_z_.assign(3, Vector());
+  spin_cross_.SetSize(3, np);
+  spin_cross_ = 0.0;
+  spin_D_.SetSize(3);
+  spin_D_ = 0.0;
+  FiniteElementSpace* complement = ext_buffer_fes_;
+#ifdef MFEM_USE_MPI
+  if (pext_buffer_fes_) {
+    complement = pext_buffer_fes_;
+  }
+#endif
+  auto rule_of = [this](ElementTransformation& T, int order) {
+    return gravity_rule_
+               ? gravity_rule_
+               : &IntRules.Get(T.GetGeometryType(), 2 * order + 2);
+  };
+  Mesh* body = fes_->GetMesh();
+  Mesh* ball = fes_zeta_->GetMesh();
+
+  for (int k = 0; k < 3; k++) {
+    // The column in the displacement: the solid's, a surface mass's (a
+    // tangent's), and the fluids', folded.
+    SpatialPotentialGradientCoefficient on_solid(dim_, rate[k], map, rho_);
+    auto solid = detail::MakeLinearForm(fes_);
+    solid->AddDomainIntegrator(
+        WithGravityRule(new VectorDomainLFIntegrator(on_solid)));
+    std::unique_ptr<SpatialPotentialGradientCoefficient> on_surface;
+    if (applied_sigma_) {
+      on_surface = std::make_unique<SpatialPotentialGradientCoefficient>(
+          dim_, rate[k], map, applied_sigma_);
+      solid->AddBoundaryIntegrator(new VectorBoundaryLFIntegrator(*on_surface),
+                                   applied_sigma_marker_);
+    }
+    solid->Assemble();
+    ToTrueDofs(*fes_, *solid, spin_col_u_[k]);
+    spin_col_z_[k].SetSize(fes_zeta_->GetTrueVSize());
+    spin_col_z_[k] = 0.0;
+    if (regions == 0) {
+      continue;
+    }
+    auto on_complement = detail::MakeLinearForm(complement);
+    auto on_ball = detail::MakeLinearForm(fes_zeta_);
+    std::vector<std::unique_ptr<Coefficient>> scalars;
+    std::vector<std::unique_ptr<VectorCoefficient>> vectors;
+    std::vector<std::unique_ptr<MatrixCoefficient>> matrices;
+    for (int r = 0; r < regions; r++) {
+      const ProfileFluidState& on_c = profile_states_c_[r];
+      const ProfileFluidState& on_b = profile_states_ball_[r];
+      // int (rho^ J p_k + rho^' J psi_k p) . V + int rho^ psi_k J tr H_V.
+      vectors.push_back(
+          std::make_unique<SpinFluidForce>(dim_, on_c, rate[k]));
+      on_complement->AddDomainIntegrator(
+          WithGravityRule(new VectorDomainLFIntegrator(*vectors.back())));
+      scalars.push_back(
+          std::make_unique<SpatialPotentialCoefficient>(rate[k], on_c.map));
+      matrices.push_back(std::make_unique<ProfileFluidStressCoefficient>(
+          dim_, on_c, ProfileFluidStressCoefficient::Kind::Density));
+      auto* density_stress = matrices.back().get();
+      matrices.push_back(std::make_unique<ScalarMatrixProductCoefficient>(
+          *scalars.back(), *density_stress));
+      on_complement->AddDomainIntegrator(
+          new DomainLFDeformationGradientIntegrator(*matrices.back(),
+                                                    gravity_rule_));
+      // int rho^' J psi_k eta.
+      scalars.push_back(std::make_unique<ProfileFluidCoefficient>(
+          on_b, ProfileFluidCoefficient::Kind::MassDerivative));
+      auto* slope = scalars.back().get();
+      scalars.push_back(
+          std::make_unique<SpatialPotentialCoefficient>(rate[k], on_b.map));
+      auto* value = scalars.back().get();
+      scalars.push_back(std::make_unique<ProductCoefficient>(*slope, *value));
+      on_ball->AddDomainIntegrator(
+          WithGravityRule(new DomainLFIntegrator(*scalars.back())),
+          profile_markers_[r]);
+    }
+    on_complement->Assemble();
+    on_ball->Assemble();
+    Vector on_true, folded(fes_->GetTrueVSize());
+    ToTrueDofs(*complement, *on_complement, on_true);
+#ifdef MFEM_USE_MPI
+    if (pext_E_) {
+      pext_E_->MultTranspose(on_true, folded);
+    } else
+#endif
+    {
+      ext_E_->MultTranspose(on_true, folded);
+    }
+    spin_col_u_[k] += folded;
+    ToTrueDofs(*fes_zeta_, *on_ball, spin_col_z_[k]);
+  }
+
+  // The dense blocks. D = int rho~ psi_kl + int (rho^ psi_kl + rho^'
+  // psi_k psi_l) J [+ int sigma psi_kl] + h (1 - n n) / |Omega|; against
+  // the fluids' border, -int rho^' J psi_k (a stratified region's
+  // -int d_i d_c Pi J psi_k).
+  DenseMatrix sums(3, 3 + np);
+  sums = 0.0;
+  Vector x;
+  real_t second[3][3];
+  auto add_second = [&](real_t w) {
+    for (int k = 0; k < 3; k++) {
+      for (int l = 0; l < 3; l++) {
+        sums(k, l) += w * second[k][l];
+      }
+    }
+  };
+  auto eval_second = [&]() {
+    for (int k = 0; k < 3; k++) {
+      for (int l = 0; l < 3; l++) {
+        second[k][l] =
+            CentrifugalSpatialPotential::RateSecondDerivative(k, l).Value(x);
+      }
+    }
+  };
+  for (int e = 0; e < body->GetNE(); e++) {
+    auto* T = body->GetElementTransformation(e);
+    const IntegrationRule& ir = *rule_of(*T, fes_->GetMaxElementOrder());
+    for (int q = 0; q < ir.GetNPoints(); q++) {
+      const IntegrationPoint& ip = ir.IntPoint(q);
+      MappedPosition(map, *T, ip, x);
+      eval_second();
+      add_second(ip.weight * T->Weight() * rho_->Eval(*T, ip));
+    }
+  }
+  if (applied_sigma_) {
+    for (int be = 0; be < body->GetNBE(); be++) {
+      if (!applied_sigma_marker_[body->GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = body->GetBdrElementTransformation(be);
+      const IntegrationRule& ir = IntRules.Get(
+          T->GetGeometryType(), 2 * fes_->GetMaxElementOrder() + 2);
+      for (int q = 0; q < ir.GetNPoints(); q++) {
+        const IntegrationPoint& ip = ir.IntPoint(q);
+        MappedPosition(map, *T, ip, x);
+        eval_second();
+        add_second(ip.weight * T->Weight() * applied_sigma_->Eval(*T, ip));
+      }
+    }
+  }
+  for (int r = 0; r < regions; r++) {
+    const ProfileFluidState& state = profile_states_ball_[r];
+    const auto* stratified =
+        dynamic_cast<const StratifiedProfile*>(state.profile);
+    const int off = profile_offsets_[r], n = profile_offsets_[r + 1] - off;
+    for (int e = 0; e < ball->GetNE(); e++) {
+      if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      auto* T = ball->GetElementTransformation(e);
+      const IntegrationRule& ir =
+          *rule_of(*T, fes_zeta_->GetMaxElementOrder());
+      for (int q = 0; q < ir.GetNPoints(); q++) {
+        const IntegrationPoint& ip = ir.IntPoint(q);
+        T->SetIntPoint(&ip);
+        const real_t c = state.Level(*T, ip);
+        const real_t J = state.map ? state.map->Jacobian(*T, ip) : 1.0;
+        MappedPosition(state.map, *T, ip, x);
+        const real_t w = ip.weight * T->Weight() * J;
+        const real_t density = state.profile->Density(c);
+        const real_t slope = state.profile->DensityDerivative(c);
+        real_t value[3];
+        for (int k = 0; k < 3; k++) {
+          value[k] = rate[k].Value(x);
+        }
+        eval_second();
+        add_second(w * density);
+        for (int k = 0; k < 3; k++) {
+          for (int l = 0; l < 3; l++) {
+            sums(k, l) += w * slope * value[k] * value[l];
+          }
+          if (stratified) {
+            const StratifiedPressureValue& v =
+                stratified->At(state.Potential(*T, ip));
+            for (int i = 0; i < n; i++) {
+              sums(k, 3 + off + i) -= w * v.d_gamma_level[i] * value[k];
+            }
+          } else {
+            sums(k, 3 + off) -= w * slope * value[k];
+          }
+        }
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    MPI_Allreduce(MPI_IN_PLACE, sums.Data(), 3 * (3 + np),
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
+  }
+#endif
+  for (int k = 0; k < 3; k++) {
+    for (int l = 0; l < 3; l++) {
+      spin_D_(k, l) = sums(k, l) + spin_h_ / rate_size *
+                                       ((k == l ? 1.0 : 0.0) -
+                                        omega(k) * omega(l) /
+                                            (rate_size * rate_size));
+    }
+    for (int i = 0; i < np; i++) {
+      spin_cross_(k, i) = sums(k, 3 + i);
+    }
+  }
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SetTidalLoad(
@@ -3327,6 +3998,42 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AssembleForce(real_t t)
       rot_r_[k] = Dot(B_zeta_, rot_psi_true_[k]);
     }
   }
+  if (spin_enabled_) {
+    // The rate's rows: -int sigma psi_k dS, the loads' own inertia.
+    Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+    Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
+    QuadraticSpatialPotential rate[3] = {spin_psi_->RateDerivative(0),
+                                         spin_psi_->RateDerivative(1),
+                                         spin_psi_->RateDerivative(2)};
+    spin_r_.SetSize(3);
+    spin_r_ = 0.0;
+    Mesh* body = fes_->GetMesh();
+    Vector x;
+    for (auto& load : spin_loads_) {
+      for (int be = 0; be < body->GetNBE(); be++) {
+        if (!load.second[body->GetBdrAttribute(be) - 1]) {
+          continue;
+        }
+        auto* T = body->GetBdrElementTransformation(be);
+        const IntegrationRule& ir = IntRules.Get(
+            T->GetGeometryType(), 2 * fes_->GetMaxElementOrder() + 2);
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+          const IntegrationPoint& ip = ir.IntPoint(q);
+          MappedPosition(map, *T, ip, x);
+          const real_t w = ip.weight * T->Weight() * load.first->Eval(*T, ip);
+          for (int k = 0; k < 3; k++) {
+            spin_r_(k) += w * rate[k].Value(x);
+          }
+        }
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (pfes_) {
+      MPI_Allreduce(MPI_IN_PLACE, spin_r_.GetData(), 3,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
+    }
+#endif
+  }
   MakeCompatible(B_zeta_, true);
   if (sea_enabled_) {
     // The mass-row data int sigma_data dS at this time, along the
@@ -3441,17 +4148,27 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::
       if (!profile_markers_[r][ball->GetAttribute(e) - 1]) {
         continue;
       }
-      fes_zeta_->GetElementDofs(e, dofs);
-      zeta0_->GetSubVector(dofs, values);
-      lo = std::min(lo, values.Min());
-      hi = std::max(hi, values.Max());
+      if (!applied_) {
+        fes_zeta_->GetElementDofs(e, dofs);
+        zeta0_->GetSubVector(dofs, values);
+        lo = std::min(lo, values.Min());
+        hi = std::max(hi, values.Max());
+      }
       auto* T = ball->GetElementTransformation(e);
       const IntegrationRule& ir =
           gravity_rule_ ? *gravity_rule_
                         : IntRules.Get(T->GetGeometryType(),
                                        2 * fes_zeta_->GetMaxElementOrder() + 2);
+      Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+      Vector x;
       for (int q = 0; q < ir.GetNPoints(); q++) {
-        const real_t c = zeta0_->GetValue(*T, ir.IntPoint(q));
+        real_t c = zeta0_->GetValue(*T, ir.IntPoint(q));
+        if (applied_) {
+          // The level is the geopotential's, at the point's place.
+          MappedPosition(image->IsIdentity() ? nullptr : image, *T,
+                         ir.IntPoint(q), x);
+          c += applied_->Value(x);
+        }
         lo = std::min(lo, c);
         hi = std::max(hi, c);
       }
@@ -3503,6 +4220,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::MakeProfileStates() {
     state.gamma = &profile_shifts_[k];
     state.map = map->IsIdentity() ? nullptr : map;
     state.attributes = &profile_markers_[k];
+    state.applied = applied_;
     profile_states_c_.push_back(state);
   }
 }
@@ -3568,6 +4286,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
     state.gamma = &profile_shifts_[k];
     state.map = mapping->IsIdentity() ? nullptr : mapping;
     state.attributes = &profile_markers_[k];
+    state.applied = applied_;
     profile_states_ball_.push_back(state);
     profile_dmass_.push_back(std::make_unique<ProfileFluidCoefficient>(
         state, ProfileFluidCoefficient::Kind::MassDerivative));
@@ -3623,9 +4342,20 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
       for (int k = 0; k < n; k++) {
         profile_constant_[off + k] = constant[k];
         StratifiedFluidStressCoefficient stress(dim_, profile_states_c_[r], k);
+        // With an applied potential: + int d_k d_c Pi J grad psi . V.
+        ProfileFluidAppliedForceCoefficient weight(
+            dim_, profile_states_c_[r],
+            ProfileFluidAppliedForceCoefficient::Kind::GammaLevel, k);
         auto on_complement = detail::MakeLinearForm(complement);
         on_complement->AddDomainIntegrator(
             new DomainLFDeformationGradientIntegrator(stress, rule));
+        if (applied_) {
+          auto* force = new VectorDomainLFIntegrator(weight);
+          if (rule) {
+            force->SetIntRule(rule);
+          }
+          on_complement->AddDomainIntegrator(force);
+        }
         on_complement->Assemble();
         Vector on_true;
         ToTrueDofs(*complement, *on_complement, on_true);
@@ -3670,7 +4400,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
           const IntegrationPoint& ip = ir.IntPoint(q);
           T->SetIntPoint(&ip);
           const real_t w = ip.weight * T->Weight();
-          const real_t c = state.potential->GetValue(*T, ip);
+          const real_t c = state.Potential(*T, ip);
           const real_t J = state.map ? state.map->Jacobian(*T, ip) : 1.0;
           block.Add(-w * J, fluid->At(c).d_gamma_gamma);
         }
@@ -3700,9 +4430,20 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
       ProfileFluidStressCoefficient density_stress(
           dim_, profile_states_c_[r],
           ProfileFluidStressCoefficient::Kind::Density);
+      // With an applied potential: + int rho^' J grad psi . V.
+      ProfileFluidAppliedForceCoefficient weight(
+          dim_, profile_states_c_[r],
+          ProfileFluidAppliedForceCoefficient::Kind::MassDerivative);
       auto on_complement = detail::MakeLinearForm(complement);
       on_complement->AddDomainIntegrator(
           new DomainLFDeformationGradientIntegrator(density_stress, rule));
+      if (applied_) {
+        auto* force = new VectorDomainLFIntegrator(weight);
+        if (rule) {
+          force->SetIntRule(rule);
+        }
+        on_complement->AddDomainIntegrator(force);
+      }
       on_complement->Assemble();
       Vector on_true;
       ToTrueDofs(*complement, *on_complement, on_true);
@@ -4070,13 +4811,15 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
   minres_->SetOperator(*projected_op_);
   projected_prec_ = std::make_unique<ProjectedSolver>(*projector_block_);
   cov_prec_.reset();
+  Solver* inner = block_prec_.get();
   if (eulerian_prec_) {
     cov_prec_ = std::make_unique<PotentialChangeOfVariablesSolver>(
         PotentialChangeOfVariables(), *block_prec_, offsets_);
-    projected_prec_->SetSolver(*cov_prec_);
-  } else {
-    projected_prec_->SetSolver(*block_prec_);
+    inner = cov_prec_.get();
   }
+  // The soft modes' coarse correction, on what there is.
+  BuildSoftModeCorrection(*inner);
+  projected_prec_->SetSolver(soft_prec_ ? *soft_prec_ : *inner);
   minres_->SetPreconditioner(*projected_prec_);
   minres_->SetRelTol(rel_tol_);
   minres_->SetAbsTol(0.0);
@@ -4304,11 +5047,13 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
 
 bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const Vector& B,
                                                             Vector& X) {
-  if (!sea_enabled_ && !rot_enabled_ && !level_enabled_ && !profile_enabled_) {
+  if (!sea_enabled_ && !rot_enabled_ && !level_enabled_ &&
+      !profile_enabled_ && !spin_enabled_) {
     return SolveUnbordered(B, X);
   }
   if (profile_condense_ && profile_enabled_ && !sea_enabled_ &&
-      !rot_enabled_ && !level_enabled_ && !tisserand_gauge_) {
+      !rot_enabled_ && !level_enabled_ && !tisserand_gauge_ &&
+      !spin_enabled_) {
     bool done = false;
     const bool ok = SolveCondensedProfileBorder(B, X, done);
     if (done) {
@@ -4329,7 +5074,11 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     nl += L.size;
   }
   const int np = profile_enabled_ ? profile_Db_.Height() : 0;
-  const int nb = nb0 + nl + np;
+  const int nsp = spin_enabled_ ? 3 : 0;
+  const int nb = nb0 + nl + np + nsp;
+  if (spin_enabled_) {
+    BuildSpinBorder();
+  }
   bool ok = SolveUnbordered(B, X);
   if (!border_elim_) {
     border_elim_ = std::make_unique<BorderedElimination>(
@@ -4445,6 +5194,21 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     }
   }
 
+  // The rate of rotation: its three columns, its block, its block
+  // against the profile fluids' border, and the loads' inertia (or the
+  // data given) on its rows.
+  for (int k = 0; k < nsp; k++) {
+    const int row = nb0 + nl + np + k;
+    columns[row] = {spin_col_u_[k], spin_col_z_[k]};
+    r[row] = spin_load_.Size() == 3 ? spin_load_[k] : spin_r_[k];
+    for (int l = 0; l < nsp; l++) {
+      Db(row, nb0 + nl + np + l) = spin_D_(k, l);
+    }
+    for (int i = 0; i < np; i++) {
+      Db(row, nb0 + nl + i) = Db(nb0 + nl + i, row) = spin_cross_(k, i);
+    }
+  }
+
   BorderedElimination::State xs = {X, Zeta_true_};
   Vector y;
   ok = border_elim_->Eliminate(columns, Db, r, OperatorVersion(), RelTol(),
@@ -4453,6 +5217,9 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   profile_gamma_.SetSize(np);
   for (int k = 0; k < np; k++) {
     profile_gamma_[k] = y[nb0 + nl + k];
+  }
+  for (int k = 0; k < nsp; k++) {
+    spin_omega_[k] = y[nb0 + nl + np + k];
   }
   phi_g_ = sea_enabled_ ? y[0] : 0.0;
   for (int k = 0; k < nw; k++) {

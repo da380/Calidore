@@ -355,6 +355,60 @@ class NonlinearSelfGravitatingProblem {
   void SetPotentialLoad(mfem::Coefficient* source,
                         mfem::VectorCoefficient* flux);
 
+  /**
+   * @brief A potential given in space that acts on the body's matter
+   * where it is: the centrifugal potential of a frame turning steadily
+   * at a given rate (CentrifugalSpatialPotential). The functional then
+   * has @f$\int\rho\,\psi(\boldsymbol\varphi)@f$ for the solid and
+   * for a surface mass, and the fluids' level is the potential with
+   * @f$\psi@f$ at the point's place (fluid_forms.hpp). The reference
+   * is the equilibrium of that frame, as for the linear class
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * SetAppliedPotential()), and the body's rigid motions are removed
+   * as there: the state is that at the given rate about the given
+   * axis. Before SetProfileFluid() and the first evaluation. Not
+   * owned.
+   */
+  void SetAppliedPotential(const SpatialPotential& psi);
+
+  /**
+   * @brief The body turning freely: steady rotation with the rate an
+   * unknown, the angular momentum conserved (three dimensions).
+   *
+   * The state is then a stationary point of @f$E_\Omega + h|
+   * \boldsymbol\Omega|@f$ in the fields and in the angular velocity
+   * @f$\boldsymbol\Omega@f$ of the body's frame, @f$E_\Omega@f$ the
+   * functional of SetAppliedPotential() with the centrifugal potential
+   * at @f$\boldsymbol\Omega@f$ and @f$h@f$ the size of the angular
+   * momentum, which is the reference's (the body's own inertia, its
+   * fluids' and nothing of a load's, at the rate given here). At the
+   * state @f$\boldsymbol\Omega@f$ is along the axis of the body's
+   * greatest moment as deformed and loaded, and its size @f$h@f$ over
+   * that moment: the rotation follows the figure. The tangent is the
+   * linear class with its rate's border
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::SetSpin()).
+   *
+   * The reference must be a rotating equilibrium about a principal
+   * axis of greatest moment, which a sphere is not. The rigid motions
+   * are removed from the displacement as before, a choice of frame.
+   *
+   * @param angular_velocity Of the reference, three components. In
+   * place of SetAppliedPotential(); before SetProfileFluid().
+   */
+  void SetRotation(const mfem::Vector& angular_velocity);
+  /** @brief The angular velocity of the body's frame at the state (a
+   * part of the state: writing to it sets it). */
+  mfem::Vector& AngularVelocity() { return Omega_; }
+  const mfem::Vector& AngularVelocity() const { return Omega_; }
+  /** @brief @f$h@f$, the size of the reference's angular momentum. */
+  mfem::real_t AngularMomentum();
+  /** @brief The residual with the rate's rows:
+   * @f$-\mathbf I\boldsymbol\Omega + h\,\boldsymbol\Omega/|
+   * \boldsymbol\Omega|@f$ at the state (less the reference's, if that
+   * is steady only to the mesh's error). */
+  void Residual(mfem::Vector& r_u, mfem::Vector& r_zeta,
+                mfem::Vector& r_gamma, mfem::Vector& r_omega);
+
   /** @brief Fluid regions given by their pressure profiles: a neutral
    * one (ProfileRegion::degree zero) with one shift of its levels, a
    * stratified one with a polynomial of its degree. See the class's
@@ -376,6 +430,15 @@ class NonlinearSelfGravitatingProblem {
    * nothing. By the body's domain attributes; before the first solve. */
   void AddRegionRotations(const mfem::Array<int>& solid_attributes) {
     free_rotations_.push_back(solid_attributes);
+  }
+  /** @brief The rigid motions of a solid region enclosed by fluid as
+   * soft modes of every linear solve: kept in the problem, and given to
+   * the preconditioner as a coarse space
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * AddSoftRegionMotions()). For a body that is not a sphere, on which
+   * an inner core's rotation is physical. Before the first solve. */
+  void AddSoftRegionMotions(const mfem::Array<int>& solid_attributes) {
+    soft_regions_.push_back(solid_attributes);
   }
   /** @brief The state's shift of each neutral region's levels and the
    * coefficients of each stratified region's change of its Bernoulli
@@ -456,7 +519,8 @@ class NonlinearSelfGravitatingProblem {
   void StateResidual(LinearQuasiStaticReferentialSelfGravitatingProblem& at,
                      mfem::Vector& r_u, mfem::Vector& r_zeta,
                      mfem::Vector* a_zeta = nullptr,
-                     mfem::Vector* r_gamma = nullptr);
+                     mfem::Vector* r_gamma = nullptr,
+                     mfem::Vector* r_omega = nullptr);
   // The fluids' terms at the state: of the two rows, of the shifts' rows
   // (the mass held, not yet taken from the region's), and of the energy.
   void FluidTerms(mfem::Vector& r_u, mfem::Vector& r_zeta, mfem::Vector& held,
@@ -519,6 +583,23 @@ class NonlinearSelfGravitatingProblem {
   void SyncFluids();
   // The regions whose rotations are removed (AddRegionRotations()).
   std::vector<mfem::Array<int>> free_rotations_;
+  std::vector<mfem::Array<int>> soft_regions_;
+  // The applied potential (SetAppliedPotential()): the solid's and the
+  // surface mass's terms of the residual and of the energy.
+  const SpatialPotential* applied_ = nullptr;
+  // The potential of the reference, whose first-order terms its stress
+  // balances: the applied one, or with the rate an unknown the one at
+  // the reference's rate.
+  const SpatialPotential* applied_reference_ = nullptr;
+  Diffeomorphism* base_map_ = nullptr;  // the equilibrium mapping; null: none
+  void AppliedTerms(mfem::Vector& r_u, mfem::real_t* energy);
+  // The rate of rotation as an unknown (SetRotation()).
+  bool spin_ = false;
+  std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;
+  mfem::Vector Omega_, spin_c0_;
+  mfem::real_t spin_h_ = 0.0;
+  void SpinMoments(mfem::Vector& S, bool with_load);
+  void ReferenceSpin();
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
   std::unique_ptr<mfem::GridFunction> zeta_complement_;
   std::unique_ptr<mfem::GridFunctionCoefficient> zeta0_c_;
