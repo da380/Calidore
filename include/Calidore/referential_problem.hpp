@@ -573,10 +573,13 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * of a nonlinear one: the second variation of a surface mass's
    * energy in it, @f$\int\sigma\,\mathbf u\cdot\nabla\nabla\psi\,
    * \mathbf v\,dS@f$, which is of second order in the load and no part
-   * of the linear problem. After SetAppliedPotential().
+   * of the linear problem. After SetAppliedPotential(). With @p rule
+   * the surface mass's forms are on that rule (not owned), and not on
+   * each one's own: for a mass that is not smooth, an ocean's.
    */
-  void SetAppliedPotentialSurfaceMass(mfem::Coefficient& sigma,
-                                      const mfem::Array<int>& bdr_marker);
+  void SetAppliedPotentialSurfaceMass(
+      mfem::Coefficient& sigma, const mfem::Array<int>& bdr_marker,
+      const mfem::IntegrationRule* rule = nullptr);
 
   /**
    * @brief The rate of rotation as an unknown: the body free of torque,
@@ -659,6 +662,16 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * @param psi The centrifugal potential at the rate, about the third
    * axis; not owned.
    * @param principal_moments @f$(C_1, C_2, C_3)@f$, data.
+   *
+   * With the water load (SetWaterLoad(), after this) the sea surface
+   * follows the perturbation of the centrifugal potential and the
+   * water moved is in the inertia: the usual rotational feedback on
+   * sea level. This form is not the same in every frame (the model
+   * does not turn, so a rotation of the frame is not made up by a
+   * change of the rate), and with the water it is to be solved in the
+   * mantle's frame, SetTisserandGauge(): moved there afterwards
+   * (SpinSolutionToFrame()) the rate's change was a part in a thousand
+   * off the traditional border's.
    */
   void SetSpinFromData(const CentrifugalSpatialPotential& psi,
                        const mfem::Vector& principal_moments);
@@ -748,10 +761,27 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * nonlinear problem's ocean term, on that rule, has these as its
    * derivatives. Before SetWaterLoad(). Not owned. */
   void SetWaterRule(const mfem::IntegrationRule* rule) { sea_rule_ = rule; }
+  /** @brief The water's boundary mass assembled on the body's boundary
+   * and carried to the potential's space, in place of the ball's
+   * interior faces: the same integral, for an ocean's weight that
+   * cannot be evaluated on those faces (one that reads a field or a
+   * mapping there). The SubMesh mode. Before SetWaterLoad(). */
+  void SetWaterOnBody(bool on = true) { sea_on_body_ = on; }
   /** @brief The water's border as assembled: its column on the
    * potential's true dofs, @f$\int w\,\chi\,dS@f$, and its block,
-   * @f$-\int w\,dS@f$. */
+   * @f$-\int w\,dS@f$. With an applied potential the column has a
+   * part on the displacement, @f$\int w\,\nabla\psi\cdot\mathbf v\,
+   * dS@f$ (empty without); and with the rate of rotation an unknown
+   * the water's border has a block against the rate's,
+   * @f$\int w\,\psi_a\,dS@f$. */
   const mfem::Vector& WaterColumnZeta() const { return sea_czeta_; }
+  const mfem::Vector& WaterColumnU() const { return sea_cu_; }
+  const mfem::Vector& WaterSpinBlock() {
+    if (spin_enabled_) {
+      BuildSpinBorder();
+    }
+    return sea_spin_cross_;
+  }
   mfem::real_t WaterBlock() const { return -sea_m_; }
 
   /**
@@ -1492,6 +1522,7 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   long spin_version_ = -1;
   mfem::Coefficient* applied_sigma_ = nullptr;  // the tangent's surface mass
   mfem::Array<int> applied_sigma_marker_;
+  const mfem::IntegrationRule* applied_sigma_rule_ = nullptr;
   // The surface loads, as (minus sigma, marker): the rows' data.
   std::vector<std::pair<mfem::Coefficient*, mfem::Array<int>>> spin_loads_;
   void BuildSpinBorder();
@@ -1560,6 +1591,21 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   std::unique_ptr<mfem::SumOperator> A_zeta_sea_;
   std::vector<std::unique_ptr<mfem::Coefficient>> sea_coefs_;
   mfem::Vector sea_czeta_;
+  // The water's forms on the body (SetWaterOnBody()); and with an
+  // applied potential, where the sea surface is a level of the
+  // geopotential at the particle's place: the water's column on the
+  // displacement, its coupling of the displacement to the potential,
+  // and its block against the rate's border.
+  bool sea_on_body_ = false;
+  std::unique_ptr<mfem::BilinearForm> sea_body_form_;
+  std::unique_ptr<mfem::Operator> sea_body_op_;
+  mfem::Vector sea_cu_, sea_spin_cross_;
+  std::unique_ptr<mfem::MixedBilinearForm> sea_c_form_;
+  mfem::OperatorHandle sea_C_;
+  std::unique_ptr<mfem::Operator> sea_Ct_;
+  std::unique_ptr<mfem::SumOperator> sea_C_total_, sea_Ct_total_;
+  std::vector<std::unique_ptr<mfem::MatrixCoefficient>> sea_matrices_;
+  void BuildWaterAppliedTerms();
   // Time-invariant true-dof ones of the zeta space (set by
   // BuildWaterBorder) and the mass-row data form, reassembled per
   // AssembleForce.

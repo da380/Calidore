@@ -481,7 +481,18 @@ class NonlinearSelfGravitatingProblem {
    *
    * The water is counted per unit area of the reference (no surface
    * Jacobian), which is within the thin ocean's own accuracy. Three
-   * dimensions. Not with an applied potential or the rate of rotation.
+   * dimensions.
+   *
+   * In a turning frame (after SetAppliedPotential() or SetRotation())
+   * the sea surface is a level of the geopotential: the potential at
+   * the particle has the applied potential's value at the particle's
+   * place added, less the reference's at the reference's, and @p
+   * gravity is the reference's with its centrifugal part. The column of
+   * water (and of ice, SetIce()) then has weight in the applied
+   * potential on the displacement's rows, and with the rate an unknown
+   * it is in the inertia and the centre of mass by its whole mass, the
+   * reference's column included: the angular momentum that is kept is
+   * that of the body with its ocean and ice.
    *
    * @param depth @f$b@f$, a function of the place on the surface (it is
    * read on the boundary elements of the body's mesh and of the
@@ -501,6 +512,32 @@ class NonlinearSelfGravitatingProblem {
                 mfem::real_t water_density,
                 const mfem::Array<int>& surface_marker,
                 bool balance_load = true, mfem::real_t added_mass = 0.0);
+  /**
+   * @brief Ice on the surface as a thin layer of given mass per unit
+   * area of the reference, in the reference state and now, that may
+   * float.
+   *
+   * The ice rests on the sea floor or floats on the water, whichever
+   * its column's energy is least for: it floats where water of the
+   * depth of the sea surface above the floor is heavier than it,
+   * @f$\rho_w d > \sigma_i@f$, with its draft the depth of water of
+   * its own mass. The column's mass on the floor is then the heavier
+   * of the ice and of the water of the whole depth,
+   * @f$\lambda = \max(\sigma_i, \rho_w d_+)@f$, and the ocean's term is
+   * @f$\gamma_w M - \int\Lambda(\gamma_w - \zeta; \sigma_i)\,dA@f$
+   * with @f$\Lambda' = \lambda@f$ and @f$M@f$ the mass of ice and water
+   * together. Floating ice has no part in it: its column is the
+   * water's of the whole depth. Grounding lines move as shorelines do.
+   *
+   * With this the ice is no surface load (SetSurfaceLoad()): what
+   * grounded ice gains the ocean loses through the one mass.
+   * SetOcean()'s @p added_mass is then what is added to ice and water
+   * together from outside.
+   *
+   * After SetOcean(), before the first evaluation. Not owned.
+   */
+  void SetIce(mfem::Coefficient& reference, mfem::Coefficient& now);
+
   /** @brief @f$\Delta\gamma_w@f$, the change of the sea surface's level
    * (a potential; over @f$g@f$ a height): a part of the state. */
   mfem::real_t& SeaLevel() { return gamma_w_; }
@@ -509,8 +546,8 @@ class NonlinearSelfGravitatingProblem {
    * the residual: the mass the water should have gained less what it
    * has. */
   mfem::real_t SeaResidual() const { return sea_residual_; }
-  /** @brief The area the water covers at the state, as the ocean's rule
-   * integrates it. */
+  /** @brief The area the water covers at the state, open or under
+   * floating ice, as the ocean's rule integrates it. */
   mfem::real_t OceanArea();
 
   /** @brief Fluid regions given by their pressure profiles: a neutral
@@ -703,8 +740,15 @@ class NonlinearSelfGravitatingProblem {
   mfem::Coefficient* ocean_gravity_ = nullptr;
   mfem::real_t rho_w_ = 0.0, gamma_w_ = 0.0, ocean_added_ = 0.0;
   mfem::real_t sea_residual_ = 0.0, ocean_mass_ = 0.0;
-  mfem::Array<int> ocean_marker_, ocean_parent_marker_;
+  mfem::Array<int> ocean_marker_;
   const mfem::IntegrationRule* ocean_rule_ = nullptr;
+  mfem::Coefficient* ice_reference_ = nullptr;
+  mfem::Coefficient* ice_ = nullptr;
+  bool ocean_at_reference_ = false;
+  std::unique_ptr<SubMeshDofInjection> ocean_injection_;
+  std::unique_ptr<mfem::Coefficient> ocean_column_, ocean_reference_column_,
+      ocean_surface_mass_;
+  void MakeOceanCoefficients();
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_body_;
   std::unique_ptr<mfem::GridFunction> zeta_body_, zeta0_body_;
   std::unique_ptr<mfem::Coefficient> ocean_change_, ocean_weight_,

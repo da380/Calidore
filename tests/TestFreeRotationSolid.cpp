@@ -274,3 +274,118 @@ TEST(FreeRotationSolid, TheUsualTheoryOnASphere) {
     EXPECT_LT(in_displacement, 1e-3);
   }
 }
+
+// The usual theory with the water load: the sea surface follows the
+// perturbation of the centrifugal potential, and the water moved is in
+// the inertia. The newer border in that form (SetSpinFromData) with the
+// water load, against the traditional border with it, on a sphere: an
+// ice load in the north, an ocean over the south. Both in the mantle's
+// frame (SetTisserandGauge): the usual theory is not the same in
+// another frame, where the water follows the rate's change of that
+// frame; solved in another and moved to the mantle's afterwards, as
+// the newer border without water may be, the rate's change is off by
+// a part in a thousand. And the newer with its borders eliminated,
+// where the water's border has its block against the rate's in the one
+// small matrix.
+TEST(FreeRotationSolid, TheUsualTheoryWithTheWaterLoad) {
+  Body b(1, [](const Vector&) { return 1.0; });
+  Vector moments({1.2, 1.3, 2.0});
+  const double gravity = 4.0 * std::numbers::pi * kG / 3.0;
+  FunctionCoefficient ice([](const Vector& x) {
+    const double r = x.Norml2();
+    return 0.01 * std::exp(-6.0 * (1.0 - (0.8 * x[2] + 0.6 * x[0]) / r));
+  });
+  // The ocean's weight falls smoothly to nothing in the north: with a
+  // step the two differ by what their rules make of it (1e-3).
+  FunctionCoefficient ocean([gravity](const Vector& x) {
+    return 0.3 / gravity * 0.5 *
+           (1.0 - std::tanh(6.0 * (x[2] / x.Norml2() - 0.2)));
+  });
+  const double Omega = 0.3;
+  LinearQuasiStaticReferentialSelfGravitatingProblem older(
+      &b.fes_u, &b.fes_zeta, b.rheology, b.rho, kG, kDtNDegree);
+  older.SetRotation(Omega, moments);
+  older.SetTisserandGauge(true);
+  older.SetWaterLoad(ocean, ice, b.surface);
+  older.SetRelTol(1e-12);
+  older.AssembleForce(0.0);
+  ASSERT_TRUE(older.Solve());
+
+  CentrifugalSpatialPotential psi(3, Vector({0.0, 0.0, Omega}));
+  auto solve = [&](bool eliminate, bool tisserand) {
+    auto newer =
+        std::make_unique<LinearQuasiStaticReferentialSelfGravitatingProblem>(
+            &b.fes_u, &b.fes_zeta, b.rheology, b.rho, kG, kDtNDegree);
+    newer->SetSpinFromData(psi, moments);
+    newer->SetProfileFluidCondensation(eliminate);
+    newer->SetTisserandGauge(tisserand);
+    newer->SetWaterLoad(ocean, ice, b.surface);
+    newer->SetRelTol(1e-12);
+    newer->AssembleForce(0.0);
+    EXPECT_TRUE(newer->Solve());
+    return newer;
+  };
+  auto newer = solve(false, true);
+  auto bordered = solve(false, false);
+  auto eliminated = solve(true, false);
+  const double in_elimination =
+      RelDiff(eliminated->SpinChange(), bordered->SpinChange());
+  const double level_elimination = eliminated->UniformPotentialTerm() /
+                                       bordered->UniformPotentialTerm() -
+                                   1.0;
+  // Solved in another frame and moved to the mantle's afterwards.
+  bordered->SpinSolutionToFrame(b.body_attr);
+  const double moved = RelDiff(bordered->SpinChange(), newer->SpinChange());
+
+  // Without the water, for what it does.
+  LinearQuasiStaticReferentialSelfGravitatingProblem dry(
+      &b.fes_u, &b.fes_zeta, b.rheology, b.rho, kG, kDtNDegree);
+  dry.SetSpinFromData(psi, moments);
+  dry.SetTisserandGauge(true);
+  dry.SetSurfaceLoad(ice, b.surface);
+  dry.SetRelTol(1e-12);
+  dry.AssembleForce(0.0);
+  ASSERT_TRUE(dry.Solve());
+
+  BilinearForm mass(&b.fes_u);
+  mass.AddDomainIntegrator(new VectorMassIntegrator(b.rho));
+  mass.Assemble();
+  mass.Finalize();
+  GridFunction u_older(&b.fes_u), u_newer(&b.fes_u);
+  u_older = older.Displacement();
+  u_newer = newer->Displacement();
+  RemoveRigid(b, mass.SpMat(), u_older);
+  RemoveRigid(b, mass.SpMat(), u_newer);
+  u_newer -= u_older;
+  const double in_displacement =
+      std::sqrt(mass.SpMat().InnerProduct(u_newer, u_newer) /
+                mass.SpMat().InnerProduct(u_older, u_older));
+  const Vector& w_older = older.AngularVelocity();
+  const Vector& w_newer = newer->SpinChange();
+  const double in_level =
+      newer->UniformPotentialTerm() / older.UniformPotentialTerm() - 1.0;
+  std::cout << "with the water load, Omega " << Omega
+            << ": the rate's change over the rate, the traditional border ("
+            << w_older(0) / Omega << ", " << w_older(1) / Omega << ", "
+            << w_older(2) / Omega << "), the newer in that form ("
+            << w_newer(0) / Omega << ", " << w_newer(1) / Omega << ", "
+            << w_newer(2) / Omega << "); they differ by "
+            << RelDiff(w_newer, w_older) << "; the uniform potential term "
+            << newer->UniformPotentialTerm() << " against "
+            << older.UniformPotentialTerm() << " (" << in_level
+            << "); the displacements less their rigid parts by "
+            << in_displacement << "; the water changes the rate's change by "
+            << RelDiff(w_newer, dry.SpinChange())
+            << "; solved in another frame and moved to the mantle's, the "
+            << "rate's change differs by " << moved
+            << "; the borders eliminated: the rate " << in_elimination
+            << ", the level " << level_elimination << "\n";
+  // Measured 8.6e-5, 6e-6 and 5e-5; without the water the two differ
+  // by 4.7e-5 and 1.1e-4 at this rate.
+  EXPECT_LT(RelDiff(w_newer, w_older), 3e-4);
+  EXPECT_LT(std::abs(in_level), 1e-4);
+  EXPECT_LT(in_displacement, 2e-4);
+  EXPECT_GT(RelDiff(w_newer, dry.SpinChange()), 3e-2);
+  EXPECT_LT(in_elimination, 1e-8);
+  EXPECT_LT(std::abs(level_elimination), 1e-8);
+}

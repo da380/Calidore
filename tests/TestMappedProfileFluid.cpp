@@ -1215,3 +1215,266 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   EXPECT_NEAR(linear.SpinChange()(2), in_class_frame(2),
               1e-10 * std::abs(in_class_frame(2)));
 }
+
+// The rate an unknown, with a thin ocean and ice (SetOcean, SetIce):
+// the sea surface a level of the geopotential of the frame that turns
+// at the state's rate about the state's axis, the column of ice and
+// water in the inertia by its whole mass.
+
+namespace {
+
+real_t OceanDepth(const Vector& x) {
+  const real_t r = x.Norml2();
+  return 0.03 * (-x[2] / r + 0.3 * x[0] * x[1] / (r * r));
+}
+
+real_t IceSheet(const Vector& x) {
+  return 0.4 * 0.5 * (1.0 + std::tanh(4.0 * x[2] / x.Norml2()));
+}
+
+}  // namespace
+
+// The function and its derivatives in every unknown: the displacement,
+// the potential, the fluid's shift, the rate, the centre and the sea
+// level. The tangent has the water's border with its column on the
+// displacement, and its block against the rate's and the centre's.
+TEST(FreeRotation, WithAThinOceanByDifferences) {
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, true);
+  auto& problem = spinning.problem;
+  auto& b = p.sphere;
+  const real_t g = 5.0;
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient ice_before(
+      [](const Vector& x) { return 0.006 * IceSheet(x); });
+  FunctionCoefficient ice_now(
+      [](const Vector& x) { return 0.012 * IceSheet(x); });
+  problem.SetOcean(depth, gravity, 0.4, b.surface);
+  problem.SetIce(ice_before, ice_now);
+
+  using nonlinear_test::SmoothField;
+  VectorFunctionCoefficient u_c(
+      3, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+  VectorFunctionCoefficient v_c(
+      3, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  VectorFunctionCoefficient w_c(
+      3, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  FunctionCoefficient z_c([g](const Vector& x) {
+    return 0.02 * g * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2) *
+           std::cos(0.8 * x[2]);
+  });
+  FunctionCoefficient chi_c([](const Vector& x) {
+    return std::cos(1.3 * x[0] - 0.6) * std::sin(0.9 * x[1] + 0.5 * x[2]);
+  });
+  FunctionCoefficient eta_c([](const Vector& x) {
+    return std::sin(0.8 * x[0] + 1.9 * x[1] - 0.7 * x[2]);
+  });
+  GridFunction u0(&b.fes_u), v(&b.fes_u), w(&b.fes_u);
+  GridFunction z0(&b.fes_zeta), chi(&b.fes_zeta), eta(&b.fes_zeta);
+  u0.ProjectCoefficient(u_c);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  z0.ProjectCoefficient(z_c);
+  z0 += problem.ReferencePotential();
+  chi.ProjectCoefficient(chi_c);
+  eta.ProjectCoefficient(eta_c);
+  GridFunction zero_u(&b.fes_u), zero_z(&b.fes_zeta);
+  zero_u = 0.0;
+  zero_z = 0.0;
+  const Vector none({0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+  const real_t gamma0 = 0.03, v_gamma = 0.7, w_gamma = -1.3;
+  const real_t sea0 = 0.004 * g, v_sea = 0.9, w_sea = 1.4;
+  Vector omega0(p.spec.AngularVelocity(3));
+  omega0.Add(1.0, Vector({0.03, -0.02, 0.04}));
+  const Vector centre0({0.01, -0.02, 0.015});
+  const Vector v_omega({0.6, -0.9, 0.4, 0.5, 0.2, -0.7}),
+      w_omega({-0.5, 0.3, 0.8, -0.4, 0.9, 0.3});
+  auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
+                 real_t dgamma, const Vector& domega, real_t dsea) {
+    problem.Displacement() = u0;
+    problem.Displacement().Add(step, du);
+    problem.Potential() = z0;
+    problem.Potential().Add(step, dz);
+    problem.LevelShifts()(0) = gamma0 + step * dgamma;
+    for (int k = 0; k < 3; k++) {
+      problem.AngularVelocity()(k) = omega0(k) + step * domega(k);
+      problem.RotationCentre()(k) = centre0(k) + step * domega(3 + k);
+    }
+    problem.SeaLevel() = sea0 + step * dsea;
+  };
+  // Small steps, for the kinks of the shoreline and the grounding line:
+  // the differences are good where no point of the rule crosses one
+  // within the step.
+  real_t h = 2e-6;
+  auto derivative = [&](const GridFunction& du, const GridFunction& dz,
+                        real_t dgamma, const Vector& domega, real_t dsea,
+                        auto&& value) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma, domega, dsea);
+      return value();
+    };
+    return (at(h) - at(-h)) / (2.0 * h);
+  };
+  Vector a_u, a_zeta, a_gamma, a_omega;
+  auto pair = [&] {
+    problem.Residual(a_u, a_zeta, a_gamma, a_omega);
+    return a_u * v + a_zeta * chi + a_gamma(0) * v_gamma + a_omega * v_omega +
+           problem.SeaResidual() * v_sea;
+  };
+  auto energy = [&] { return problem.Energy(); };
+
+  set(0.0, v, chi, v_gamma, v_omega, v_sea);
+  const real_t pairing = pair();
+  const Vector r_omega(a_omega);
+  const real_t r_sea = problem.SeaResidual();
+  const real_t dE = derivative(v, chi, v_gamma, v_omega, v_sea, energy);
+  const real_t dE_omega =
+      derivative(zero_u, zero_z, 0.0, v_omega, 0.0, energy);
+  const real_t dE_sea = derivative(zero_u, zero_z, 0.0, none, v_sea, energy);
+  EXPECT_NEAR(dE, pairing, 2e-6 * std::abs(pairing));
+  EXPECT_NEAR(dE_omega, r_omega * v_omega, 1e-5 * std::abs(r_omega * v_omega));
+  EXPECT_NEAR(dE_sea, r_sea * v_sea, 2e-6 * std::abs(r_sea * v_sea));
+
+  set(0.0, v, chi, v_gamma, v_omega, v_sea);
+  auto& tangent = problem.Tangent();
+  Vector k_u, k_zeta;
+  tangent.ApplyBlockOperator(w, eta, k_u, k_zeta);
+  k_u.Add(w_gamma, tangent.ProfileFluidColumnU(0));
+  k_zeta.Add(w_gamma, tangent.ProfileFluidColumnZeta(0));
+  k_u.Add(w_sea, tangent.WaterColumnU());
+  k_zeta.Add(w_sea, tangent.WaterColumnZeta());
+  real_t k_gamma = tangent.ProfileFluidColumnU(0) * w +
+                   tangent.ProfileFluidColumnZeta(0) * eta +
+                   tangent.ProfileFluidBlock()(0, 0) * w_gamma;
+  real_t k_sea = tangent.WaterColumnU() * w + tangent.WaterColumnZeta() * eta +
+                 tangent.WaterBlock() * w_sea;
+  Vector k_omega(6);
+  for (int k = 0; k < 6; k++) {
+    k_u.Add(w_omega(k), tangent.SpinColumnU(k));
+    k_zeta.Add(w_omega(k), tangent.SpinColumnZeta(k));
+    k_gamma += tangent.SpinProfileBlock()(k, 0) * w_omega(k);
+    k_sea += tangent.WaterSpinBlock()(k) * w_omega(k);
+    k_omega(k) = tangent.SpinColumnU(k) * w + tangent.SpinColumnZeta(k) * eta +
+                 tangent.SpinProfileBlock()(k, 0) * w_gamma +
+                 tangent.WaterSpinBlock()(k) * w_sea;
+    for (int l = 0; l < 6; l++) {
+      k_omega(k) += tangent.SpinBlock()(k, l) * w_omega(l);
+    }
+  }
+  const real_t vKw = k_u * v + k_zeta * chi + k_gamma * v_gamma +
+                     k_omega * v_omega + k_sea * v_sea;
+  // The parts by themselves: the rate's and the centre's rows, the
+  // water's row, and the water's row against the rate and the centre.
+  const real_t rows_omega = k_omega * v_omega;
+  const real_t water_rate = tangent.WaterSpinBlock() *
+                            Vector({w_omega(0), w_omega(1), w_omega(2),
+                                    w_omega(3), w_omega(4), w_omega(5)});
+  // (For the residual's a smaller step still: at 2e-6 and 5e-7 one
+  // point of the rule crosses a kink, and the water's row is off by
+  // 6e-5 and 2e-5 of itself, in proportion to the part of the step
+  // beyond the kink.)
+  h = 2e-7;
+  const real_t dr = derivative(w, eta, w_gamma, w_omega, w_sea, pair);
+  const real_t d_rows_omega =
+      derivative(w, eta, w_gamma, w_omega, w_sea, [&] {
+        problem.Residual(a_u, a_zeta, a_gamma, a_omega);
+        return a_omega * v_omega;
+      });
+  const real_t d_sea_row = derivative(w, eta, w_gamma, w_omega, w_sea, [&] {
+    problem.Residual(a_u, a_zeta, a_gamma, a_omega);
+    return problem.SeaResidual();
+  });
+  const real_t d_water_rate =
+      derivative(zero_u, zero_z, 0.0, w_omega, 0.0, [&] {
+        problem.Residual(a_u, a_zeta, a_gamma, a_omega);
+        return problem.SeaResidual();
+      });
+  std::cout << "with an ocean: dL " << dE << " against " << pairing
+            << " (in the rate and the centre " << dE_omega << " against "
+            << r_omega * v_omega << ", in the sea level " << dE_sea
+            << " against " << r_sea * v_sea << "); v K w " << vKw
+            << " against " << dr << "; the rate's and the centre's rows "
+            << rows_omega << " against " << d_rows_omega
+            << "; the water's row " << k_sea << " against " << d_sea_row
+            << ", of it against the rate and the centre " << water_rate
+            << " against " << d_water_rate << "\n";
+  EXPECT_NEAR(dr, vKw, 2e-6 * std::abs(vKw));
+  EXPECT_NEAR(d_rows_omega, rows_omega, 1e-5 * std::abs(rows_omega));
+  EXPECT_NEAR(d_sea_row, k_sea, 1e-5 * std::abs(k_sea));
+  EXPECT_NEAR(d_water_rate, water_rate, 1e-5 * std::abs(water_rate));
+}
+
+// The solve: ice put on the body from its ocean, on one side of the
+// axis, with the rate, the axis and the sea level free. Newton's method
+// proper comes to a state where every border's row vanishes (the
+// fluid's mass, the angular momentum and the centre, the water's
+// mass), from which a further solve takes one step that changes
+// nothing; the axis has moved and the ocean has shrunk.
+TEST(FreeRotation, AnOceanAndIceWithTheRateFree) {
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& problem = spinning.problem;
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  FunctionCoefficient cap([](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m;
+  });
+  problem.SetOcean(depth, gravity, 0.4, b.surface);
+  problem.SetIce(none, cap);
+  problem.Options().refresh_contraction = 0.0;
+  const Vector omega0(problem.AngularVelocity());
+  const real_t before = problem.OceanArea();
+  ASSERT_TRUE(problem.Solve());
+  const int iterations = problem.Iterations();
+  Vector r_u, r_zeta, r_gamma, r_omega;
+  problem.Residual(r_u, r_zeta, r_gamma, r_omega);
+  const real_t water = problem.SeaResidual();
+  const Vector omega(problem.AngularVelocity());
+  const Vector centre(problem.RotationCentre());
+  const real_t sea = problem.SeaLevel(), area = problem.OceanArea();
+  const real_t h = problem.AngularMomentum();
+  Vector rate_rows(r_omega.GetData(), 3);
+  // The ice's mass, by the surface's rule of the mesh.
+  real_t ice_mass = 0.0;
+  for (int be = 0; be < b.body.GetNBE(); be++) {
+    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = b.body.GetBdrElementTransformation(be);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      ice_mass += ip.weight * T->Weight() * cap.Eval(*T, ip);
+    }
+  }
+  ASSERT_TRUE(problem.Solve());
+  const real_t tilt =
+      std::sqrt(omega(0) * omega(0) + omega(1) * omega(1)) / omega.Norml2();
+  std::cout << "an ocean and ice with the rate free: " << iterations
+            << " iterations; the sea surface's change over g " << sea / g
+            << "; the ocean's area " << before << " -> " << area
+            << "; the axis moves by " << tilt << " rad, the rate changes by "
+            << omega.Norml2() / omega0.Norml2() - 1.0
+            << ", the point the axis passes through by " << centre.Norml2()
+            << "; the rows: the water's over the ice's mass "
+            << water / ice_mass << ", the rate's over h "
+            << rate_rows.Norml2() / h << ", the fluid's over its mass "
+            << r_gamma(0) / problem.FluidMasses()(0) << "; a further solve: "
+            << problem.Iterations() << " step, the sea level's change "
+            << problem.SeaLevel() / sea - 1.0 << "\n";
+  EXPECT_LE(iterations, 8);
+  EXPECT_LT(std::abs(water), 1e-9 * ice_mass);
+  EXPECT_LT(rate_rows.Norml2(), 1e-9 * h);
+  EXPECT_LT(std::abs(r_gamma(0)), 1e-9 * problem.FluidMasses()(0));
+  EXPECT_LT(area, 0.97 * before);
+  EXPECT_GT(tilt, 1e-4);
+  EXPECT_EQ(problem.Iterations(), 1);
+  EXPECT_NEAR(problem.SeaLevel() / sea, 1.0, 1e-9);
+}

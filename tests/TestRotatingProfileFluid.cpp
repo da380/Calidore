@@ -30,6 +30,13 @@
   - With a stably stratified core: the fluid's labels are then levels of
     the geopotential, and its border has the applied potential's terms
     in every coefficient. The derivatives again, in two dimensions.
+  - With a thin ocean and ice (SetOcean, SetIce), in three dimensions:
+    the sea surface is a level of the geopotential at the surface
+    particle's place. The derivatives, the water's border and the
+    column's weight among them; and under an ice cap the state is that
+    of the same turning body with no ocean under the ice and the
+    water's change given as a load, the change read from the state by
+    the test with the applied potential at the particle's place in it.
 */
 
 namespace {
@@ -538,4 +545,309 @@ TEST(RotatingProfileFluid, AStratifiedCoreByDifferences) {
             << "displacement " << rows_tangent << " against " << rows << "\n";
   EXPECT_NEAR(dr, vKw, 1e-5 * std::abs(vKw));
   EXPECT_NEAR(rows, rows_tangent, 1e-5 * std::abs(rows_tangent));
+}
+
+namespace {
+
+// The depth of the sea floor below the reference's sea level: a slope
+// from the south (deep) to the north (land), with a part in longitude.
+real_t Depth(const Vector& x) {
+  const real_t r = x.Norml2();
+  return 0.03 * (-x[2] / r + 0.3 * x[0] * x[1] / (r * r));
+}
+
+real_t SurfaceGravity(const RotatingBody& b) {
+  return b.model.q.back() / (kR * kR);
+}
+
+// The water's change of mass per unit area read from a state by the
+// test: rho_w [(b + s)_+ - b_+] with
+//   s = (the sea level's change - the potential's change
+//        - [psi(X + u) - psi(X)]) / g
+// on the body's boundary. With `turning` false the applied potential's
+// part is left out.
+class TurningWaterChange : public Coefficient {
+ public:
+  TurningWaterChange(const GridFunction& change, const GridFunction& u,
+                     const SpatialPotential& psi, real_t sea, real_t g,
+                     real_t rho_w, bool turning = true)
+      : change_(change),
+        u_(u),
+        psi_(psi),
+        sea_(sea),
+        g_(g),
+        rho_w_(rho_w),
+        turning_(turning) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    Vector x(3), value;
+    T.SetIntPoint(&ip);
+    T.Transform(ip, x);
+    const real_t b = Depth(x);
+    real_t s = sea_ - change_.GetValue(T, ip);
+    if (turning_) {
+      u_.GetVectorValue(T, ip, value);
+      const real_t at_rest = psi_.Value(x);
+      x += value;
+      s -= psi_.Value(x) - at_rest;
+    }
+    s /= g_;
+    T.SetIntPoint(&ip);
+    return rho_w_ * (std::max(b + s, real_t(0)) - std::max(b, real_t(0)));
+  }
+
+ private:
+  const GridFunction& change_;
+  const GridFunction& u_;
+  const SpatialPotential& psi_;
+  real_t sea_, g_, rho_w_;
+  bool turning_;
+};
+
+real_t SurfaceIntegral(RotatingBody& b, Coefficient& c) {
+  real_t sum = 0.0;
+  for (int be = 0; be < b.body.GetNBE(); be++) {
+    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = b.body.GetBdrElementTransformation(be);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 12);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      const real_t value = c.Eval(*T, ip);
+      T->SetIntPoint(&ip);
+      sum += ip.weight * T->Weight() * value;
+    }
+  }
+  return sum;
+}
+
+}  // namespace
+
+// The thin ocean in the turning frame, with ice that has a grounding
+// line and under a surface load: the residual with the water's row is
+// the derivative of the energy, and the tangent, with the water's
+// border, the derivative of the residual. The steps are small, for the
+// kinks of the shoreline and of the grounding line.
+TEST(RotatingOcean, ResidualAndTangentByDifferences) {
+  const int dim = 3;
+  RotatingBody b(dim, 1, 1.0);
+  const real_t g = SurfaceGravity(b);
+  FunctionCoefficient sigma(Load);
+  FunctionCoefficient depth(Depth);
+  ConstantCoefficient gravity(g);
+  auto sheet = [](const Vector& x) {
+    return 0.4 * 0.5 * (1.0 + std::tanh(4.0 * x[2] / x.Norml2()));
+  };
+  FunctionCoefficient ice_before(
+      [sheet](const Vector& x) { return 0.006 * sheet(x); });
+  FunctionCoefficient ice_now(
+      [sheet](const Vector& x) { return 0.012 * sheet(x); });
+  auto p = b.Problem(&sigma);
+  p->SetOcean(depth, gravity, 0.4, b.surface);
+  p->SetIce(ice_before, ice_now);
+
+  VectorFunctionCoefficient u_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+  VectorFunctionCoefficient v_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  VectorFunctionCoefficient w_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  FunctionCoefficient z_c([g](const Vector& x) {
+    return 0.02 * g * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2) *
+           std::cos(0.8 * x[2]);
+  });
+  FunctionCoefficient chi_c([](const Vector& x) {
+    return std::cos(1.3 * x[0] - 0.6) * std::sin(0.9 * x[1] + 0.5 + x[2]);
+  });
+  FunctionCoefficient eta_c([](const Vector& x) {
+    return std::sin(0.8 * x[0] + 1.9 * x[1] - 0.7 * x[2]);
+  });
+  GridFunction u0(&b.fes_u), v(&b.fes_u), w(&b.fes_u);
+  GridFunction z0(&b.fes_zeta), chi(&b.fes_zeta), eta(&b.fes_zeta);
+  u0.ProjectCoefficient(u_c);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  z0.ProjectCoefficient(z_c);
+  z0 += p->ReferencePotential();
+  chi.ProjectCoefficient(chi_c);
+  eta.ProjectCoefficient(eta_c);
+  GridFunction no_u(&b.fes_u), no_z(&b.fes_zeta);
+  no_u = 0.0;
+  no_z = 0.0;
+  const real_t gamma0 = 0.03, v_gamma = 0.7, w_gamma = -1.3;
+  const real_t sea0 = 0.004 * g, v_sea = 0.9, w_sea = 1.4;
+  auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
+                 real_t dgamma, real_t dsea) {
+    p->Displacement() = u0;
+    p->Displacement().Add(step, du);
+    p->Potential() = z0;
+    p->Potential().Add(step, dz);
+    p->LevelShifts()(0) = gamma0 + step * dgamma;
+    p->SeaLevel() = sea0 + step * dsea;
+  };
+  const real_t h = 2e-6;
+  auto derivative = [&](const GridFunction& du, const GridFunction& dz,
+                        real_t dgamma, real_t dsea, auto&& value) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma, dsea);
+      return value();
+    };
+    return (at(h) - at(-h)) / (2.0 * h);
+  };
+  auto pair = [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v + a_zeta * chi + a_gamma(0) * v_gamma +
+           p->SeaResidual() * v_sea;
+  };
+
+  set(0.0, v, chi, v_gamma, v_sea);
+  const real_t pairing = pair();
+  const real_t dE =
+      derivative(v, chi, v_gamma, v_sea, [&] { return p->Energy(); });
+  EXPECT_NEAR(dE, pairing, 2e-6 * std::abs(pairing));
+  // The displacement by itself, where the column's weight is; and the
+  // sea level by itself.
+  set(0.0, v, chi, v_gamma, v_sea);
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  const real_t r_sea = p->SeaResidual();
+  const real_t dE_u =
+      derivative(v, no_z, 0.0, 0.0, [&] { return p->Energy(); });
+  const real_t dE_s =
+      derivative(no_u, no_z, 0.0, v_sea, [&] { return p->Energy(); });
+  EXPECT_NEAR(dE_u, r_u * v, 2e-6 * std::abs(r_u * v));
+  EXPECT_NEAR(dE_s, r_sea * v_sea, 2e-6 * std::abs(r_sea * v_sea));
+
+  set(0.0, v, chi, v_gamma, v_sea);
+  auto& tangent = p->Tangent();
+  Vector k_u, k_zeta;
+  tangent.ApplyBlockOperator(w, eta, k_u, k_zeta);
+  k_u.Add(w_gamma, tangent.ProfileFluidColumnU(0));
+  k_zeta.Add(w_gamma, tangent.ProfileFluidColumnZeta(0));
+  k_u.Add(w_sea, tangent.WaterColumnU());
+  k_zeta.Add(w_sea, tangent.WaterColumnZeta());
+  const real_t k_gamma = tangent.ProfileFluidColumnU(0) * w +
+                         tangent.ProfileFluidColumnZeta(0) * eta +
+                         tangent.ProfileFluidBlock()(0, 0) * w_gamma;
+  const real_t k_sea = tangent.WaterColumnU() * w +
+                       tangent.WaterColumnZeta() * eta +
+                       tangent.WaterBlock() * w_sea;
+  const real_t vKw =
+      k_u * v + k_zeta * chi + k_gamma * v_gamma + k_sea * v_sea;
+  const real_t dr = derivative(w, eta, w_gamma, w_sea, pair);
+  EXPECT_NEAR(dr, vKw, 2e-6 * std::abs(vKw));
+  // The water's row; and its column on the displacement, which is there
+  // because the body turns.
+  const real_t d_sea_row = derivative(w, eta, w_gamma, w_sea,
+                                      [&] {
+                                        Vector a_u, a_zeta, a_gamma;
+                                        p->Residual(a_u, a_zeta, a_gamma);
+                                        return p->SeaResidual();
+                                      });
+  EXPECT_NEAR(d_sea_row, k_sea, 2e-6 * std::abs(k_sea));
+  const real_t column_u = tangent.WaterColumnU() * v;
+  const real_t d_column_u = derivative(no_u, no_z, 0.0, 1.0, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v;
+  });
+  EXPECT_NEAR(d_column_u, column_u, 2e-6 * std::abs(column_u));
+  // The displacement's block and its coupling to the potential, the
+  // water's parts of them among the rest: by the displacement's row
+  // against the displacement and against the potential.
+  Vector ku_u, ku_z, kz_u, kz_z;
+  tangent.ApplyBlockOperator(w, no_z, ku_u, ku_z);
+  tangent.ApplyBlockOperator(no_u, eta, kz_u, kz_z);
+  const real_t d_uu = derivative(w, no_z, 0.0, 0.0, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v;
+  });
+  const real_t d_uz = derivative(no_u, eta, 0.0, 0.0, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v;
+  });
+  EXPECT_NEAR(d_uu, ku_u * v, 2e-6 * std::abs(ku_u * v));
+  EXPECT_NEAR(d_uz, kz_u * v, 2e-6 * std::abs(kz_u * v));
+  std::cout << "the ocean in the turning frame: dE " << dE << " against "
+            << pairing << " (the displacement " << dE_u << " against "
+            << r_u * v << ", the sea level " << dE_s << " against "
+            << r_sea * v_sea << "); v K w " << vKw << " against " << dr
+            << "; the water's row " << k_sea << " against " << d_sea_row
+            << "; its column on the displacement " << column_u << " against "
+            << d_column_u << " (on the potential "
+            << tangent.WaterColumnZeta() * chi
+            << "); the displacement's row against the displacement "
+            << ku_u * v << " against " << d_uu << ", against the potential "
+            << kz_u * v << " against " << d_uz << "\n";
+  // The column on the displacement is no small part.
+  EXPECT_GT(std::abs(column_u),
+            1e-2 * std::abs(tangent.WaterColumnZeta() * chi));
+}
+
+// Under an ice cap, as a load, in the turning frame: the state is that
+// of the same turning body with no ocean, under the ice and the water's
+// change as a load. The test reads the change from the state with the
+// applied potential at the particle's place in the sea surface's rise;
+// read without it the change is another, by far more than the
+// agreement.
+TEST(RotatingOcean, TheWaterIsALoadInTheTurningFrame) {
+  const int dim = 3;
+  const real_t rho_w = 0.4;
+  RotatingBody b(dim, 2, 1.0);
+  const real_t g = SurfaceGravity(b);
+  FunctionCoefficient ice([](const Vector& x) {
+    return 0.012 * std::exp(-8.0 * (1.0 - x[2] / x.Norml2()));
+  });
+  FunctionCoefficient depth(Depth);
+  ConstantCoefficient gravity(g);
+  auto p = b.Problem(&ice);
+  p->SetOcean(depth, gravity, rho_w, b.surface);
+  p->Options().eliminate_fluid_border = true;
+  p->Options().refresh_contraction = 0.0;
+  ASSERT_TRUE(p->Solve());
+  const real_t ice_mass = SurfaceIntegral(b, ice);
+
+  FiniteElementSpace fes_zb(&b.body, &b.fec);
+  GridFunction change(p->Potential()), change_body(&fes_zb);
+  change -= p->ReferencePotential();
+  SubMesh::Transfer(change, change_body);
+  TurningWaterChange water(change_body, p->Displacement(), b.psi,
+                           p->SeaLevel(), g, rho_w);
+  TurningWaterChange at_rest(change_body, p->Displacement(), b.psi,
+                             p->SeaLevel(), g, rho_w, false);
+  const real_t water_mass = SurfaceIntegral(b, water);
+  SumCoefficient difference(water, at_rest, 1.0, -1.0);
+  ProductCoefficient squared(difference, difference);
+  ProductCoefficient water_squared(water, water);
+  const real_t without = std::sqrt(SurfaceIntegral(b, squared) /
+                                   SurfaceIntegral(b, water_squared));
+
+  SumCoefficient load(ice, water);
+  auto dry = b.Problem(&load);
+  dry->Options().eliminate_fluid_border = true;
+  dry->Options().refresh_contraction = 0.0;
+  ASSERT_TRUE(dry->Solve());
+  GridFunction dry_change(dry->Potential());
+  dry_change -= dry->ReferencePotential();
+  const real_t du = RelDiff(p->Displacement(), dry->Displacement());
+  const real_t dz = RelDiff(change, dry_change);
+  std::cout << "the ocean under an ice cap in the turning frame: "
+            << p->Iterations() << " iterations; the sea surface's change "
+            << "over g " << p->SeaLevel() / g << "; the water's residual "
+            << "over the ice's mass " << p->SeaResidual() / ice_mass
+            << "; the water's change " << water_mass
+            << " against the ice's mass " << ice_mass
+            << "; against the turning body with the water as a load: "
+            << "displacement " << du << ", potential " << dz
+            << "; the water's change read without the applied potential "
+            << "differs by " << without << " of it\n";
+  EXPECT_LT(std::abs(p->SeaResidual()), 1e-9 * ice_mass);
+  EXPECT_NEAR(water_mass, -ice_mass, 2e-3 * ice_mass);
+  EXPECT_LT(du, 5e-3);
+  EXPECT_LT(dz, 5e-3);
+  EXPECT_GT(without, 10.0 * std::max(du, dz));
 }

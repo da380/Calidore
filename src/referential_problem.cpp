@@ -2321,17 +2321,22 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetAppliedPotential(
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::
     SetAppliedPotentialSurfaceMass(Coefficient& sigma,
-                                   const Array<int>& bdr_marker) {
+                                   const Array<int>& bdr_marker,
+                                   const IntegrationRule* rule) {
   MFEM_VERIFY(applied_ && !applied_sigma_,
               "SetAppliedPotentialSurfaceMass: once, after "
               "SetAppliedPotential.");
   applied_sigma_ = &sigma;
   applied_sigma_marker_ = bdr_marker;
+  applied_sigma_rule_ = rule;
   Diffeomorphism* map = ref_rheology_->EquilibriumMapping();
   auto hessian = std::make_unique<SpatialPotentialHessianCoefficient>(
       dim_, *applied_, map->IsIdentity() ? nullptr : map, &sigma);
-  StiffnessIntegrators().AddBoundaryIntegrator(
-      new VectorMassIntegrator(*hessian), applied_sigma_marker_);
+  auto* second = new VectorMassIntegrator(*hessian);
+  if (rule) {
+    second->SetIntRule(rule);
+  }
+  StiffnessIntegrators().AddBoundaryIntegrator(second, applied_sigma_marker_);
   applied_matrices_.push_back(std::move(hessian));
   MarkOperatorDirty();
 }
@@ -2340,6 +2345,72 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::
 // The rate of rotation as an unknown
 
 namespace {
+
+// A form assembled on the body's shadow of a space of the ball, applied
+// on that space's true dofs: P^T Pi S Pi^T P, Pi the injection.
+class InjectedBodyOperator : public Operator {
+ public:
+  InjectedBodyOperator(const SparseMatrix& local,
+                       const SubMeshDofInjection& injection,
+                       const Operator* prolongation, int true_size)
+      : Operator(true_size),
+        local_(local),
+        injection_(injection),
+        prolongation_(prolongation),
+        on_sub_(injection.SubVSize()),
+        applied_(injection.SubVSize()),
+        on_parent_(injection.ParentVSize()) {}
+  void Mult(const Vector& x, Vector& y) const override {
+    if (prolongation_) {
+      prolongation_->Mult(x, on_parent_);
+      injection_.DeviceMultTranspose(on_parent_, on_sub_);
+    } else {
+      injection_.DeviceMultTranspose(x, on_sub_);
+    }
+    local_.Mult(on_sub_, applied_);
+    if (prolongation_) {
+      injection_.DeviceMult(applied_, on_parent_);
+      prolongation_->MultTranspose(on_parent_, y);
+    } else {
+      injection_.DeviceMult(applied_, y);
+    }
+  }
+
+ private:
+  const SparseMatrix& local_;
+  const SubMeshDofInjection& injection_;
+  const Operator* prolongation_;
+  mutable Vector on_sub_, applied_, on_parent_;
+};
+
+// -w (grad psi)(grad psi)^T at the point's place: the water's part of
+// the displacement's block under an applied potential.
+class WaterDyadCoefficient : public MatrixCoefficient {
+ public:
+  WaterDyadCoefficient(int dim, const SpatialPotential& psi,
+                       Diffeomorphism* map, Coefficient& weight)
+      : MatrixCoefficient(dim), psi_(&psi), map_(map), weight_(&weight) {}
+  void Eval(DenseMatrix& K, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    T.SetIntPoint(&ip);
+    const real_t w = weight_->Eval(T, ip);
+    MappedPosition(map_, T, ip, x_);
+    T.SetIntPoint(&ip);
+    psi_->Gradient(x_, p_);
+    K.SetSize(height);
+    for (int i = 0; i < height; i++) {
+      for (int j = 0; j < height; j++) {
+        K(i, j) = -w * p_(i) * p_(j);
+      }
+    }
+  }
+
+ private:
+  const SpatialPotential* psi_;
+  Diffeomorphism* map_;
+  Coefficient* weight_;
+  Vector x_, p_;
+};
 
 // The fluid's part of a column of the rate, as a force on the continued
 // displacement: (rho^ J p_k + rho^' J psi_k p) at the point's place, p
@@ -2657,8 +2728,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
     if (applied_sigma_) {
       on_surface = std::make_unique<SpatialPotentialGradientCoefficient>(
           dim_, first[k], map, applied_sigma_);
-      solid->AddBoundaryIntegrator(new VectorBoundaryLFIntegrator(*on_surface),
-                                   applied_sigma_marker_);
+      auto* weight = new VectorBoundaryLFIntegrator(*on_surface);
+      if (applied_sigma_rule_) {
+        weight->SetIntRule(applied_sigma_rule_);
+      }
+      solid->AddBoundaryIntegrator(weight, applied_sigma_marker_);
     }
     solid->Assemble();
     ToTrueDofs(*fes_, *solid, spin_col_u_[k]);
@@ -2776,13 +2850,19 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
         continue;
       }
       auto* T = body->GetBdrElementTransformation(be);
-      const IntegrationRule& ir = IntRules.Get(
-          T->GetGeometryType(), 2 * fes_->GetMaxElementOrder() + 2);
+      const IntegrationRule& ir =
+          applied_sigma_rule_
+              ? *applied_sigma_rule_
+              : IntRules.Get(T->GetGeometryType(),
+                             2 * fes_->GetMaxElementOrder() + 2);
       for (int q = 0; q < ir.GetNPoints(); q++) {
         const IntegrationPoint& ip = ir.IntPoint(q);
         MappedPosition(map, *T, ip, x);
         eval_second();
-        add_second(ip.weight * T->Weight() * applied_sigma_->Eval(*T, ip));
+        T->SetIntPoint(&ip);
+        const real_t mass = applied_sigma_->Eval(*T, ip);
+        T->SetIntPoint(&ip);
+        add_second(ip.weight * T->Weight() * mass);
       }
     }
   }
@@ -2877,6 +2957,88 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSpinBorder() {
                              : -spin_moments_(2);
     }
   }
+
+  // The water load: the sea surface is a level of the geopotential, so
+  // the level's variation has the rate's part psi_a. Of the water's
+  // term -int w l l', l = dgamma - chi - grad psi . v - psi_a dq_a:
+  //   on the potential     -int w psi_a chi,
+  //   on the displacement  -int w psi_a grad psi . v   (a body that turns),
+  //   the rate's block     -int w psi_a psi_b,
+  //   against the water's  +int w psi_a.
+  sea_spin_cross_.SetSize(nq);
+  sea_spin_cross_ = 0.0;
+  if (!sea_enabled_) {
+    return;
+  }
+  MFEM_VERIFY(!ball_wide_ && !sea_jac_,
+              "The water load with the rate of rotation: the SubMesh mode, "
+              "and no surface Jacobian.");
+  DenseMatrix water(nq, nq + 1);
+  water = 0.0;
+  for (int be = 0; be < body->GetNBE(); be++) {
+    if (!sea_marker_[body->GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = body->GetBdrElementTransformation(be);
+    const IntegrationRule& ir =
+        sea_rule_ ? *sea_rule_
+                  : IntRules.Get(T->GetGeometryType(),
+                                 2 * fes_->GetMaxElementOrder() + 2);
+    for (int q = 0; q < ir.GetNPoints(); q++) {
+      const IntegrationPoint& ip = ir.IntPoint(q);
+      T->SetIntPoint(&ip);
+      const real_t weight = sea_w_->Eval(*T, ip);
+      MappedPosition(map, *T, ip, x);
+      T->SetIntPoint(&ip);
+      const real_t w = ip.weight * T->Weight() * weight;
+      for (int a = 0; a < nq; a++) {
+        value(a) = first[a].Value(x);
+      }
+      for (int a = 0; a < nq; a++) {
+        for (int b = 0; b < nq; b++) {
+          water(a, b) += w * value(a) * value(b);
+        }
+        water(a, nq) += w * value(a);
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    MPI_Allreduce(MPI_IN_PLACE, water.Data(), nq * (nq + 1),
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes_->GetComm());
+  }
+#endif
+  for (int a = 0; a < nq; a++) {
+    for (int b = 0; b < nq; b++) {
+      spin_D_(a, b) -= water(a, b);
+    }
+    sea_spin_cross_(a) = water(a, nq);
+    SpatialPotentialCoefficient rate(first[a], map);
+    ProductCoefficient weighted(*sea_w_, rate);
+    auto on_potential = detail::MakeLinearForm(shadow_zeta_.get());
+    auto* border = new BoundaryLFIntegrator(weighted);
+    if (sea_rule_) {
+      border->SetIntRule(sea_rule_);
+    }
+    on_potential->AddBoundaryIntegrator(border, sea_marker_);
+    on_potential->Assemble();
+    Vector on_ball(fes_zeta_->GetVSize()), on_true;
+    injection_->Mult(*on_potential, on_ball);
+    ToTrueDofs(*fes_zeta_, on_ball, on_true);
+    spin_col_z_[a] -= on_true;
+    if (applied_) {
+      SpatialPotentialGradientCoefficient pull(dim_, *applied_, map, &weighted);
+      auto on_body = detail::MakeLinearForm(fes_);
+      auto* force = new VectorBoundaryLFIntegrator(pull);
+      if (sea_rule_) {
+        force->SetIntRule(sea_rule_);
+      }
+      on_body->AddBoundaryIntegrator(force, sea_marker_);
+      on_body->Assemble();
+      ToTrueDofs(*fes_, *on_body, on_true);
+      spin_col_u_[a] -= on_true;
+    }
+  }
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SetTidalLoad(
@@ -2905,10 +3067,13 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetWaterLoad(
               "first; the water terms then compose on the same bordered "
               "elimination.");
   MFEM_VERIFY(!sea_enabled_, "SetWaterLoad: already set.");
-  MFEM_VERIFY(!applied_ && !spin_enabled_,
-              "SetWaterLoad: not with an applied potential or the rate of "
-              "rotation as an unknown yet (the ocean's weight would be in "
-              "the geopotential).");
+  MFEM_VERIFY(!(applied_ || spin_enabled_) ||
+                  (!ball_wide_ && !surface_jacobian),
+              "SetWaterLoad: with an applied potential or the rate of "
+              "rotation as an unknown, the SubMesh mode and no surface "
+              "Jacobian.");
+  MFEM_VERIFY(!sea_on_body_ || !ball_wide_,
+              "SetWaterOnBody: the SubMesh mode.");
   MFEM_VERIFY(dim_ == 3,
               "SetWaterLoad: the sea-level equation is 3-D only (a 2-D "
               "ocean is not supported, and the 2-D compatibility "
@@ -2920,6 +3085,21 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetWaterLoad(
   sea_jac_ = surface_jacobian;
   BuildWaterZetaMass();
   BuildWaterBorder();
+  // With the older rotation border set before the water (it builds this
+  // itself when set after).
+  BuildRotationCrossData();
+  if (applied_) {
+    // The water's part of the displacement's block, once: the weight is
+    // read when the block is assembled.
+    Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+    sea_matrices_.push_back(std::make_unique<WaterDyadCoefficient>(
+        dim_, *applied_, image->IsIdentity() ? nullptr : image, *sea_w_));
+    auto* dyad = new VectorMassIntegrator(*sea_matrices_.back());
+    if (sea_rule_) {
+      dyad->SetIntRule(sea_rule_);
+    }
+    StiffnessIntegrators().AddBoundaryIntegrator(dyad, sea_marker_);
+  }
   // The data load goes through the ordinary surface-load slot; its
   // surface integral (the mass-row data) is refreshed per
   // AssembleForce.
@@ -2951,15 +3131,30 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterZetaMass() {
     mass_coef = mwj.get();
     sea_coefs_.push_back(std::move(mwj));
   }
-  sea_zz_form_ = detail::MakeBilinearForm(fes_zeta_);
   auto* boundary_mass = new MassIntegrator(*mass_coef);
   if (sea_rule_) {
     boundary_mass->SetIntRule(sea_rule_);
   }
-  sea_zz_form_->AddBoundaryIntegrator(boundary_mass, parent_marker);
-  sea_zz_form_->Assemble();
-  Array<int> empty;
-  sea_zz_form_->FormSystemMatrix(empty, S_sea_);
+  const Operator* water_mass = nullptr;
+  if (sea_on_body_) {
+    // On the body's boundary, in the shadow of the potential's space,
+    // and carried to the potential's true dofs by the injection.
+    sea_body_form_ = detail::MakeBilinearForm(shadow_zeta_.get());
+    sea_body_form_->AddBoundaryIntegrator(boundary_mass, sea_marker_);
+    sea_body_form_->Assemble();
+    sea_body_form_->Finalize();
+    sea_body_op_ = std::make_unique<InjectedBodyOperator>(
+        sea_body_form_->SpMat(), *injection_,
+        fes_zeta_->GetProlongationMatrix(), fes_zeta_->GetTrueVSize());
+    water_mass = sea_body_op_.get();
+  } else {
+    sea_zz_form_ = detail::MakeBilinearForm(fes_zeta_);
+    sea_zz_form_->AddBoundaryIntegrator(boundary_mass, parent_marker);
+    sea_zz_form_->Assemble();
+    Array<int> empty;
+    sea_zz_form_->FormSystemMatrix(empty, S_sea_);
+    water_mass = S_sea_.Ptr();
+  }
   // Rebuild-order contract: this replaces A_zeta_sea_, so callers must not
   // hold block_op_ across RefreshWaterLoad(); SetupSolver rebuilds it
   // because operator_dirty_ is set.
@@ -2972,7 +3167,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterZetaMass() {
           ? static_cast<const Operator*>(A_zeta_profile_.get())
           : A_zeta_;
   A_zeta_sea_ = std::make_unique<SumOperator>(const_cast<Operator*>(sea_base),
-                                              1.0, S_sea_.Ptr(), 1.0, false,
+                                              1.0, water_mass, 1.0, false,
                                               false);
 }
 
@@ -3011,6 +3206,61 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterBorder() {
   }
   sea_m_ = Dot(sea_czeta_, sea_ones_);
   MFEM_VERIFY(sea_m_ > 0.0, "SetWaterLoad: the ocean has zero area.");
+  BuildWaterAppliedTerms();
+}
+
+// With an applied potential the sea surface is a level of the
+// geopotential at the surface particle's place, and the level's
+// variation has the displacement's part grad psi . v. Of the water's
+// term -int w l l', l = dgamma - chi - grad psi . v:
+//   the water's column on the displacement   +int w grad psi . v,
+//   the displacement against the potential   -int w (grad psi . v) chi,
+// and the displacement's own block, -int w (grad psi . u)(grad psi . v),
+// which SetWaterLoad() gives the stiffness.
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    BuildWaterAppliedTerms() {
+  sea_cu_.SetSize(0);
+  sea_C_.Clear();
+  sea_Ct_.reset();
+  sea_c_form_.reset();
+  if (!applied_) {
+    return;
+  }
+  Diffeomorphism* image = ref_rheology_->EquilibriumMapping();
+  Diffeomorphism* map = image->IsIdentity() ? nullptr : image;
+  SpatialPotentialGradientCoefficient pull(dim_, *applied_, map, sea_w_);
+  auto column = detail::MakeLinearForm(fes_);
+  auto* force = new VectorBoundaryLFIntegrator(pull);
+  if (sea_rule_) {
+    force->SetIntRule(sea_rule_);
+  }
+  column->AddBoundaryIntegrator(force, sea_marker_);
+  column->Assemble();
+  ToTrueDofs(*fes_, *column, sea_cu_);
+
+  ScalarVectorProductCoefficient minus_pull(-1.0, pull);
+  Array<int> empty;
+#ifdef MFEM_USE_MPI
+  if (pfes_zeta_) {
+    auto form =
+        std::make_unique<ParSubMeshMixedBilinearForm>(pfes_zeta_, pfes_);
+    form->AddBoundaryIntegrator(
+        new BoundaryVectorScalarIntegrator(minus_pull, sea_rule_),
+        sea_marker_);
+    form->Assemble();
+    form->FormRectangularSystemMatrix(empty, empty, sea_C_);
+    sea_c_form_ = std::move(form);
+    sea_Ct_.reset(sea_C_.As<HypreParMatrix>()->Transpose());
+    return;
+  }
+#endif
+  auto form = std::make_unique<SubMeshMixedBilinearForm>(fes_zeta_, fes_);
+  form->AddBoundaryIntegrator(
+      new BoundaryVectorScalarIntegrator(minus_pull, sea_rule_), sea_marker_);
+  form->Assemble();
+  form->FormRectangularSystemMatrix(empty, empty, sea_C_);
+  sea_c_form_ = std::move(form);
+  sea_Ct_.reset(Transpose(*sea_C_.As<SparseMatrix>()));
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::RefreshWaterLoad() {
@@ -4921,8 +5171,20 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
 
   block_op_ = std::make_unique<BlockOperator>(offsets_);
   block_op_->SetBlock(0, 0, A_uu);
-  block_op_->SetBlock(0, 1, const_cast<Operator*>(C_op_));
-  block_op_->SetBlock(1, 0, const_cast<Operator*>(Ct_op_));
+  const Operator* coupling = C_op_;
+  const Operator* coupling_t = Ct_op_;
+  if (sea_enabled_ && sea_C_.Ptr()) {
+    // The water under an applied potential couples the surface's
+    // displacement to the potential.
+    sea_C_total_ = std::make_unique<SumOperator>(C_op_, 1.0, sea_C_.Ptr(),
+                                                 1.0, false, false);
+    sea_Ct_total_ = std::make_unique<SumOperator>(Ct_op_, 1.0, sea_Ct_.get(),
+                                                  1.0, false, false);
+    coupling = sea_C_total_.get();
+    coupling_t = sea_Ct_total_.get();
+  }
+  block_op_->SetBlock(0, 1, const_cast<Operator*>(coupling));
+  block_op_->SetBlock(1, 0, const_cast<Operator*>(coupling_t));
   // With the water load the zeta block carries the (negative) surface
   // mass; the preconditioner stays on the base block (the water term is
   // a small boundary perturbation).
@@ -5133,13 +5395,18 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   r = 0.0;
   Vector no_u;
   if (sea_enabled_) {
-    // The water's column has no part in the displacement.
+    // The water's column has no part in the displacement, but with an
+    // applied potential.
     no_u.SetSize(B.Size());
     no_u = 0.0;
-    cols_u[nf + nq].MakeRef(no_u, 0, no_u.Size());
+    Vector& water_u = sea_cu_.Size() > 0 ? sea_cu_ : no_u;
+    cols_u[nf + nq].MakeRef(water_u, 0, water_u.Size());
     cols_z[nf + nq].MakeRef(sea_czeta_, 0, sea_czeta_.Size());
     D(nf + nq, nf + nq) = -sea_m_;
     r[nf + nq] = sea_load_set_ ? sea_load_ : sea_Sd_;
+    for (int k = 0; k < nq; k++) {
+      D(nf + nq, nf + k) = D(nf + k, nf + nq) = sea_spin_cross_(k);
+    }
   }
   for (int k = 0; k < nf; k++) {
     cols_u[k].MakeRef(profile_col_u_[k], 0, profile_col_u_[k].Size());
@@ -5310,7 +5577,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   zero_z = 0.0;
   std::vector<BorderedElimination::State> columns(nb);
   if (sea_enabled_) {
-    columns[0] = {zero_u, sea_czeta_};
+    columns[0] = {sea_cu_.Size() > 0 ? sea_cu_ : zero_u, sea_czeta_};
   }
   for (int k = 0; k < nw; k++) {
     Vector cz(zero_z);
@@ -5393,6 +5660,9 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     }
     for (int i = 0; i < np; i++) {
       Db(row, nb0 + nl + i) = Db(nb0 + nl + i, row) = spin_cross_(k, i);
+    }
+    if (sea_enabled_) {
+      Db(row, 0) = Db(0, row) = sea_spin_cross_(k);
     }
   }
 

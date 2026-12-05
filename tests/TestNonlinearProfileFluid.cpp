@@ -45,6 +45,14 @@
     the ice and the water's change given as a load, the change read
     from the state by the test; and with the borders eliminated the
     state is the same.
+  Ice as a thin layer that may float (SetIce):
+  - grounded ice on land given to the ocean is the surface load it was;
+    ice added where it floats, in the state or in the reference too,
+    changes nothing;
+  - light water and an ice sheet over a sloping floor, part of it
+    afloat: the sea level and the grounding line against the
+    hypsometry's equation with the flotation criterion, in closed form;
+  - the derivatives with a grounding line as well as a shoreline.
 */
 
 namespace {
@@ -775,10 +783,143 @@ TEST(ThinOcean, TheWaterIsALoadAndItsMassIsKept) {
   EXPECT_LT(dz, 5e-3);
 }
 
-class OceanDerivatives : public testing::TestWithParam<int> {};
+// With ice: more in the north than in the south, more now than in the
+// reference, so that both have a grounding line and not the same one.
+// Ice on land, given to the ocean (SetIce) and not as a load, is the
+// load it was; and ice added where it floats, in the state alone or in
+// the reference as well, changes nothing: its column is the water's of
+// the whole depth. The shelf is an eighth of the cap's mass.
+TEST(ThinOcean, FloatingIceHasNoPart) {
+  const int dim = 3;
+  const real_t rho_w = 0.4;
+  CoreBody b(dim, 1);
+  ConstantCoefficient gravity(SurfaceGravity(b));
+  FunctionCoefficient depth(Depth);
+  auto cap = [](const Vector& x) {
+    const real_t m = std::max(x[2] / x.Norml2() - 0.3, real_t(0));
+    return 0.013 * m * m;
+  };
+  auto shelf = [](const Vector& x) {
+    return x[2] / x.Norml2() < -0.6 ? 0.0005 : 0.0;
+  };
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  FunctionCoefficient grounded(cap);
+  FunctionCoefficient afloat(shelf);
+  FunctionCoefficient both(
+      [cap, shelf](const Vector& x) { return cap(x) + shelf(x); });
+
+  auto solve = [&](Coefficient* load, Coefficient* before, Coefficient* now) {
+    auto p = b.Problem(load);
+    p->SetOcean(depth, gravity, rho_w, b.surface);
+    if (now) {
+      p->SetIce(*before, *now);
+    }
+    p->Options().eliminate_fluid_border = true;
+    p->Options().refresh_contraction = 0.0;
+    EXPECT_TRUE(p->Solve());
+    return p;
+  };
+  auto as_load = solve(&grounded, nullptr, nullptr);
+  auto as_ice = solve(nullptr, &none, &grounded);
+  auto with_shelf = solve(nullptr, &none, &both);
+  auto shelf_before = solve(nullptr, &afloat, &both);
+
+  const real_t cap_mass = SurfaceIntegral(b, grounded);
+  const real_t shelf_mass = SurfaceIntegral(b, afloat);
+  auto against = [&](NonlinearSelfGravitatingProblem& a,
+                     NonlinearSelfGravitatingProblem& c) {
+    GridFunction za(a.Potential()), zc(c.Potential());
+    za -= a.ReferencePotential();
+    zc -= c.ReferencePotential();
+    return std::make_pair(a.SeaLevel() / c.SeaLevel() - 1.0, RelDiff(za, zc));
+  };
+  const auto load_ice = against(*as_ice, *as_load);
+  const auto shelf_none = against(*with_shelf, *as_ice);
+  const auto before_none = against(*shelf_before, *as_ice);
+  std::cout << "ice on land as ice against as a load: the sea level "
+            << load_ice.first << ", the potential " << load_ice.second
+            << "; with a floating shelf of " << shelf_mass / cap_mass
+            << " of the cap's mass: " << shelf_none.first << ", "
+            << shelf_none.second << "; the shelf in the reference too: "
+            << before_none.first << ", " << before_none.second
+            << "; the ocean's area " << as_ice->OceanArea() << " and "
+            << with_shelf->OceanArea() << "\n";
+  EXPECT_GT(shelf_mass, 0.1 * cap_mass);
+  // The two quadratures of a smooth cap.
+  EXPECT_LT(std::abs(load_ice.first), 1e-4);
+  EXPECT_LT(load_ice.second, 1e-4);
+  // To rounding.
+  EXPECT_LT(std::abs(shelf_none.first), 1e-9);
+  EXPECT_LT(shelf_none.second, 1e-9);
+  EXPECT_LT(std::abs(before_none.first), 1e-9);
+  EXPECT_LT(before_none.second, 1e-9);
+}
+
+// Light water, and an ice sheet of uniform water-equivalent thickness t
+// north of a latitude in the ocean, made of the ocean's water, on the
+// floor -B cos(colatitude). The ice floats south of the grounding line
+// mu_g = (s - t) / B, where the depth B |mu| + s is its draft; north of
+// it the ice is grounded, below the sea level at first and then on
+// land. The ice's edge is afloat and has no part. The mass:
+//   int_{-1}^{mu_g} (s - B mu) dmu + t (1 - mu_g) = B / 2.
+TEST(ThinOcean, AGroundingLineAgainstTheHypsometry) {
+  const int dim = 3;
+  const real_t slope = 0.03, thickness = 0.003, edge = -0.5, rho_w = 1e-6;
+  auto balance = [&](real_t s) {
+    const real_t g = (s - thickness) / slope;
+    return s * (g + 1.0) - 0.5 * slope * (g * g - 1.0) +
+           thickness * (1.0 - g) - 0.5 * slope;
+  };
+  real_t lo = -0.008, hi = 0.0;
+  ASSERT_LT(balance(lo) * balance(hi), 0.0);
+  for (int it = 0; it < 200; it++) {
+    const real_t mid = 0.5 * (lo + hi);
+    (balance(lo) * balance(mid) <= 0.0 ? hi : lo) = mid;
+  }
+  const real_t fall = 0.5 * (lo + hi);
+  const real_t grounding = (fall - thickness) / slope;
+  ASSERT_GT(grounding, edge);
+  const real_t wet = 2.0 * M_PI * (grounding + 1.0);
+  for (int order : {1, 2}) {
+    CoreBody b(dim, order);
+    const real_t g = SurfaceGravity(b);
+    FunctionCoefficient depth([slope](const Vector& x) {
+      return -slope * x[2] / x.Norml2();
+    });
+    ConstantCoefficient gravity(g);
+    FunctionCoefficient none([](const Vector&) { return 0.0; });
+    FunctionCoefficient ice([&](const Vector& x) {
+      return x[2] / x.Norml2() > edge ? rho_w * thickness : 0.0;
+    });
+    auto p = b.Problem();
+    p->SetOcean(depth, gravity, rho_w, b.surface);
+    p->SetIce(none, ice);
+    p->Options().eliminate_fluid_border = true;
+    p->Options().refresh_contraction = 0.0;
+    p->Options().abs_tol = 1e-13;
+    const real_t before = p->OceanArea();
+    ASSERT_TRUE(p->Solve());
+    const real_t found = p->SeaLevel() / g;
+    std::cout << "order " << order << ": the sea surface falls by " << -found
+              << " (the closed form's " << -fall << ", " << found / fall - 1.0
+              << "); the water's area " << before << " -> " << p->OceanArea()
+              << " (" << 2.0 * M_PI << " -> " << wet
+              << ", the grounding line at mu = " << grounding << "); "
+              << p->Iterations() << " iterations\n";
+    // Measured 2.9e-4 and 5.7e-5 in the level, 2.5e-3 and 1.3e-4 in
+    // the area.
+    EXPECT_NEAR(found, fall, (order == 1 ? 1e-3 : 2e-4) * std::abs(fall));
+    EXPECT_NEAR(p->OceanArea(), wet, (order == 1 ? 5e-3 : 5e-4) * wet);
+    EXPECT_LT(std::abs(p->SeaResidual()), 1e-9 * rho_w * thickness);
+  }
+}
+
+class OceanDerivatives
+    : public testing::TestWithParam<std::pair<int, bool>> {};
 
 TEST_P(OceanDerivatives, ResidualAndTangentByDifferences) {
-  const int order = GetParam();
+  const int order = GetParam().first;
+  const bool with_ice = GetParam().second;
   const int dim = 3;
   CoreBody b(dim, order);
   const real_t g = SurfaceGravity(b);
@@ -789,6 +930,16 @@ TEST_P(OceanDerivatives, ResidualAndTangentByDifferences) {
   ConstantCoefficient gravity(g);
   auto p = b.Problem(&sigma);
   p->SetOcean(depth, gravity, 0.4, b.surface);
+  auto sheet = [](const Vector& x) {
+    return 0.4 * 0.5 * (1.0 + std::tanh(4.0 * x[2] / x.Norml2()));
+  };
+  FunctionCoefficient ice_before(
+      [sheet](const Vector& x) { return 0.006 * sheet(x); });
+  FunctionCoefficient ice_now(
+      [sheet](const Vector& x) { return 0.012 * sheet(x); });
+  if (with_ice) {
+    p->SetIce(ice_before, ice_now);
+  }
 
   VectorFunctionCoefficient u_c(
       dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
@@ -907,7 +1058,8 @@ TEST_P(OceanDerivatives, ResidualAndTangentByDifferences) {
   });
   const real_t column = tangent.WaterColumnZeta() * chi;
   EXPECT_NEAR(d_column, column, 2e-6 * std::abs(column));
-  std::cout << "order " << order << ": the ocean's area " << area
+  std::cout << "order " << order << (with_ice ? ", with ice" : "")
+            << ": the ocean's area " << area
             << " (the reference's " << area0 << "); dE " << dE << " against "
             << pairing << " (the water's row " << dE_s << " against "
             << r_sea * v_sea << "); v K w " << vKw << " against " << dr
@@ -915,4 +1067,8 @@ TEST_P(OceanDerivatives, ResidualAndTangentByDifferences) {
             << "; its column " << column << " against " << d_column << "\n";
 }
 
-INSTANTIATE_TEST_SUITE_P(Orders, OceanDerivatives, testing::Values(1, 2));
+INSTANTIATE_TEST_SUITE_P(Orders, OceanDerivatives,
+                         testing::Values(std::make_pair(1, false),
+                                         std::make_pair(2, false),
+                                         std::make_pair(1, true),
+                                         std::make_pair(2, true)));

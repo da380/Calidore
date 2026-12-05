@@ -15,7 +15,9 @@
   first case again with one rank holding the buffer and none of the body.
   And a thin ocean (SetOcean) on the ball, under an ice cap whose mass
   is the ocean's lost: the sea level, the ocean's area and the fields
-  against the serial problem's.
+  against the serial problem's; and the same in a frame that turns at a
+  given rate, where the water's forms have their parts on the
+  displacement.
 */
 
 #include <mpi.h>
@@ -383,7 +385,8 @@ void RunRelabelled(const std::string& label) {
 // the north. In parallel the ocean's forms are assembled on the ball's
 // interior faces and on the body's boundary, on ranks that need not
 // hold both sides.
-void RunOcean(const std::string& label, bool buffer_rank = false) {
+void RunOcean(const std::string& label, bool buffer_rank = false,
+              bool turning = false) {
   Mesh smesh("../data/ball_buffer_coarse_3d.msh", 1, 1);
   Array<int> body_attr({1}), buffer_attr({2});
   Vector lo, hi;
@@ -407,6 +410,7 @@ void RunOcean(const std::string& label, bool buffer_rank = false) {
   FunctionCoefficient depth(
       [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
   ConstantCoefficient gravity(g);
+  CentrifugalSpatialPotential psi(3, Vector({0.2, 0.1, 0.8}));
 
   double u_ref = 0.0, z_ref = 0.0, sea_ref = 0.0, area_ref = 0.0;
   int iterations_ref = 0;
@@ -421,6 +425,9 @@ void RunOcean(const std::string& label, bool buffer_rank = false) {
     surface[body.bdr_attributes.Max() - 1] = 1;
     NonlinearSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
                                            law, rho, kG, kDtNDegree);
+    if (turning) {
+      serial.SetAppliedPotential(psi);
+    }
     serial.SetSurfaceLoad(ice, surface);
     serial.SetOcean(depth, gravity, 0.4, surface);
     serial.Options().refresh_contraction = 0.0;
@@ -457,6 +464,9 @@ void RunOcean(const std::string& label, bool buffer_rank = false) {
   surface[body.bdr_attributes.Max() - 1] = 1;
   NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
                                           law, rho, kG, kDtNDegree);
+  if (turning) {
+    problem.SetAppliedPotential(psi);
+  }
   problem.SetSurfaceLoad(ice, surface);
   problem.SetOcean(depth, gravity, 0.4, surface);
   problem.Options().refresh_contraction = 0.0;
@@ -499,8 +509,11 @@ int main(int argc, char* argv[]) {
     RunCase(1, "o1, a rank with the buffer alone", true);
   }
   RunOcean("a thin ocean");
+  RunOcean("a thin ocean in a turning frame", false, true);
   if (Mpi::WorldSize() > 1) {
     RunOcean("a thin ocean, a rank with the buffer alone", true);
+    RunOcean("a thin ocean in a turning frame, a rank with the buffer alone",
+             true, true);
   }
 
   if (Mpi::Root()) {

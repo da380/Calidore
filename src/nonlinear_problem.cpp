@@ -421,82 +421,120 @@ void NonlinearSelfGravitatingProblem::SetPotentialLoad(
 
 namespace {
 
-// The thin ocean's densities on the surface at a state. With b the
-// depth of the sea floor below the reference's sea level, g the normal
-// gravity and s = (dgamma - dzeta) / g the rise of the sea surface
-// against the solid's:
-//   Change    rho_w [(b + s)_+ - b_+]      the water's change, a load
-//   Weight    rho_w H(b + s) / g           the ocean's weight, at the
-//                                          state's ocean function
-//   Energy    rho_w g [(b + s)_+^2 / 2 - b_+^2 / 2 - b_+ s]
-//   Function  H(b + s)
-// The potential is read from the field of the mesh the point is on, the
-// ball's or the body's.
+// The column of ice and water over a point of the surface, at a state.
+// With b the depth of the sea floor below the reference's sea level, g
+// the normal gravity, sigma0 and sigma the ice's mass per unit area in
+// the reference and now, and
+//   s = (dgamma - dzeta - dpsi) / g
+// the rise of the sea surface against the solid's (dpsi the change of
+// an applied potential at the particle's place, from the reference's
+// at the reference's), the depth is d = b + s and the ice floats where
+// rho_w d > sigma. The column's mass is the heavier of the ice and of
+// water of the whole depth,
+//   lambda = max(sigma, rho_w d_+),    lambda0 = max(sigma0, rho_w b_+).
+//   Change           lambda - lambda0      the load, and the mass's row
+//   Weight           rho_w / g where the column holds water, else 0
+//   Function         1 where the column holds water, else 0
+//   Column           lambda
+//   ReferenceColumn  lambda0
+//   Energy           Lambda(d; sigma) - Lambda(b; sigma0) - lambda0 g s
+//                    - lambda0 [dpsi - grad psi0 . u],
+//                    Lambda(d; sigma) = g [sigma d
+//                                          + rho_w (d - sigma / rho_w)_+^2 / 2]
+// On the body's boundary elements; the potential by the element's own
+// dofs.
+struct OceanData {
+  Coefficient* depth = nullptr;
+  Coefficient* gravity = nullptr;
+  Coefficient* ice_reference = nullptr;
+  Coefficient* ice = nullptr;
+  real_t rho_w = 0.0;
+  const GridFunction* zeta = nullptr;
+  const GridFunction* zeta0 = nullptr;
+  const real_t* gamma = nullptr;
+  const SpatialPotential* applied = nullptr;
+  const SpatialPotential* applied_reference = nullptr;
+  Diffeomorphism* map = nullptr;
+  Diffeomorphism* base_map = nullptr;
+};
+
 class OceanCoefficient : public Coefficient {
  public:
-  enum class Kind { Change, Weight, Energy, Function };
-  OceanCoefficient(Kind kind, Coefficient& depth, Coefficient& gravity,
-                   real_t rho_w, const GridFunction& zeta_ball,
-                   const GridFunction& zeta0_ball,
-                   const GridFunction& zeta_body,
-                   const GridFunction& zeta0_body, const real_t& gamma)
-      : kind_(kind),
-        depth_(&depth),
-        gravity_(&gravity),
-        rho_w_(rho_w),
-        zeta_ball_(&zeta_ball),
-        zeta0_ball_(&zeta0_ball),
-        zeta_body_(&zeta_body),
-        zeta0_body_(&zeta0_body),
-        gamma_(&gamma) {}
+  enum class Kind { Change, Weight, Energy, Function, Column, ReferenceColumn };
+  OceanCoefficient(Kind kind, const OceanData& data)
+      : kind_(kind), data_(data) {}
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
-    const bool on_ball = T.mesh == zeta_ball_->FESpace()->GetMesh();
-    MFEM_VERIFY(on_ball || T.mesh == zeta_body_->FESpace()->GetMesh(),
-                "The ocean's coefficient: a point of neither the ball's mesh "
-                "nor the body's.");
-    MFEM_VERIFY(T.ElementType == ElementTransformation::BDR_ELEMENT,
-                "The ocean's coefficient: on boundary elements only.");
-    const GridFunction& zeta = on_ball ? *zeta_ball_ : *zeta_body_;
-    const GridFunction& zeta0 = on_ball ? *zeta0_ball_ : *zeta0_body_;
-    // By the boundary element's own dofs: on the ball's mesh the surface
-    // is an interior face, where a field's value through the face's
-    // transformations is not to be had.
-    const FiniteElementSpace& fes = *zeta.FESpace();
+    const OceanData& o = data_;
+    MFEM_VERIFY(T.mesh == o.zeta->FESpace()->GetMesh() &&
+                    T.ElementType == ElementTransformation::BDR_ELEMENT,
+                "The ocean's coefficient: on the body's boundary elements.");
+    T.SetIntPoint(&ip);
+    const real_t b = o.depth->Eval(T, ip);
+    T.SetIntPoint(&ip);
+    const real_t g = o.gravity->Eval(T, ip);
+    real_t sigma0 = 0.0, sigma = 0.0;
+    if (o.ice_reference) {
+      T.SetIntPoint(&ip);
+      sigma0 = o.ice_reference->Eval(T, ip);
+    }
+    if (o.ice) {
+      T.SetIntPoint(&ip);
+      sigma = o.ice->Eval(T, ip);
+    }
+    const real_t column0 = std::max(sigma0, o.rho_w * std::max(b, real_t(0)));
+    if (kind_ == Kind::ReferenceColumn) {
+      return column0;
+    }
+    const FiniteElementSpace& fes = *o.zeta->FESpace();
     const FiniteElement* fe = fes.GetBE(T.ElementNo);
     fes.GetBdrElementDofs(T.ElementNo, dofs_);
     shape_.SetSize(dofs_.Size());
     fe->CalcShape(ip, shape_);
     real_t change = 0.0;
     for (int i = 0; i < dofs_.Size(); i++) {
-      change += shape_(i) * (zeta(dofs_[i]) - zeta0(dofs_[i]));
+      change += shape_(i) * ((*o.zeta)(dofs_[i]) - (*o.zeta0)(dofs_[i]));
     }
-    T.SetIntPoint(&ip);
-    const real_t b = depth_->Eval(T, ip);
-    T.SetIntPoint(&ip);
-    const real_t g = gravity_->Eval(T, ip);
-    const real_t s = (*gamma_ - change) / g;
-    const real_t wet = std::max(b + s, real_t(0)), was = std::max(b, real_t(0));
+    real_t dpsi = 0.0, linear = 0.0;
+    if (o.applied) {
+      MappedPosition(o.map, T, ip, x_);
+      MappedPosition(o.base_map, T, ip, x0_);
+      dpsi = o.applied->Value(x_) - o.applied_reference->Value(x0_);
+      if (kind_ == Kind::Energy) {
+        o.applied_reference->Gradient(x0_, p0_);
+        x_ -= x0_;
+        linear = p0_ * x_;
+      }
+      T.SetIntPoint(&ip);
+    }
+    const real_t s = (*o.gamma - change - dpsi) / g;
+    const real_t d = b + s;
+    const bool wet = o.rho_w * d > sigma && d > 0.0;
+    const real_t column = wet ? o.rho_w * d : sigma;
     switch (kind_) {
       case Kind::Change:
-        return rho_w_ * (wet - was);
+        return column - column0;
       case Kind::Weight:
-        return b + s > 0.0 ? rho_w_ / g : 0.0;
-      case Kind::Energy:
-        return rho_w_ * g * (0.5 * wet * wet - 0.5 * was * was - was * s);
-      default:
-        return b + s > 0.0 ? 1.0 : 0.0;
+        return wet ? o.rho_w / g : 0.0;
+      case Kind::Function:
+        return wet ? 1.0 : 0.0;
+      case Kind::Column:
+        return column;
+      default: {
+        auto primitive = [&](real_t depth, real_t ice) {
+          const real_t q = std::max(depth - ice / o.rho_w, real_t(0));
+          return g * (ice * depth + 0.5 * o.rho_w * q * q);
+        };
+        return primitive(d, sigma) - primitive(b, sigma0) - column0 * g * s -
+               column0 * (dpsi - linear);
+      }
     }
   }
 
  private:
   Kind kind_;
-  Coefficient* depth_;
-  Coefficient* gravity_;
-  real_t rho_w_;
-  const GridFunction *zeta_ball_, *zeta0_ball_, *zeta_body_, *zeta0_body_;
-  const real_t* gamma_;
+  OceanData data_;
   Array<int> dofs_;
-  Vector shape_;
+  Vector shape_, x_, x0_, p0_;
 };
 
 }  // namespace
@@ -508,13 +546,11 @@ void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
                                                bool balance_load,
                                                real_t added_mass) {
   Mesh* body = fes_u_->GetMesh();
-  Mesh* ball = fes_zeta_->GetMesh();
   MFEM_VERIFY(body->SpaceDimension() == 3,
               "NonlinearSelfGravitatingProblem::SetOcean: three dimensions.");
-  MFEM_VERIFY(!ocean_ && !reference_ready_ && !applied_,
+  MFEM_VERIFY(!ocean_ && !reference_ready_,
               "NonlinearSelfGravitatingProblem::SetOcean: once, before the "
-              "first evaluation, and not with an applied potential or the "
-              "rate of rotation.");
+              "first evaluation.");
   MFEM_VERIFY(surface_marker.Size() == body->bdr_attributes.Max(),
               "SetOcean: the marker is sized to the body's boundary "
               "attributes.");
@@ -525,16 +561,6 @@ void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
   ocean_balance_ = balance_load;
   ocean_added_ = added_mass;
   ocean_marker_ = surface_marker;
-  ocean_parent_marker_.SetSize(ball->bdr_attributes.Max());
-  ocean_parent_marker_ = 0;
-  for (int a = 1; a <= surface_marker.Size(); a++) {
-    if (surface_marker[a - 1]) {
-      MFEM_VERIFY(a <= ocean_parent_marker_.Size(),
-                  "SetOcean: the surface's attribute is not on the ball's "
-                  "mesh.");
-      ocean_parent_marker_[a - 1] = 1;
-    }
-  }
   // One rule for the ocean's forms, here and in the tangent: the
   // integrand has a kink at the shoreline, and the tangent is the
   // residual's derivative where the two sample it alike.
@@ -550,24 +576,63 @@ void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
     // A rank with none of the surface: any rule, never used.
     ocean_rule_ = &IntRules.Get(Geometry::TRIANGLE, 2);
   }
-  // The potential on the body's mesh, where the tangent's border is
-  // assembled.
-  fes_zeta_body_ = detail::MakeFESpace(
-      *fes_u_, const_cast<FiniteElementCollection*>(fes_zeta_->FEColl()));
+  // The potential on the body's mesh, where the ocean's forms are: on
+  // the ball's the surface is an interior face.
+#ifdef MFEM_USE_MPI
+  if (auto* pzeta = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+    auto* sub = dynamic_cast<ParSubMesh*>(body);
+    MFEM_VERIFY(sub, "SetOcean: the body's mesh is a ParSubMesh of the ball's.");
+    fes_zeta_body_ = SubMeshDofInjection::MakeShadowSpace(*pzeta, *sub);
+  } else
+#endif
+  {
+    auto* sub = dynamic_cast<SubMesh*>(body);
+    MFEM_VERIFY(sub, "SetOcean: the body's mesh is a SubMesh of the ball's.");
+    fes_zeta_body_ = SubMeshDofInjection::MakeShadowSpace(*fes_zeta_, *sub);
+  }
+  ocean_injection_ =
+      std::make_unique<SubMeshDofInjection>(*fes_zeta_body_, *fes_zeta_);
   zeta_body_ = detail::MakeGridFunction(fes_zeta_body_.get());
   zeta0_body_ = detail::MakeGridFunction(fes_zeta_body_.get());
   *zeta_body_ = 0.0;
   *zeta0_body_ = 0.0;
+  ocean_none_ = std::make_unique<ConstantCoefficient>(0.0);
+  MakeOceanCoefficients();
+}
+
+void NonlinearSelfGravitatingProblem::SetIce(Coefficient& reference,
+                                             Coefficient& now) {
+  MFEM_VERIFY(ocean_ && !reference_ready_ && !ice_,
+              "NonlinearSelfGravitatingProblem::SetIce: once, after SetOcean "
+              "and before the first evaluation.");
+  ice_reference_ = &reference;
+  ice_ = &now;
+  MakeOceanCoefficients();
+}
+
+void NonlinearSelfGravitatingProblem::MakeOceanCoefficients() {
+  OceanData data;
+  data.depth = ocean_depth_;
+  data.gravity = ocean_gravity_;
+  data.ice_reference = ice_reference_;
+  data.ice = ice_;
+  data.rho_w = rho_w_;
+  data.zeta = zeta_body_.get();
+  data.zeta0 = zeta0_body_.get();
+  data.gamma = &gamma_w_;
+  data.applied = applied_;
+  data.applied_reference = applied_reference_;
+  data.map = map_.get();
+  data.base_map = base_map_;
   auto make = [&](OceanCoefficient::Kind kind) {
-    return std::make_unique<OceanCoefficient>(
-        kind, depth, gravity, rho_w_, *zeta_, *zeta0_, *zeta_body_,
-        *zeta0_body_, gamma_w_);
+    return std::make_unique<OceanCoefficient>(kind, data);
   };
   ocean_change_ = make(OceanCoefficient::Kind::Change);
   ocean_weight_ = make(OceanCoefficient::Kind::Weight);
   ocean_energy_ = make(OceanCoefficient::Kind::Energy);
   ocean_function_ = make(OceanCoefficient::Kind::Function);
-  ocean_none_ = std::make_unique<ConstantCoefficient>(0.0);
+  ocean_column_ = make(OceanCoefficient::Kind::Column);
+  ocean_reference_column_ = make(OceanCoefficient::Kind::ReferenceColumn);
 }
 
 // The integral of a density over the surface, on the ocean's rule, by
@@ -606,7 +671,7 @@ real_t NonlinearSelfGravitatingProblem::OceanArea() {
 
 void NonlinearSelfGravitatingProblem::SetAppliedPotential(
     const SpatialPotential& psi) {
-  MFEM_VERIFY(!ocean_, "SetAppliedPotential: not with the ocean yet.");
+  MFEM_VERIFY(!ocean_, "SetAppliedPotential: before SetOcean.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
               "NonlinearSelfGravitatingProblem::SetAppliedPotential: once, "
               "before SetProfileFluid and the first evaluation.");
@@ -620,7 +685,7 @@ void NonlinearSelfGravitatingProblem::SetRotation(
   MFEM_VERIFY(dim == 3 && angular_velocity.Size() == 3,
               "NonlinearSelfGravitatingProblem::SetRotation: three "
               "dimensions.");
-  MFEM_VERIFY(!ocean_, "SetRotation: not with the ocean yet.");
+  MFEM_VERIFY(!ocean_, "SetRotation: before SetOcean.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
               "NonlinearSelfGravitatingProblem::SetRotation: once, in place "
               "of SetAppliedPotential, before SetProfileFluid and the first "
@@ -802,6 +867,27 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
       }
     }
   }
+  if (ocean_) {
+    // The column of ice and water, by its whole mass: the state's with
+    // the load, the reference's without.
+    Coefficient& column = with_load && !ocean_at_reference_
+                              ? *ocean_column_
+                              : *ocean_reference_column_;
+    for (auto be = 0; be < mesh->GetNBE(); be++) {
+      if (!ocean_marker_[mesh->GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = mesh->GetBdrElementTransformation(be);
+      for (auto q = 0; q < ocean_rule_->GetNPoints(); q++) {
+        const auto& ip = ocean_rule_->IntPoint(q);
+        T->SetIntPoint(&ip);
+        const real_t held = column.Eval(*T, ip);
+        MappedPosition(map_.get(), *T, ip, x);
+        T->SetIntPoint(&ip);
+        add(ip.weight * T->Weight() * held);
+      }
+    }
+  }
   Mesh* ball = fes_zeta_->GetMesh();
   for (int r = 0; r < static_cast<int>(fluids_.size()); r++) {
     const StratifiedProfile* stratified = fluid_stratified_[r].profile.get();
@@ -847,6 +933,7 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
 // rate's rows there, which is dropped with the reference's other terms.
 void NonlinearSelfGravitatingProblem::ReferenceSpin() {
   const Vector kept(Omega_), kept_centre(centre_);
+  ocean_at_reference_ = true;
   Omega_ = spin_reference_->AngularVelocity();
   centre_ = 0.0;
   spin_psi_->SetAngularVelocity(Omega_);
@@ -874,6 +961,7 @@ void NonlinearSelfGravitatingProblem::ReferenceSpin() {
   }
   Vector unused;
   SpinMoments(unused, true, &spin_mass_);
+  ocean_at_reference_ = false;
   Omega_ = kept;
   centre_ = kept_centre;
   spin_psi_->SetAngularVelocity(Omega_);
@@ -1287,10 +1375,8 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
                            static_cast<ParGridFunction&>(*zeta_complement_));
     }
     if (ocean_) {
-      ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta_),
-                           static_cast<ParGridFunction&>(*zeta_body_));
-      ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta0_),
-                           static_cast<ParGridFunction&>(*zeta0_body_));
+      ocean_injection_->MultTranspose(*zeta_, *zeta_body_);
+      ocean_injection_->MultTranspose(*zeta0_, *zeta0_body_);
     }
     return;
   }
@@ -1303,8 +1389,8 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
     SubMesh::Transfer(*zeta_, *zeta_complement_);
   }
   if (ocean_) {
-    SubMesh::Transfer(*zeta_, *zeta_body_);
-    SubMesh::Transfer(*zeta0_, *zeta0_body_);
+    ocean_injection_->MultTranspose(*zeta_, *zeta_body_);
+    ocean_injection_->MultTranspose(*zeta0_, *zeta0_body_);
   }
 }
 
@@ -1341,7 +1427,22 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
     } else {
       linear->SetAppliedPotential(*applied_);
     }
-    if (sigma_) {
+    if (ocean_) {
+      // The column of ice and water is a mass on the surface, with the
+      // load where there is one, on the ocean's rule.
+      if (sigma_ && !ocean_surface_mass_) {
+        for (int a = 0; a < ocean_marker_.Size(); a++) {
+          MFEM_VERIFY(ocean_marker_[a] == surface_marker_[a],
+                      "With an applied potential the surface load and the "
+                      "ocean are on the same boundary.");
+        }
+        ocean_surface_mass_ =
+            std::make_unique<SumCoefficient>(*sigma_, *ocean_column_);
+      }
+      linear->SetAppliedPotentialSurfaceMass(
+          ocean_surface_mass_ ? *ocean_surface_mass_ : *ocean_column_,
+          ocean_marker_, ocean_rule_);
+    } else if (sigma_) {
       linear->SetAppliedPotentialSurfaceMass(*sigma_, surface_marker_);
     }
   }
@@ -1381,6 +1482,7 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
       // The ocean's second variation: the water load at the state's
       // ocean function, on the ocean's rule.
       linear->SetWaterRule(ocean_rule_);
+      linear->SetWaterOnBody();
       linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
     }
     linear->SetRelTol(options_.linear_rel_tol);
@@ -1397,6 +1499,7 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
   }
   if (with_ocean) {
     linear->SetWaterRule(ocean_rule_);
+    linear->SetWaterOnBody();
     linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
   }
   linear->SetRelTol(options_.linear_rel_tol);
@@ -1561,15 +1664,34 @@ void NonlinearSelfGravitatingProblem::StateResidual(
   if (ocean_) {
     // The water's change as a mass on the surface, on the potential's
     // row; and the water's own row, its mass conserved.
-    auto change = detail::MakeLinearForm(fes_zeta_);
+    auto change = detail::MakeLinearForm(fes_zeta_body_.get());
     auto* integrator = new BoundaryLFIntegrator(*ocean_change_);
     integrator->SetIntRule(ocean_rule_);
-    change->AddBoundaryIntegrator(integrator, ocean_parent_marker_);
+    change->AddBoundaryIntegrator(integrator, ocean_marker_);
     change->Assemble();
-    Vector on_true;
-    ToTrue(*fes_zeta_, *change, on_true);
+    Vector on_ball(fes_zeta_->GetVSize()), on_true;
+    ocean_injection_->Mult(*change, on_ball);
+    ToTrue(*fes_zeta_, on_ball, on_true);
     r_zeta += on_true;
     sea_residual_ = ocean_mass_ - OceanIntegral(*ocean_change_);
+    if (applied_) {
+      // The column's weight in the applied potential, at its place,
+      // less the reference's at the reference's.
+      const int dim = fes_u_->GetMesh()->SpaceDimension();
+      SpatialPotentialGradientCoefficient at_state(
+          dim, *applied_, map_.get(), ocean_column_.get());
+      SpatialPotentialGradientCoefficient at_reference(
+          dim, *applied_reference_, base_map_, ocean_reference_column_.get());
+      VectorSumCoefficient weight(at_state, at_reference, 1.0, -1.0);
+      auto form = detail::MakeLinearForm(fes_u_);
+      auto* pull = new VectorBoundaryLFIntegrator(weight);
+      pull->SetIntRule(ocean_rule_);
+      form->AddBoundaryIntegrator(pull, ocean_marker_);
+      form->Assemble();
+      Vector on_u;
+      ToTrue(*fes_u_, *form, on_u);
+      r_u += on_u;
+    }
   }
 }
 
