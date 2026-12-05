@@ -419,8 +419,194 @@ void NonlinearSelfGravitatingProblem::SetPotentialLoad(
   potential_flux_ = flux;
 }
 
+namespace {
+
+// The thin ocean's densities on the surface at a state. With b the
+// depth of the sea floor below the reference's sea level, g the normal
+// gravity and s = (dgamma - dzeta) / g the rise of the sea surface
+// against the solid's:
+//   Change    rho_w [(b + s)_+ - b_+]      the water's change, a load
+//   Weight    rho_w H(b + s) / g           the ocean's weight, at the
+//                                          state's ocean function
+//   Energy    rho_w g [(b + s)_+^2 / 2 - b_+^2 / 2 - b_+ s]
+//   Function  H(b + s)
+// The potential is read from the field of the mesh the point is on, the
+// ball's or the body's.
+class OceanCoefficient : public Coefficient {
+ public:
+  enum class Kind { Change, Weight, Energy, Function };
+  OceanCoefficient(Kind kind, Coefficient& depth, Coefficient& gravity,
+                   real_t rho_w, const GridFunction& zeta_ball,
+                   const GridFunction& zeta0_ball,
+                   const GridFunction& zeta_body,
+                   const GridFunction& zeta0_body, const real_t& gamma)
+      : kind_(kind),
+        depth_(&depth),
+        gravity_(&gravity),
+        rho_w_(rho_w),
+        zeta_ball_(&zeta_ball),
+        zeta0_ball_(&zeta0_ball),
+        zeta_body_(&zeta_body),
+        zeta0_body_(&zeta0_body),
+        gamma_(&gamma) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    const bool on_ball = T.mesh == zeta_ball_->FESpace()->GetMesh();
+    MFEM_VERIFY(on_ball || T.mesh == zeta_body_->FESpace()->GetMesh(),
+                "The ocean's coefficient: a point of neither the ball's mesh "
+                "nor the body's.");
+    MFEM_VERIFY(T.ElementType == ElementTransformation::BDR_ELEMENT,
+                "The ocean's coefficient: on boundary elements only.");
+    const GridFunction& zeta = on_ball ? *zeta_ball_ : *zeta_body_;
+    const GridFunction& zeta0 = on_ball ? *zeta0_ball_ : *zeta0_body_;
+    // By the boundary element's own dofs: on the ball's mesh the surface
+    // is an interior face, where a field's value through the face's
+    // transformations is not to be had.
+    const FiniteElementSpace& fes = *zeta.FESpace();
+    const FiniteElement* fe = fes.GetBE(T.ElementNo);
+    fes.GetBdrElementDofs(T.ElementNo, dofs_);
+    shape_.SetSize(dofs_.Size());
+    fe->CalcShape(ip, shape_);
+    real_t change = 0.0;
+    for (int i = 0; i < dofs_.Size(); i++) {
+      change += shape_(i) * (zeta(dofs_[i]) - zeta0(dofs_[i]));
+    }
+    T.SetIntPoint(&ip);
+    const real_t b = depth_->Eval(T, ip);
+    T.SetIntPoint(&ip);
+    const real_t g = gravity_->Eval(T, ip);
+    const real_t s = (*gamma_ - change) / g;
+    const real_t wet = std::max(b + s, real_t(0)), was = std::max(b, real_t(0));
+    switch (kind_) {
+      case Kind::Change:
+        return rho_w_ * (wet - was);
+      case Kind::Weight:
+        return b + s > 0.0 ? rho_w_ / g : 0.0;
+      case Kind::Energy:
+        return rho_w_ * g * (0.5 * wet * wet - 0.5 * was * was - was * s);
+      default:
+        return b + s > 0.0 ? 1.0 : 0.0;
+    }
+  }
+
+ private:
+  Kind kind_;
+  Coefficient* depth_;
+  Coefficient* gravity_;
+  real_t rho_w_;
+  const GridFunction *zeta_ball_, *zeta0_ball_, *zeta_body_, *zeta0_body_;
+  const real_t* gamma_;
+  Array<int> dofs_;
+  Vector shape_;
+};
+
+}  // namespace
+
+void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
+                                               Coefficient& gravity,
+                                               real_t water_density,
+                                               const Array<int>& surface_marker,
+                                               bool balance_load,
+                                               real_t added_mass) {
+  Mesh* body = fes_u_->GetMesh();
+  Mesh* ball = fes_zeta_->GetMesh();
+  MFEM_VERIFY(body->SpaceDimension() == 3,
+              "NonlinearSelfGravitatingProblem::SetOcean: three dimensions.");
+  MFEM_VERIFY(!ocean_ && !reference_ready_ && !applied_,
+              "NonlinearSelfGravitatingProblem::SetOcean: once, before the "
+              "first evaluation, and not with an applied potential or the "
+              "rate of rotation.");
+  MFEM_VERIFY(surface_marker.Size() == body->bdr_attributes.Max(),
+              "SetOcean: the marker is sized to the body's boundary "
+              "attributes.");
+  ocean_ = true;
+  ocean_depth_ = &depth;
+  ocean_gravity_ = &gravity;
+  rho_w_ = water_density;
+  ocean_balance_ = balance_load;
+  ocean_added_ = added_mass;
+  ocean_marker_ = surface_marker;
+  ocean_parent_marker_.SetSize(ball->bdr_attributes.Max());
+  ocean_parent_marker_ = 0;
+  for (int a = 1; a <= surface_marker.Size(); a++) {
+    if (surface_marker[a - 1]) {
+      MFEM_VERIFY(a <= ocean_parent_marker_.Size(),
+                  "SetOcean: the surface's attribute is not on the ball's "
+                  "mesh.");
+      ocean_parent_marker_[a - 1] = 1;
+    }
+  }
+  // One rule for the ocean's forms, here and in the tangent: the
+  // integrand has a kink at the shoreline, and the tangent is the
+  // residual's derivative where the two sample it alike.
+  ocean_rule_ = nullptr;
+  for (int be = 0; be < body->GetNBE(); be++) {
+    if (surface_marker[body->GetBdrAttribute(be) - 1]) {
+      ocean_rule_ = &IntRules.Get(body->GetBdrElementGeometry(be),
+                                  2 * fes_zeta_->GetMaxElementOrder() + 2);
+      break;
+    }
+  }
+  if (!ocean_rule_) {
+    // A rank with none of the surface: any rule, never used.
+    ocean_rule_ = &IntRules.Get(Geometry::TRIANGLE, 2);
+  }
+  // The potential on the body's mesh, where the tangent's border is
+  // assembled.
+  fes_zeta_body_ = detail::MakeFESpace(
+      *fes_u_, const_cast<FiniteElementCollection*>(fes_zeta_->FEColl()));
+  zeta_body_ = detail::MakeGridFunction(fes_zeta_body_.get());
+  zeta0_body_ = detail::MakeGridFunction(fes_zeta_body_.get());
+  *zeta_body_ = 0.0;
+  *zeta0_body_ = 0.0;
+  auto make = [&](OceanCoefficient::Kind kind) {
+    return std::make_unique<OceanCoefficient>(
+        kind, depth, gravity, rho_w_, *zeta_, *zeta0_, *zeta_body_,
+        *zeta0_body_, gamma_w_);
+  };
+  ocean_change_ = make(OceanCoefficient::Kind::Change);
+  ocean_weight_ = make(OceanCoefficient::Kind::Weight);
+  ocean_energy_ = make(OceanCoefficient::Kind::Energy);
+  ocean_function_ = make(OceanCoefficient::Kind::Function);
+  ocean_none_ = std::make_unique<ConstantCoefficient>(0.0);
+}
+
+// The integral of a density over the surface, on the ocean's rule, by
+// the body's boundary elements.
+real_t NonlinearSelfGravitatingProblem::OceanIntegral(Coefficient& density) {
+  Mesh* body = fes_u_->GetMesh();
+  real_t sum = 0.0;
+  for (int be = 0; be < body->GetNBE(); be++) {
+    if (!ocean_marker_[body->GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = body->GetBdrElementTransformation(be);
+    for (int q = 0; q < ocean_rule_->GetNPoints(); q++) {
+      const IntegrationPoint& ip = ocean_rule_->IntPoint(q);
+      T->SetIntPoint(&ip);
+      const real_t value = density.Eval(*T, ip);
+      T->SetIntPoint(&ip);
+      sum += ip.weight * T->Weight() * value;
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  return sum;
+}
+
+real_t NonlinearSelfGravitatingProblem::OceanArea() {
+  MFEM_VERIFY(ocean_, "OceanArea: SetOcean first.");
+  EnsureReference();
+  SyncFields();
+  return OceanIntegral(*ocean_function_);
+}
+
 void NonlinearSelfGravitatingProblem::SetAppliedPotential(
     const SpatialPotential& psi) {
+  MFEM_VERIFY(!ocean_, "SetAppliedPotential: not with the ocean yet.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
               "NonlinearSelfGravitatingProblem::SetAppliedPotential: once, "
               "before SetProfileFluid and the first evaluation.");
@@ -434,6 +620,7 @@ void NonlinearSelfGravitatingProblem::SetRotation(
   MFEM_VERIFY(dim == 3 && angular_velocity.Size() == 3,
               "NonlinearSelfGravitatingProblem::SetRotation: three "
               "dimensions.");
+  MFEM_VERIFY(!ocean_, "SetRotation: not with the ocean yet.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
               "NonlinearSelfGravitatingProblem::SetRotation: once, in place "
               "of SetAppliedPotential, before SetProfileFluid and the first "
@@ -1099,6 +1286,12 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
       ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta_),
                            static_cast<ParGridFunction&>(*zeta_complement_));
     }
+    if (ocean_) {
+      ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta_),
+                           static_cast<ParGridFunction&>(*zeta_body_));
+      ParSubMesh::Transfer(static_cast<ParGridFunction&>(*zeta0_),
+                           static_cast<ParGridFunction&>(*zeta0_body_));
+    }
     return;
   }
 #endif
@@ -1109,10 +1302,15 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
   if (zeta_complement_) {
     SubMesh::Transfer(*zeta_, *zeta_complement_);
   }
+  if (ocean_) {
+    SubMesh::Transfer(*zeta_, *zeta_body_);
+    SubMesh::Transfer(*zeta0_, *zeta0_body_);
+  }
 }
 
 std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem>
-NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
+NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
+                                           bool with_ocean) {
   // With fluids the reference's potential is the one given; without, the
   // linear class's own.
   Coefficient* background =
@@ -1179,6 +1377,12 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
     for (const auto& region : soft_regions_) {
       linear->AddSoftRegionMotions(region);
     }
+    if (with_ocean) {
+      // The ocean's second variation: the water load at the state's
+      // ocean function, on the ocean's rule.
+      linear->SetWaterRule(ocean_rule_);
+      linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
+    }
     linear->SetRelTol(options_.linear_rel_tol);
     return linear;
   }
@@ -1190,6 +1394,10 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
 #endif
   {
     linear->SetPrescribedVacuumExtension(*fes_buffer_, *extension_);
+  }
+  if (with_ocean) {
+    linear->SetWaterRule(ocean_rule_);
+    linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
   }
   linear->SetRelTol(options_.linear_rel_tol);
   return linear;
@@ -1210,6 +1418,19 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
   }
   reference->AssembleForce(0.0);
   load_zeta_ = reference->PotentialForce();
+  if (ocean_) {
+    // What the water gains: what the load takes from it, as the load's
+    // own assembly integrates it (the load's vector is -int sigma chi,
+    // and the shape functions sum to one); or what is given.
+    ocean_mass_ = ocean_added_;
+    if (ocean_balance_ && sigma_) {
+      auto one = detail::MakeGridFunction(fes_zeta_);
+      *one = 1.0;
+      auto ones = Vector(fes_zeta_->GetTrueVSize());
+      one->GetTrueDofs(ones);
+      ocean_mass_ = Dot(ones, load_zeta_);
+    }
+  }
   if (potential_source_ || potential_flux_) {
     auto load = detail::MakeLinearForm(fes_zeta_);
     if (potential_source_) {
@@ -1337,6 +1558,19 @@ void NonlinearSelfGravitatingProblem::StateResidual(
   } else if (r_gamma) {
     r_gamma->SetSize(0);
   }
+  if (ocean_) {
+    // The water's change as a mass on the surface, on the potential's
+    // row; and the water's own row, its mass conserved.
+    auto change = detail::MakeLinearForm(fes_zeta_);
+    auto* integrator = new BoundaryLFIntegrator(*ocean_change_);
+    integrator->SetIntRule(ocean_rule_);
+    change->AddBoundaryIntegrator(integrator, ocean_parent_marker_);
+    change->Assemble();
+    Vector on_true;
+    ToTrue(*fes_zeta_, *change, on_true);
+    r_zeta += on_true;
+    sea_residual_ = ocean_mass_ - OceanIntegral(*ocean_change_);
+  }
 }
 
 void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta) {
@@ -1401,6 +1635,9 @@ real_t NonlinearSelfGravitatingProblem::Energy() {
     unused = 0.0;
     AppliedTerms(unused, &energy);
   }
+  if (ocean_) {
+    energy += gamma_w_ * ocean_mass_ - OceanIntegral(*ocean_energy_);
+  }
   if (spin_) {
     // h |Omega|, with what the reference leaves of the rate's rows and
     // of the centre's, and the term that holds the centre along the
@@ -1423,7 +1660,7 @@ LinearQuasiStaticReferentialSelfGravitatingProblem&
 NonlinearSelfGravitatingProblem::Tangent() {
   EnsureReference();
   SyncFields();
-  tangent_ = NewLinear(false, !fluids_.empty());
+  tangent_ = NewLinear(false, !fluids_.empty(), ocean_);
   return *tangent_;
 }
 
@@ -1449,7 +1686,8 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     if (refresh) {
       // With fluids the tangent is a problem of its own, with their
       // terms; the residual's gravity parts are read from one without.
-      tangent_ = with_fluid ? NewLinear(false, true) : std::move(at);
+      tangent_ = with_fluid || ocean_ ? NewLinear(false, with_fluid, ocean_)
+                                      : std::move(at);
       tangents_++;
     }
     r_u.Neg();
@@ -1472,6 +1710,10 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     }
     tangent_->ResetSolution();
     tangent_->AssembleForce(0.0);
+    if (ocean_) {
+      // After the assembly, which gives the row the data load's integral.
+      tangent_->SetWaterBorderLoad(-sea_residual_);
+    }
     tangent_->AddForce(force);
     tangent_->AddPotentialForce(r_zeta);
     if (!tangent_->Solve()) {
@@ -1505,6 +1747,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     *zeta_ += tangent_->Potential();
     if (with_fluid) {
       gamma_ += tangent_->ProfileFluidShifts();
+    }
+    if (ocean_) {
+      gamma_w_ += tangent_->UniformPotentialTerm();
     }
     if (spin_) {
       Omega_ += tangent_->SpinChange();

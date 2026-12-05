@@ -13,6 +13,9 @@
   not the reference; the reference as the solution without a load; and
   a relabelled disc under every kind of load. On more than one rank, the
   first case again with one rank holding the buffer and none of the body.
+  And a thin ocean (SetOcean) on the ball, under an ice cap whose mass
+  is the ocean's lost: the sea level, the ocean's area and the fields
+  against the serial problem's.
 */
 
 #include <mpi.h>
@@ -375,6 +378,114 @@ void RunRelabelled(const std::string& label) {
   Check(RelErr(L2Norm(dz), z_ref), 1e-6, label + " |zeta - zeta0|");
 }
 
+// A thin ocean on the homogeneous ball: an ice cap in the north whose
+// mass is the ocean's lost, a sea floor that slopes from the south to
+// the north. In parallel the ocean's forms are assembled on the ball's
+// interior faces and on the body's boundary, on ranks that need not
+// hold both sides.
+void RunOcean(const std::string& label, bool buffer_rank = false) {
+  Mesh smesh("../data/ball_buffer_coarse_3d.msh", 1, 1);
+  Array<int> body_attr({1}), buffer_attr({2});
+  Vector lo, hi;
+  smesh.GetBoundingBox(lo, hi);
+  const double r_out = hi.Normlinf();
+  H1_FECollection fec(1, 3);
+  ConstantCoefficient rho(kRho), lambda(kLambda), mu(kMu);
+  IsotropicElasticTensorCoefficient Xi(3, lambda, mu);
+  MatrixFunctionCoefficient T0(3, [](const Vector& x, DenseMatrix& S) {
+    S.SetSize(3);
+    S = 0.0;
+    const double p =
+        2.0 / 3.0 * std::numbers::pi * kG * kRho * kRho * (1.0 - x * x);
+    S(0, 0) = S(1, 1) = S(2, 2) = -p;
+  });
+  QuadraticMaterialLaw law(3, Xi, &T0);
+  const double g = 4.0 * std::numbers::pi / 3.0 * kG * kRho;
+  FunctionCoefficient ice([](const Vector& x) {
+    return 0.012 * std::exp(-8.0 * (1.0 - x[2] / x.Norml2()));
+  });
+  FunctionCoefficient depth(
+      [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
+  ConstantCoefficient gravity(g);
+
+  double u_ref = 0.0, z_ref = 0.0, sea_ref = 0.0, area_ref = 0.0;
+  int iterations_ref = 0;
+  {
+    SubMesh body(SubMesh::CreateFromDomain(smesh, body_attr));
+    SubMesh buffer(SubMesh::CreateFromDomain(smesh, buffer_attr));
+    FiniteElementSpace fes_u(&body, &fec, 3), fes_zeta(&smesh, &fec);
+    FiniteElementSpace fes_buffer(&buffer, &fec, 3);
+    auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+    Array<int> surface(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+    NonlinearSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                           law, rho, kG, kDtNDegree);
+    serial.SetSurfaceLoad(ice, surface);
+    serial.SetOcean(depth, gravity, 0.4, surface);
+    serial.Options().refresh_contraction = 0.0;
+    Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
+    u_ref = L2Norm(serial.Displacement());
+    GridFunction dz(serial.Potential());
+    dz -= serial.ReferencePotential();
+    z_ref = L2Norm(dz);
+    sea_ref = serial.SeaLevel();
+    area_ref = serial.OceanArea();
+    iterations_ref = serial.Iterations();
+  }
+
+  Array<int> partitioning;
+  if (buffer_rank) {
+    const int ranks = Mpi::WorldSize();
+    partitioning.SetSize(smesh.GetNE());
+    int next = 0;
+    for (int e = 0; e < smesh.GetNE(); e++) {
+      partitioning[e] = smesh.GetAttribute(e) == 2
+                            ? ranks - 1
+                            : (next++ * (ranks - 1)) / smesh.GetNE();
+    }
+  }
+  ParMesh pmesh(MPI_COMM_WORLD, smesh,
+                buffer_rank ? partitioning.GetData() : nullptr);
+  ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, body_attr));
+  ParSubMesh buffer(ParSubMesh::CreateFromDomain(pmesh, buffer_attr));
+  ParFiniteElementSpace fes_u(&body, &fec, 3), fes_zeta(&pmesh, &fec);
+  ParFiniteElementSpace fes_buffer(&buffer, &fec, 3);
+  auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+  Array<int> surface(body.bdr_attributes.Max());
+  surface = 0;
+  surface[body.bdr_attributes.Max() - 1] = 1;
+  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                          law, rho, kG, kDtNDegree);
+  problem.SetSurfaceLoad(ice, surface);
+  problem.SetOcean(depth, gravity, 0.4, surface);
+  problem.Options().refresh_contraction = 0.0;
+  Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
+  Vector r_u, r_zeta;
+  problem.Residual(r_u, r_zeta);
+  Check(RelErr(problem.SeaLevel(), sea_ref), 1e-8, label + " the sea level");
+  // On every rank: the area is a sum over them all.
+  const double area = problem.OceanArea();
+  Check(RelErr(area, area_ref), 1e-8, label + " the ocean's area");
+  Check(std::abs(problem.SeaResidual()) / (0.4 * area_ref * 0.03), 1e-10,
+        label + " the water's mass is kept");
+  Check(problem.Iterations() == iterations_ref ? 0.0 : 1.0, 0.0,
+        label + " iterations");
+  ParGridFunction dz(static_cast<ParGridFunction&>(problem.Potential()));
+  dz -= problem.ReferencePotential();
+  // The potential at the particles: no rigid motion of the whole
+  // changes it; the displacement's norm feels the second-order one the
+  // two solves differ by.
+  Check(RelErr(L2Norm(dz), z_ref), 1e-6, label + " |zeta - zeta0|");
+  Check(RelErr(L2Norm(problem.Displacement()), u_ref), 1e-5, label + " |u|");
+  if (Mpi::Root()) {
+    std::cout << label << ": the sea surface's change over g "
+              << problem.SeaLevel() / g << " (serial " << sea_ref / g
+              << "), the ocean's area " << area << " ("
+              << area_ref << "), " << problem.Iterations() << " iterations\n";
+  }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -386,6 +497,10 @@ int main(int argc, char* argv[]) {
   RunRelabelled("relabelled");
   if (Mpi::WorldSize() > 1) {
     RunCase(1, "o1, a rank with the buffer alone", true);
+  }
+  RunOcean("a thin ocean");
+  if (Mpi::WorldSize() > 1) {
+    RunOcean("a thin ocean, a rank with the buffer alone", true);
   }
 
   if (Mpi::Root()) {

@@ -2905,6 +2905,10 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetWaterLoad(
               "first; the water terms then compose on the same bordered "
               "elimination.");
   MFEM_VERIFY(!sea_enabled_, "SetWaterLoad: already set.");
+  MFEM_VERIFY(!applied_ && !spin_enabled_,
+              "SetWaterLoad: not with an applied potential or the rate of "
+              "rotation as an unknown yet (the ocean's weight would be in "
+              "the geopotential).");
   MFEM_VERIFY(dim_ == 3,
               "SetWaterLoad: the sea-level equation is 3-D only (a 2-D "
               "ocean is not supported, and the 2-D compatibility "
@@ -2948,8 +2952,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterZetaMass() {
     sea_coefs_.push_back(std::move(mwj));
   }
   sea_zz_form_ = detail::MakeBilinearForm(fes_zeta_);
-  sea_zz_form_->AddBoundaryIntegrator(new MassIntegrator(*mass_coef),
-                                      parent_marker);
+  auto* boundary_mass = new MassIntegrator(*mass_coef);
+  if (sea_rule_) {
+    boundary_mass->SetIntRule(sea_rule_);
+  }
+  sea_zz_form_->AddBoundaryIntegrator(boundary_mass, parent_marker);
   sea_zz_form_->Assemble();
   Array<int> empty;
   sea_zz_form_->FormSystemMatrix(empty, S_sea_);
@@ -2958,8 +2965,12 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterZetaMass() {
   // because operator_dirty_ is set.
   // With the eliminated-fluid glue the base already carries the fluid
   // mass term: the water boundary mass stacks on A_zeta + M_F.
+  // And with profile fluids on the potential's block with their term.
   const Operator* sea_base =
-      glue_set_ ? static_cast<const Operator*>(A_zeta_glue_.get()) : A_zeta_;
+      glue_set_ ? static_cast<const Operator*>(A_zeta_glue_.get())
+      : profile_enabled_
+          ? static_cast<const Operator*>(A_zeta_profile_.get())
+          : A_zeta_;
   A_zeta_sea_ = std::make_unique<SumOperator>(const_cast<Operator*>(sea_base),
                                               1.0, S_sea_.Ptr(), 1.0, false,
                                               false);
@@ -2979,7 +2990,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildWaterBorder() {
   }
   auto lf =
       detail::MakeLinearForm(ball_wide_ ? fes_zeta_ : shadow_zeta_.get());
-  lf->AddBoundaryIntegrator(new BoundaryLFIntegrator(*w), sea_marker_);
+  auto* border = new BoundaryLFIntegrator(*w);
+  if (sea_rule_) {
+    border->SetIntRule(sea_rule_);
+  }
+  lf->AddBoundaryIntegrator(border, sea_marker_);
   lf->Assemble();
   if (ball_wide_) {
     ToTrueDofs(*fes_zeta_, *lf, sea_czeta_);
@@ -5106,7 +5121,8 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   // their block against the fluids'.
   const int nf = profile_enabled_ ? profile_Db_.Height() : 0;
   const int nq = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
-  const int np = nf + nq;
+  const int ns = sea_enabled_ ? 1 : 0;  // the water's, last
+  const int np = nf + nq + ns;
   if (spin_enabled_) {
     BuildSpinBorder();
   }
@@ -5115,6 +5131,16 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   D = 0.0;
   Vector r(np), s(np);
   r = 0.0;
+  Vector no_u;
+  if (sea_enabled_) {
+    // The water's column has no part in the displacement.
+    no_u.SetSize(B.Size());
+    no_u = 0.0;
+    cols_u[nf + nq].MakeRef(no_u, 0, no_u.Size());
+    cols_z[nf + nq].MakeRef(sea_czeta_, 0, sea_czeta_.Size());
+    D(nf + nq, nf + nq) = -sea_m_;
+    r[nf + nq] = sea_load_set_ ? sea_load_ : sea_Sd_;
+  }
   for (int k = 0; k < nf; k++) {
     cols_u[k].MakeRef(profile_col_u_[k], 0, profile_col_u_[k].Size());
     cols_z[k].MakeRef(profile_col_z_[k], 0, profile_col_z_[k].Size());
@@ -5202,6 +5228,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   for (int k = 0; k < nq; k++) {
     (k < 3 ? spin_omega_[k] : spin_centre_[k - 3]) = y[nf + k];
   }
+  phi_g_ = sea_enabled_ ? y[nf + nq] : 0.0;
   DistributePotential(Zeta_true_);
   return ok;
 }
@@ -5213,7 +5240,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
     return SolveUnbordered(B, X);
   }
   if (profile_condense_ && (profile_enabled_ || spin_enabled_) &&
-      !sea_enabled_ && !rot_enabled_ && !level_enabled_ && !tisserand_gauge_) {
+      !rot_enabled_ && !level_enabled_ && !tisserand_gauge_) {
     bool done = false;
     const bool ok = SolveCondensedProfileBorder(B, X, done);
     if (done) {
@@ -5298,7 +5325,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
   r = 0.0;
   if (sea_enabled_) {
     Db(0, 0) = -sea_m_;
-    r[0] = sea_Sd_;
+    r[0] = sea_load_set_ ? sea_load_ : sea_Sd_;
   }
   for (int k = 0; k < nw; k++) {
     r[ns + k] = rot_r_[k];

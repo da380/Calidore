@@ -54,6 +54,7 @@ double ModelDensity(double r) {
 struct Solution {
   Vector u, zeta;
   double gamma = 0.0, conservation = 0.0;
+  double sea_level = 0.0;  // the water load's uniform potential term
 };
 
 struct Case {
@@ -89,7 +90,10 @@ struct Case {
 
   // The existing closure: the potential glue and the level border. The
   // core's bulk modulus is (1 + delta) times the neutral one.
-  Solution Glue(Coefficient& sigma, double delta = 0.0) {
+  // With `ocean` the load is the water load (SetWaterLoad): `sigma` the
+  // data load and `ocean` the ocean's weight, rho_w C / g.
+  Solution Glue(Coefficient& sigma, double delta = 0.0,
+                Coefficient* ocean = nullptr) {
     FunctionCoefficient rho_f(CoreDensity);
     FunctionCoefficient kappa_f([delta](const Vector& x) {
       return (1.0 + delta) * NeutralModulus(x);
@@ -110,13 +114,18 @@ struct Case {
     auto Ef = NewRadialFluidExtension(fes_u, fes_fluid, kMeshRCmb);
     problem.SetFluidPotentialGlue(fes_fluid, *Ef, bg.Pressure());
     problem.SetLevelBorder(12);
-    problem.SetSurfaceLoad(sigma, surface);
+    if (ocean) {
+      problem.SetWaterLoad(*ocean, sigma, surface);
+    } else {
+      problem.SetSurfaceLoad(sigma, surface);
+    }
     problem.SetRelTol(1e-11);
     problem.AssembleForce(0.0);
     EXPECT_TRUE(problem.Solve());
     Solution s;
     s.u = problem.Displacement();
     s.zeta = problem.PotentialOnBody();
+    s.sea_level = ocean ? problem.UniformPotentialTerm() : 0.0;
     return s;
   }
 
@@ -171,7 +180,8 @@ struct Case {
   Solution Profile(Coefficient& sigma, bool rigid_cavity = false,
                    bool computed_stress = false, double* datum_error = nullptr,
                    double delta = 0.0, int degree = 0,
-                   bool eliminate_border = false, int* iterations = nullptr) {
+                   bool eliminate_border = false, int* iterations = nullptr,
+                   Coefficient* ocean = nullptr) {
     TabulatedProfile profile = ModelProfile();
     if (delta > 0.0) {
       profile.SetBullenExcess(delta);
@@ -213,7 +223,11 @@ struct Case {
         bg.Density(), kG, kDtNDegree, &zeta0_c);
     problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, degree}});
     problem.SetProfileFluidCondensation(eliminate_border);
-    problem.SetSurfaceLoad(sigma, surface);
+    if (ocean) {
+      problem.SetWaterLoad(*ocean, sigma, surface);
+    } else {
+      problem.SetSurfaceLoad(sigma, surface);
+    }
     problem.SetRelTol(1e-11);
     problem.AssembleForce(0.0);
     EXPECT_TRUE(problem.Solve());
@@ -225,6 +239,7 @@ struct Case {
     s.zeta = problem.PotentialOnBody();
     const Vector& gamma = problem.ProfileFluidShifts();
     s.gamma = gamma(0);
+    s.sea_level = ocean ? problem.UniformPotentialTerm() : 0.0;
     // The linearised conservation of the fluid's mass: the border's
     // rows combined by the coefficients of the constant in the basis
     // (the one row of a neutral region).
@@ -401,4 +416,39 @@ TEST(ReferentialProfileFluid, ANeutralRegionWithADegreeIsNeutral) {
   EXPECT_LT(RelDiff(with_degree.u, neutral.u), 1e-9);
   EXPECT_LT(RelDiff(with_degree.zeta, neutral.zeta), 1e-9);
   EXPECT_NEAR(with_degree.gamma / neutral.gamma, 1.0, 1e-8);
+}
+
+// The water load with a profile fluid: the sea-level equation's
+// boundary mass on the potential's block beside the fluid's term, and
+// its border beside the fluid's in one elimination. An ice cap on the
+// north, an ocean over the south, the water's mass conserved. Against
+// the same with the fluid by the potential glue and the level border,
+// which had the water load before.
+TEST(ReferentialProfileFluid, TheWaterLoadAgreesWithTheLevelBorder) {
+  Case c(2);
+  const double gravity = c.bg.GravityAt(1.0);
+  FunctionCoefficient ice([](const Vector& x) {
+    return x[2] / x.Norml2() > 0.6 ? 0.02 : 0.0;
+  });
+  FunctionCoefficient ocean([gravity](const Vector& x) {
+    return x[2] / x.Norml2() < 0.3 ? 0.3 / gravity : 0.0;
+  });
+  const Solution glue = c.Glue(ice, 0.0, &ocean);
+  const Solution profile =
+      c.Profile(ice, false, false, nullptr, 0.0, 0, false, nullptr, &ocean);
+  const Solution dry = c.Profile(ice);
+  std::cout << "the water load: u " << RelDiff(profile.u, glue.u) << ", zeta "
+            << RelDiff(profile.zeta, glue.zeta)
+            << ", the uniform potential term " << profile.sea_level
+            << " against " << glue.sea_level << " ("
+            << profile.sea_level / glue.sea_level - 1.0
+            << "); against the ice alone, u " << RelDiff(profile.u, dry.u)
+            << "; the fluid's shift " << profile.gamma << " (without water "
+            << dry.gamma << ")\n";
+  EXPECT_LT(RelDiff(profile.u, glue.u), 4e-3);
+  EXPECT_LT(RelDiff(profile.zeta, glue.zeta), 1e-3);
+  EXPECT_NEAR(profile.sea_level / glue.sea_level, 1.0, 2e-3);
+  EXPECT_LT(std::abs(profile.conservation), 1e-8);
+  // The water is seen.
+  EXPECT_GT(RelDiff(profile.u, dry.u), 5e-2);
 }

@@ -703,4 +703,56 @@ TEST(NonlinearSelfGravitatingRelabelled, SameBodyThroughAnotherMapping) {
   EXPECT_LT(differences[1], 1e-5);
 }
 
+// A thin ocean (SetOcean) on a solid body: the water's border is the
+// tangent's only one. Under an ice cap whose mass is the ocean's lost,
+// on a sea floor that slopes from the south to the north: Newton's
+// method proper comes to a state where the potential's residual and the
+// water's are nothing beside the load's, with the shoreline moved, and
+// from which a further solve takes one step that changes nothing. (The
+// displacement's residual is not measured by its norm: its part along
+// the rigid motions, which the tangent removes, is what the mesh makes
+// of the body's own weight, a hundredth of the load's here.) The gates
+// of the ocean's terms are with the fluid core's,
+// TestNonlinearProfileFluid.
+TEST(NonlinearSelfGravitating, AThinOceanOnASolidBody) {
+  Body b(3, 1);
+  const double g = 4.0 * std::numbers::pi / 3.0 * kG * kRho;
+  FunctionCoefficient ice([](const Vector& x) {
+    return 0.012 * std::exp(-8.0 * (1.0 - x[2] / x.Norml2()));
+  });
+  FunctionCoefficient depth(
+      [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
+  ConstantCoefficient gravity(g);
+  auto p = b.Problem(b.quadratic, &ice);
+  p->SetOcean(depth, gravity, 0.4, b.surface);
+  p->Options().refresh_contraction = 0.0;
+  Vector r_u, r_zeta;
+  p->Residual(r_u, r_zeta);
+  const double load = r_zeta.Norml2(), lost = p->SeaResidual();
+  const double before = p->OceanArea();
+  ASSERT_TRUE(p->Solve());
+  const int iterations = p->Iterations();
+  p->Residual(r_u, r_zeta);
+  const double sea = p->SeaLevel(), area = p->OceanArea();
+  const double water = p->SeaResidual();
+  ASSERT_TRUE(p->Solve());
+  std::cout << "a thin ocean on a solid body: " << iterations
+            << " iterations; the sea surface's change over g " << sea / g
+            << "; the ocean's area " << before << " -> " << area
+            << "; the potential's residual over the load's "
+            << r_zeta.Norml2() / load
+            << ", the water's over what the ice took " << water / lost
+            << "; a further solve: " << p->Iterations()
+            << " step, the sea level's change " << p->SeaLevel() / sea - 1.0
+            << "\n";
+  EXPECT_LT(lost, 0.0);
+  EXPECT_LT(sea, 0.0);
+  EXPECT_LE(iterations, 6);
+  EXPECT_LT(area, 0.95 * before);
+  EXPECT_LT(r_zeta.Norml2(), 1e-9 * load);
+  EXPECT_LT(std::abs(water), 1e-9 * std::abs(lost));
+  EXPECT_EQ(p->Iterations(), 1);
+  EXPECT_NEAR(p->SeaLevel() / sea, 1.0, 1e-9);
+}
+
 }  // namespace

@@ -447,6 +447,72 @@ class NonlinearSelfGravitatingProblem {
   void Residual(mfem::Vector& r_u, mfem::Vector& r_zeta,
                 mfem::Vector& r_gamma, mfem::Vector& r_omega);
 
+  /**
+   * @brief A thin ocean on the body's surface: the sea-level equation
+   * as a term of the functional, with the shoreline free to move.
+   *
+   * The water is a fluid with a free surface whose depth is small
+   * beside any element. Through its depth, with the normal gravity
+   * @f$g@f$ taken as the reference's, its term of the functional is
+   * @f[
+   *   \gamma_w M_w - \int_{\Gamma_0}\frac{\rho_w}{2g}\,
+   *   (\gamma_w - \zeta)_+^2\,dA ,
+   * @f]
+   * @f$\zeta@f$ the potential at the surface's particle and
+   * @f$\gamma_w@f$ the level of the sea surface, one number, conjugate
+   * to the water's mass. The positive part is the ocean function: the
+   * water lies where the sea surface is above the solid's, wherever
+   * that comes to be. Its variation in the potential is the water as a
+   * surface mass, in @f$\gamma_w@f$ the conservation of the water;
+   * linearised at a fixed ocean function it is the water load of the
+   * linear classes
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * SetWaterLoad()), and the tangent here is that at the state's ocean
+   * function, so that Newton's method is the semismooth one, of which
+   * the usual iteration on the shoreline is an instance.
+   *
+   * As everything in this class the term is taken from the reference:
+   * with @f$b@f$ the depth of the sea floor below the reference's sea
+   * level (negative on land) and @f$s = (\Delta\gamma_w -
+   * \Delta\zeta)/g@f$ the rise of the sea surface against the solid's,
+   * the water's depth is @f$(b + s)_+@f$ and its change from the
+   * reference's is the load. The depth is data: on a spherical
+   * reference the continents are in it and not in the mesh.
+   *
+   * The water is counted per unit area of the reference (no surface
+   * Jacobian), which is within the thin ocean's own accuracy. Three
+   * dimensions. Not with an applied potential or the rate of rotation.
+   *
+   * @param depth @f$b@f$, a function of the place on the surface (it is
+   * read on the boundary elements of the body's mesh and of the
+   * ball's).
+   * @param gravity @f$g@f$, likewise.
+   * @param water_density @f$\rho_w@f$.
+   * @param surface_marker The surface, by the boundary attributes of
+   * the body's mesh.
+   * @param balance_load The water's mass changes by what the surface
+   * load takes or gives: @f$\Delta M = -\int\sigma\,dA@f$ (ice from
+   * the ocean, or to it). Otherwise by @p added_mass.
+   * @param added_mass @f$\Delta M@f$ where the load is not balanced.
+   *
+   * None of the arguments is owned. Before the first evaluation.
+   */
+  void SetOcean(mfem::Coefficient& depth, mfem::Coefficient& gravity,
+                mfem::real_t water_density,
+                const mfem::Array<int>& surface_marker,
+                bool balance_load = true, mfem::real_t added_mass = 0.0);
+  /** @brief @f$\Delta\gamma_w@f$, the change of the sea surface's level
+   * (a potential; over @f$g@f$ a height): a part of the state. */
+  mfem::real_t& SeaLevel() { return gamma_w_; }
+  mfem::real_t SeaLevel() const { return gamma_w_; }
+  /** @brief The water's row of the residual at the last evaluation of
+   * the residual: the mass the water should have gained less what it
+   * has. */
+  mfem::real_t SeaResidual() const { return sea_residual_; }
+  /** @brief The area the water covers at the state, as the ocean's rule
+   * integrates it. */
+  mfem::real_t OceanArea();
+
   /** @brief Fluid regions given by their pressure profiles: a neutral
    * one (ProfileRegion::degree zero) with one shift of its levels, a
    * stratified one with a polynomial of its degree. See the class's
@@ -551,7 +617,7 @@ class NonlinearSelfGravitatingProblem {
   // forms alone, from which the residual's are read, or with the profile
   // fluids, as the tangent.
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem>
-  NewLinear(bool reference, bool with_fluid = false);
+  NewLinear(bool reference, bool with_fluid = false, bool with_ocean = false);
   // The residual at the state from a linear problem made there, and the
   // potential row of its operator applied to the potential.
   void StateResidual(LinearQuasiStaticReferentialSelfGravitatingProblem& at,
@@ -631,6 +697,19 @@ class NonlinearSelfGravitatingProblem {
   const SpatialPotential* applied_reference_ = nullptr;
   Diffeomorphism* base_map_ = nullptr;  // the equilibrium mapping; null: none
   void AppliedTerms(mfem::Vector& r_u, mfem::real_t* energy);
+  // The thin ocean (SetOcean()).
+  bool ocean_ = false, ocean_balance_ = true;
+  mfem::Coefficient* ocean_depth_ = nullptr;
+  mfem::Coefficient* ocean_gravity_ = nullptr;
+  mfem::real_t rho_w_ = 0.0, gamma_w_ = 0.0, ocean_added_ = 0.0;
+  mfem::real_t sea_residual_ = 0.0, ocean_mass_ = 0.0;
+  mfem::Array<int> ocean_marker_, ocean_parent_marker_;
+  const mfem::IntegrationRule* ocean_rule_ = nullptr;
+  std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_body_;
+  std::unique_ptr<mfem::GridFunction> zeta_body_, zeta0_body_;
+  std::unique_ptr<mfem::Coefficient> ocean_change_, ocean_weight_,
+      ocean_energy_, ocean_function_, ocean_none_;
+  mfem::real_t OceanIntegral(mfem::Coefficient& density);
   // The rate of rotation as an unknown (SetRotation()).
   bool spin_ = false;
   std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;

@@ -736,6 +736,23 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   /** @brief @f$\Phi_g@f$, the uniform potential term of the last
    * bordered Solve() (mass conservation). */
   mfem::real_t UniformPotentialTerm() const { return phi_g_; }
+  /** @brief The data of the water's row (the conservation of its
+   * mass), in place of the data load's integral: for a problem that is
+   * the tangent of a nonlinear one. */
+  void SetWaterBorderLoad(mfem::real_t load) {
+    sea_load_ = load;
+    sea_load_set_ = true;
+  }
+  /** @brief One quadrature rule for the water's forms (its boundary
+   * mass and its border), in place of each integrator's own: so that a
+   * nonlinear problem's ocean term, on that rule, has these as its
+   * derivatives. Before SetWaterLoad(). Not owned. */
+  void SetWaterRule(const mfem::IntegrationRule* rule) { sea_rule_ = rule; }
+  /** @brief The water's border as assembled: its column on the
+   * potential's true dofs, @f$\int w\,\chi\,dS@f$, and its block,
+   * @f$-\int w\,dS@f$. */
+  const mfem::Vector& WaterColumnZeta() const { return sea_czeta_; }
+  mfem::real_t WaterBlock() const { return -sea_m_; }
 
   /**
    * @brief The TRADITIONAL rotational-feedback border, referential
@@ -1053,7 +1070,10 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * place, and the displacement enters the fluid's terms through it as
    * well (fluid_forms.hpp).
    *
-   * Requirements: the SubMesh mode; no FluidRegion, water or rotation.
+   * Requirements: the SubMesh mode; no FluidRegion or rotation. The
+   * water load (SetWaterLoad()) is set after this: its boundary mass
+   * is then on the potential's block with the fluids' term, and its
+   * border beside theirs in the one elimination.
    * Once, before the first Solve().
    *
    * @param fes_complement A displacement space on the (Par)SubMesh of
@@ -1226,10 +1246,10 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * neutral fluid) the default elimination is used.
    *
    * The rate of rotation as an unknown (SetSpin(), SetSpinFromData())
-   * is eliminated with it, its unknowns joining the fluids' in one
-   * small block: seven solves of a column become none. Not with the
-   * level border, the water load, the older rotation borders or the
-   * Tisserand gauge, where the option is ignored.
+   * and the water load's uniform potential term (SetWaterLoad()) are
+   * eliminated with it, their unknowns joining the fluids' in one
+   * small block. Not with the level border, the older rotation borders
+   * or the Tisserand gauge, where the option is ignored.
    */
   void SetProfileFluidCondensation(bool on = true) { profile_condense_ = on; }
   bool ProfileFluidCondensation() const { return profile_condense_; }
@@ -1453,6 +1473,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   std::vector<ProfileRegion> profile_fluids_;
   std::vector<mfem::Array<int>> profile_markers_;
   std::vector<ProfileFluidState> profile_states_c_, profile_states_ball_;
+  // The water's row's data given (SetWaterBorderLoad()), and the rule of
+  // its forms (SetWaterRule()).
+  mfem::real_t sea_load_ = 0.0;
+  bool sea_load_set_ = false;
+  const mfem::IntegrationRule* sea_rule_ = nullptr;
   // The rate of rotation as an unknown (SetSpin()).
   bool spin_enabled_ = false;
   const CentrifugalSpatialPotential* spin_psi_ = nullptr;
