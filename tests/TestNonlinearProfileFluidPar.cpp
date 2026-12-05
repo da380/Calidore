@@ -16,6 +16,12 @@
   core stably stratified, its change of the Bernoulli function a
   polynomial in the label; and each with the linear solves eliminating
   the fluid's border in place of the fields.
+
+  And on the disc with an inner core (a fluid shell between two solids,
+  the continuation from both its walls, the inner core's rotation
+  removed), under a load with a part of degree one, which moves the
+  inner core within the fluid: the same comparisons, with a rank that
+  holds the buffer alone, and with the border eliminated.
 */
 
 #include <mpi.h>
@@ -29,6 +35,7 @@
 
 #include "Calidore.hpp"
 #include "EquilibriumPotentialTestCommon.hpp"
+#include "MixedProblemTestCommon.hpp"
 #include "RadialNonlinearReference.hpp"
 #include "mfem.hpp"
 
@@ -100,6 +107,12 @@ struct Model {
   PWConstCoefficient rho{MantleDensity()};
   Array<int> core{1};
   int degree = 0;
+  // The mesh and its parts, and what the solve takes from the model.
+  Array<int> body_attr{2}, complement_attr{1, 3}, inner;
+  int buffer_attribute = 3;
+  real_t wall = kRc, inner_wall = 0.0, outer = OuterRadius(kDim), start = 2.0;
+  double (*load)(const Vector&) = Load;
+  std::string MeshFile() const { return CoreMeshFile(kDim); }
 
   // With an excess of the Bullen parameter the core is stratified, and
   // its region has the degree.
@@ -110,6 +123,89 @@ struct Model {
   ProfileRegion Region() { return ProfileRegion{core, &profile, degree}; }
 };
 
+// The disc with an inner core: a dense inner core, a neutral fluid shell
+// whose density falls outwards, a uniform mantle; the solids about the
+// hydrostatic stress of the radial model, with its moduli those of
+// small motions (RadialHydrostaticBackground).
+double InnerCoreLoad(const Vector& x) {
+  const double r = x.Norml2(), c = x[1] / r;
+  return 0.02 * (1.0 + 0.4 * x[0] / r + 0.5 * (2.0 * c * c - 1.0));
+}
+
+struct InnerCoreModel {
+  static constexpr double kInner = 1230.0 / 6371.0, kOuterWall = 3483.0 / 6371.0;
+  static double FluidDensity(double r) {
+    const double t = (r * r - kInner * kInner) /
+                     (kOuterWall * kOuterWall - kInner * kInner);
+    return 2.4 - 0.6 * t;
+  }
+  static double Density(double r) {
+    return r < kInner ? 3.0 : r < kOuterWall ? FluidDensity(r) : 1.0;
+  }
+  static PWConstCoefficient SolidDensity() {
+    Vector values(4);
+    values = 0.0;
+    values(0) = 3.0;
+    values(2) = 1.0;
+    return PWConstCoefficient(values);
+  }
+  static double Outer() {
+    Mesh mesh(self_grav_test::ThreeLayerMeshFile(kDim).c_str(), 1, 1);
+    Vector lo, hi;
+    mesh.GetBoundingBox(lo, hi);
+    return hi.Normlinf();
+  }
+  // The fluid's density against the model's level, which vanishes on the
+  // outer circle.
+  static TabulatedProfile Profile(const RadialHydrostaticBackground& bg,
+                                  double outer) {
+    auto level = [&](double r) {
+      const int n = 400;
+      double sum = 0.0;
+      for (int i = 0; i < n; i++) {
+        const double a = r + (1.0 - r) * i / n, b = r + (1.0 - r) * (i + 1) / n;
+        sum += (b - a) *
+               (bg.GravityAt(a) + 4.0 * bg.GravityAt(0.5 * (a + b)) +
+                bg.GravityAt(b)) /
+               6.0;
+      }
+      return -bg.GravityAt(1.0) * std::log(outer) - sum;
+    };
+    std::vector<real_t> levels, densities;
+    const int table = 400;
+    for (int i = 0; i <= table; i++) {
+      const double r = std::sqrt(
+          kInner * kInner +
+          (kOuterWall * kOuterWall - kInner * kInner) * i / table);
+      levels.push_back(level(r));
+      densities.push_back(FluidDensity(r));
+    }
+    return TabulatedProfile(levels, densities);
+  }
+
+  real_t outer = Outer();
+  RadialHydrostaticBackground bg{
+      kDim, Density, [](double) { return 25.0 / 3.0; },
+      [](double r) { return r < kInner || r > kOuterWall ? 5.0 : 0.0; }, kG,
+      1.0};
+  QuadraticMaterialLaw law{kDim, bg.ElasticTensor(), &bg.EquilibriumStress()};
+  PWConstCoefficient rho{SolidDensity()};
+  TabulatedProfile profile{Profile(bg, outer)};
+  Array<int> core{2}, body_attr{1, 3}, complement_attr{2, 4}, inner{1};
+  int buffer_attribute = 4;
+  real_t wall = kOuterWall, inner_wall = kInner, start = 2.1;
+  double (*load)(const Vector&) = InnerCoreLoad;
+
+  InnerCoreModel() {
+    profile.SetDatum(bg.PressureAt(kOuterWall) -
+                     profile.Pressure0(profile.HighestLevel()));
+  }
+  ProfileRegion Region() { return ProfileRegion{core, &profile}; }
+  std::string MeshFile() const {
+    return self_grav_test::ThreeLayerMeshFile(kDim);
+  }
+};
+
 struct Result {
   double u = 0.0, zeta = 0.0, shift = 0.0, mass = 0.0;
   std::vector<double> steps;
@@ -117,28 +213,33 @@ struct Result {
 
 // The solve under the load on the given spaces; with `checks`, the
 // reference as a solution without load and the mass kept.
-template <class Space>
-Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
+template <class Space, class M>
+Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
              const std::string& label, bool checks,
              bool eliminate_border = false) {
   EquilibriumPotential potential(fes_zeta, m.rho, {{m.core, &m.profile}}, kG,
                                  DtNDegree(kDim));
   Vector start(1);
-  start = 2.0;
+  start = m.start;
   potential.SetStartFromDensities(start);
   Check(potential.Solve() ? 0.0 : 1.0, 0.0, label + " equilibrium potential");
-  auto E = NewRadialContinuation(fes_u, fes_c, m.core, kRc, kR,
-                                 OuterRadius(kDim));
+  RadialContinuationOptions continuation;
+  continuation.inner_wall_radius = m.inner_wall;
+  auto E = NewRadialContinuation(fes_u, fes_c, m.core, m.wall, kR, m.outer,
+                                 continuation);
   Mesh& body = *fes_u.GetMesh();
   Array<int> surface(body.bdr_attributes.Max());
   surface = 0;
   surface[body.bdr_attributes.Max() - 1] = 1;
-  FunctionCoefficient sigma(Load);
+  FunctionCoefficient sigma(m.load);
 
   if (checks) {
     NonlinearSelfGravitatingProblem at_rest(&fes_u, &fes_zeta, &fes_c, *E,
                                             m.law, m.rho, kG, DtNDegree(kDim));
     at_rest.SetProfileFluid({m.Region()}, potential.Potential());
+    if (m.inner.Size() > 0) {
+      at_rest.AddRegionRotations(m.inner);
+    }
     Vector r_u, r_zeta, r_gamma;
     at_rest.Residual(r_u, r_zeta, r_gamma);
     Check(GlobalMax(r_u), 1e-10, label + " the reference's residual, u");
@@ -150,6 +251,9 @@ Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
   NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E, m.law,
                                           m.rho, kG, DtNDegree(kDim));
   problem.SetProfileFluid({m.Region()}, potential.Potential());
+  if (m.inner.Size() > 0) {
+    problem.AddRegionRotations(m.inner);
+  }
   problem.SetSurfaceLoad(sigma, surface);
   problem.Options().refresh_contraction = 0.0;
   problem.Options().eliminate_fluid_border = eliminate_border;
@@ -189,13 +293,13 @@ Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
 // parallel problem's linear solves eliminate the fluid's border in place
 // of the fields (the serial one's do not: the two routes are compared
 // as well).
-void RunCase(int order, const std::string& label, bool buffer_rank = false,
-             real_t excess = 0.0, int degree = 0,
-             bool eliminate_border = false) {
-  Mesh smesh(CoreMeshFile(kDim).c_str(), 1, 1);
-  Array<int> body_attr({2}), complement_attr({1, 3});
+template <class M>
+void RunModel(M& m, int order, const std::string& label, bool buffer_rank,
+              bool eliminate_border) {
+  Mesh smesh(m.MeshFile().c_str(), 1, 1);
+  const Array<int>& body_attr = m.body_attr;
+  const Array<int>& complement_attr = m.complement_attr;
   H1_FECollection fec(order, kDim);
-  Model m(excess, degree);
 
   Result serial;
   {
@@ -212,7 +316,7 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false,
     partitioning.SetSize(smesh.GetNE());
     int next = 0;
     for (int e = 0; e < smesh.GetNE(); e++) {
-      partitioning[e] = smesh.GetAttribute(e) == 3
+      partitioning[e] = smesh.GetAttribute(e) == m.buffer_attribute
                             ? ranks - 1
                             : (next++ * (ranks - 1)) / smesh.GetNE();
     }
@@ -247,6 +351,19 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false,
   }
 }
 
+void RunCase(int order, const std::string& label, bool buffer_rank = false,
+             real_t excess = 0.0, int degree = 0,
+             bool eliminate_border = false) {
+  Model m(excess, degree);
+  RunModel(m, order, label, buffer_rank, eliminate_border);
+}
+
+void RunInnerCore(const std::string& label, bool buffer_rank = false,
+                  bool eliminate_border = false) {
+  InnerCoreModel m;
+  RunModel(m, 2, label, buffer_rank, eliminate_border);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -263,6 +380,11 @@ int main(int argc, char* argv[]) {
   if (Mpi::WorldSize() > 1) {
     RunCase(2, "order 2, a stratified core, a rank with the buffer alone", true,
             0.3, 3);
+  }
+  RunInnerCore("an inner core");
+  RunInnerCore("an inner core, the border eliminated", false, true);
+  if (Mpi::WorldSize() > 1) {
+    RunInnerCore("an inner core, a rank with the buffer alone", true);
   }
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks
