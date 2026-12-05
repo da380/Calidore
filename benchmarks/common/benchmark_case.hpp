@@ -728,11 +728,13 @@ class Case {
                 "-profile-fluid is built on the referential class "
                 "(-method referential).");
     MFEM_VERIFY(!ref_profile || (options.level_border == 0 &&
-                                 options.map_amplitude == 0.0 &&
                                  options.map_shift == 0.0 &&
-                                 options.gauge_prec_eps == 0.0),
-                "-profile-fluid: not with -level-border, a mapping or a "
-                "gauge knob.");
+                                 options.gauge_prec_eps == 0.0 &&
+                                 !(options.map_amplitude != 0.0 &&
+                                   options.map_interp)),
+                "-profile-fluid: not with -level-border, an interface "
+                "shift, the relabelling's interpolant or a gauge knob "
+                "(the relabelling -map is taken by its formula).");
     MFEM_VERIFY(!options.level_monolithic || method == "dahlen",
                 "-level-mono is the mixed class's route (-method dahlen).");
     MFEM_VERIFY(options.profile_border == 0 || method == "dahlen",
@@ -1737,7 +1739,11 @@ class Case {
   // the datum that makes the fluid's pressure at the wall the model's
   // p0 there; and the discrete equilibrium potential of that profile on
   // the mesh, which is the background the problem is linearised about.
-  void BuildProfileFluid(const CaseOptions& options) {
+  // `map`: the relabelling of the mapped benchmark, or null. The body is
+  // the model's either way (the relabelling is the identity on its
+  // interfaces), so the profile is the model's; the potential is solved
+  // on the relabelled mesh, the solid's density per unit volume of it.
+  void BuildProfileFluid(const CaseOptions& options, Diffeomorphism* map) {
     const bool root = Mpi::Root();
     MFEM_VERIFY(dim == 3, "-profile-fluid: three dimensions.");
     const int first = manifest.Interfaces().front().attribute;
@@ -1892,10 +1898,19 @@ class Case {
                        profile_->Pressure0(phi_wall));
 
     const auto t_potential = Clock::now();
+    Coefficient* rho_solid = rho_parent_c_.get();
+    if (map) {
+      // J rho o xi in the body, nothing in the buffer.
+      Array<int> body_marker =
+          Marker(ToArray(manifest.BodyAttributes()), parent->attributes.Max());
+      profile_rho_mapped_ =
+          std::make_unique<RestrictedCoefficient>(*rho_tilde_, body_marker);
+      rho_solid = profile_rho_mapped_.get();
+    }
     EquilibriumPotential reference(
-        *fes_phi, *rho_parent_c_,
+        *fes_phi, *rho_solid,
         {ProfileRegion{fluid_attributes, profile_.get()}}, G,
-        options.dtn_degree);
+        options.dtn_degree, map);
     // From the model's own potential.
     FunctionCoefficient start([&, this](const Vector& x) {
       const real_t r = x.Norml2();
@@ -2172,7 +2187,7 @@ class Case {
 
     if (!slip) {
       if (ref_profile) {
-        BuildProfileFluid(options);
+        BuildProfileFluid(options, mapped ? map_use : nullptr);
       }
       const auto t_problem = Clock::now();
       ref_problem = std::make_unique<LinearQuasiStaticReferentialSelfGravitatingProblem>(
@@ -2589,6 +2604,7 @@ class Case {
          profile_mass_error_ = 0.0;
   std::vector<real_t> profile_breaks_;
   int profile_breaks_meshed_ = 0;
+  std::unique_ptr<RestrictedCoefficient> profile_rho_mapped_;
   int profile_newton_ = 0;
   std::optional<planetmodel::ModelFile> profile_model_file_;
   std::unique_ptr<TabulatedProfile> profile_;
