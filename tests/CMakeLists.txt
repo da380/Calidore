@@ -639,6 +639,10 @@ add_executable(TestNonlinearStratifiedFluid TestNonlinearStratifiedFluid.cpp)
 target_link_libraries(TestNonlinearStratifiedFluid PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearStratifiedFluid)
 
+add_executable(TestNonlinearInnerCore TestNonlinearInnerCore.cpp)
+target_link_libraries(TestNonlinearInnerCore PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestNonlinearInnerCore)
+
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestMappedReferenceState)

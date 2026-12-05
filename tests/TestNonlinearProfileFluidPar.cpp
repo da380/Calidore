@@ -14,7 +14,8 @@
   mass kept at the solution. On more than one rank, again with one rank
   holding the buffer and none of the body or the core. And with the
   core stably stratified, its change of the Bernoulli function a
-  polynomial in the label.
+  polynomial in the label; and each with the linear solves eliminating
+  the fluid's border in place of the fields.
 */
 
 #include <mpi.h>
@@ -118,7 +119,8 @@ struct Result {
 // reference as a solution without load and the mass kept.
 template <class Space>
 Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
-             const std::string& label, bool checks) {
+             const std::string& label, bool checks,
+             bool eliminate_border = false) {
   EquilibriumPotential potential(fes_zeta, m.rho, {{m.core, &m.profile}}, kG,
                                  DtNDegree(kDim));
   Vector start(1);
@@ -150,6 +152,7 @@ Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
   problem.SetProfileFluid({m.Region()}, potential.Potential());
   problem.SetSurfaceLoad(sigma, surface);
   problem.Options().refresh_contraction = 0.0;
+  problem.Options().eliminate_fluid_border = eliminate_border;
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Result r;
   r.u = L2Norm(problem.Displacement());
@@ -182,9 +185,13 @@ Result Solve(Model& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
 
 // With `buffer_rank` the last rank holds the buffer and no element of the
 // body or the core, which the others share. With an excess the core is
-// stratified, its region of the degree.
+// stratified, its region of the degree. With `eliminate_border` the
+// parallel problem's linear solves eliminate the fluid's border in place
+// of the fields (the serial one's do not: the two routes are compared
+// as well).
 void RunCase(int order, const std::string& label, bool buffer_rank = false,
-             real_t excess = 0.0, int degree = 0) {
+             real_t excess = 0.0, int degree = 0,
+             bool eliminate_border = false) {
   Mesh smesh(CoreMeshFile(kDim).c_str(), 1, 1);
   Array<int> body_attr({2}), complement_attr({1, 3});
   H1_FECollection fec(order, kDim);
@@ -219,7 +226,8 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false,
   if (buffer_rank && Mpi::WorldRank() == Mpi::WorldSize() - 1) {
     Check(body.GetNE(), 0.0, label + " the last rank holds no body element");
   }
-  const Result par = Solve(m, fes_u, fes_zeta, fes_c, label, true);
+  const Result par =
+      Solve(m, fes_u, fes_zeta, fes_c, label, true, eliminate_border);
   Check(RelErr(par.u, serial.u), 1e-7, label + " |u|");
   Check(RelErr(par.zeta, serial.zeta), 1e-7, label + " |zeta - zeta0|");
   Check(RelErr(par.shift, serial.shift), 1e-7, label + " the level shift");
@@ -248,7 +256,10 @@ int main(int argc, char* argv[]) {
   if (Mpi::WorldSize() > 1) {
     RunCase(2, "order 2, a rank with the buffer alone", true);
   }
+  RunCase(2, "order 2, the border eliminated", false, 0.0, 0, true);
   RunCase(2, "order 2, a stratified core", false, 0.3, 3);
+  RunCase(2, "order 2, a stratified core, the border eliminated", false, 0.3,
+          3, true);
   if (Mpi::WorldSize() > 1) {
     RunCase(2, "order 2, a stratified core, a rank with the buffer alone", true,
             0.3, 3);

@@ -61,6 +61,9 @@ struct StratifiedBody {
   // An equation of state given to the problem, with labels beyond the
   // reference's levels on both sides (see Region()).
   std::unique_ptr<HomotheticEquationOfState> wide;
+  // Above zero: the region's layers are found by a survey of its
+  // profile in that many bins, and its breaks are not given.
+  int survey_bins = 0;
 
   static Mesh Load(int dim, int refinements) {
     Mesh mesh(CoreMeshFile(dim).c_str(), 1, 1);
@@ -151,7 +154,11 @@ struct StratifiedBody {
     region.continuation_high_pressure = table.ContinuationLower();
     region.continuation_low_pressure = table.ContinuationUpper();
     region.equation_of_state = wide.get();
-    region.breaks = profile.Breaks();
+    if (survey_bins > 0) {
+      region.survey_bins = survey_bins;  // the layers found, not given
+    } else {
+      region.breaks = profile.Breaks();
+    }
     return region;
   }
 
@@ -467,6 +474,17 @@ TEST(NonlinearStratifiedFluid, WeakStratificationTendsToTheNeutralFluid) {
     EXPECT_LE(std::abs(p->Iterations() - iterations_first), 1);
     EXPECT_LT(difference, last);
     last = difference;
+    if (excess == 1e-6) {
+      // The same with the border eliminated in the linear solves: the
+      // border's block is then at its largest (it grows as one over the
+      // stratification), and its inverse at its smallest.
+      auto q = b.Problem(&sigma);
+      q->Options().refresh_contraction = 0.0;
+      q->Options().eliminate_fluid_border = true;
+      ASSERT_TRUE(q->Solve());
+      EXPECT_EQ(q->Iterations(), p->Iterations());
+      EXPECT_NEAR(b.MeanRadial(q->Displacement(), kRc) / wall, 1.0, 1e-9);
+    }
   }
   EXPECT_LT(last, 1e-5);
 }
@@ -714,4 +732,28 @@ TEST(NonlinearStratifiedFluid, EliminatingTheBorderGivesTheSameSolution) {
     // The first corrections are the linear problem's, by either route.
     EXPECT_NEAR(border->Corrections()[0] / fields->Corrections()[0], 1.0, 1e-9);
   }
+}
+
+// The layers found from the profile's excess (ProfileRegion::survey_bins)
+// in place of breaks given: the same layers, and the same state.
+TEST(LayeredRadialBenchmark, TheSurveyFindsTheLayers) {
+  const int dim = 2;
+  const real_t sigma_value = 0.02;
+  ConstantCoefficient sigma(sigma_value);
+  StratifiedBody given(dim, 2, 0.0, 4, 0, false, {0.3, 0.0, 1.0}, {0.35, 0.7});
+  StratifiedBody surveyed(dim, 2, 0.0, 4, 0, false, {0.3, 0.0, 1.0},
+                          {0.35, 0.7});
+  surveyed.survey_bins = 48;
+  auto p = given.Problem(&sigma);
+  auto q = surveyed.Problem(&sigma);
+  const auto layers = p->FluidLayers(0), found = q->FluidLayers(0);
+  ASSERT_EQ(found.size(), layers.size());
+  const real_t range = given.table.HighestLevel() - given.table.LowestLevel();
+  for (size_t j = 0; j < layers.size(); j++) {
+    EXPECT_EQ(found[j].degree, layers[j].degree);
+    EXPECT_NEAR(found[j].highest, layers[j].highest, 1e-10 * range);
+  }
+  ASSERT_TRUE(p->Solve());
+  ASSERT_TRUE(q->Solve());
+  EXPECT_LT(RelDiff(q->Displacement(), p->Displacement()), 1e-8);
 }

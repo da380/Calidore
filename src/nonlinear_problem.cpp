@@ -776,6 +776,9 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid) {
     {
       linear->SetProfileFluid(*fes_buffer_, *extension_, at_state);
     }
+    for (const auto& region : free_rotations_) {
+      linear->AddRegionRotations(region);
+    }
     linear->SetRelTol(options_.linear_rel_tol);
     return linear;
   }

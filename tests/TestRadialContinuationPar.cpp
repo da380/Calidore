@@ -221,6 +221,46 @@ void RunBuilder(int dim) {
   }
 }
 
+// A shell between two walls, on the canned ball with an inner core: the
+// continuation of a smooth field against the serial operator's.
+void RunTwoWalls(int dim) {
+  const std::string label = std::to_string(dim) + "-D, two walls";
+  const double r_inner = 1230.0 / 6371.0, r_out = dim == 2 ? 1.2 : 1.4;
+  Mesh smesh(dim == 2 ? "../data/earth_innercore_2d.msh"
+                      : "../data/earth_innercore_3d.msh",
+             1, 1);
+  Array<int> body_attr({1, 3}), complement_attr({2, 4}), cavity_attr({2});
+  H1_FECollection fec(2, dim);
+  RadialContinuationOptions options;
+  options.inner_wall_radius = r_inner;
+  VectorFunctionCoefficient smooth(
+      dim, [](const Vector& x, Vector& v) { SmoothField(x, v, 1.0, 0.3); });
+
+  SubMesh sbody = SubMesh::CreateFromDomain(smesh, body_attr);
+  SubMesh scomp = SubMesh::CreateFromDomain(smesh, complement_attr);
+  FiniteElementSpace sfes_u(&sbody, &fec, dim), sfes_c(&scomp, &fec, dim);
+  GridFunction su(&sfes_u), sU(&sfes_c);
+  su.ProjectCoefficient(smooth);
+  auto sE = NewRadialContinuation(sfes_u, sfes_c, cavity_attr, kRc, 1.0, r_out,
+                                  options);
+  sE->Mult(su, sU);
+
+  ParMesh pmesh(MPI_COMM_WORLD, smesh);
+  ParSubMesh body = ParSubMesh::CreateFromDomain(pmesh, body_attr);
+  ParSubMesh comp = ParSubMesh::CreateFromDomain(pmesh, complement_attr);
+  ParFiniteElementSpace fes_u(&body, &fec, dim), fes_c(&comp, &fec, dim);
+  auto E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, r_out,
+                                 options);
+  ParGridFunction u(&fes_u);
+  u.ProjectCoefficient(smooth);
+  Vector ut, Ut(fes_c.GetTrueVSize());
+  u.GetTrueDofs(ut);
+  E->Mult(ut, Ut);
+  Check(TrueNorm(Ut) / sU.Norml2() - 1.0, 1e-11,
+        label + ": a smooth field's continuation against the serial "
+                "operator's");
+}
+
 void RunShell(int dim) {
   const std::string label = std::to_string(dim) + "-D shell";
   Shell s(dim);
@@ -287,6 +327,8 @@ int main(int argc, char* argv[]) {
   Hypre::Init();
   RunBuilder(2);
   RunBuilder(3);
+  RunTwoWalls(2);
+  RunTwoWalls(3);
   RunShell(2);
   RunShell(3);
   if (Mpi::Root()) {

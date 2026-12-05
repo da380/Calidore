@@ -67,7 +67,7 @@ struct Numbers {
 // that of the polynomial its gamma is.
 template <typename MeshT, typename SubMeshT, typename SpaceT>
 Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
-            int degree = 0) {
+            int degree = 0, bool eliminate_border = false) {
   Array<int> solid_attr({2}), complement_attr({1, 3}), core({1});
   SubMeshT body = SubMeshT::CreateFromDomain(parent, solid_attr);
   SubMeshT complement = SubMeshT::CreateFromDomain(parent, complement_attr);
@@ -129,6 +129,7 @@ Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
       &zeta0_c);
   auto E = NewRadialContinuation(fes_u, fes_c, core, kMeshRCmb, 1.0, r_out);
   problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, degree}});
+  problem.SetProfileFluidCondensation(eliminate_border);
   Array<int> surface(body.bdr_attributes.Max());
   surface = 0;
   surface[body.bdr_attributes.Max() - 1] = 1;
@@ -168,9 +169,13 @@ Numbers Run(MeshT& parent, int dim, double r_out, double delta = 0.0,
   return n;
 }
 
-void RunCase(int dim, double delta = 0.0, int degree = 0) {
-  const std::string label = std::to_string(dim) + "-D" +
-                            (delta > 0.0 ? " stratified" : "");
+// With `eliminate_border` the parallel problem eliminates the fluid's
+// border in place of the fields; the serial one does not.
+void RunCase(int dim, double delta = 0.0, int degree = 0,
+             bool eliminate_border = false) {
+  const std::string label =
+      std::to_string(dim) + "-D" + (delta > 0.0 ? " stratified" : "") +
+      (eliminate_border ? ", the border eliminated" : "");
   Mesh smesh(TwoLayerMeshFile(dim).c_str(), 1, 1);
   Vector lo, hi;
   smesh.GetBoundingBox(lo, hi);
@@ -178,7 +183,7 @@ void RunCase(int dim, double delta = 0.0, int degree = 0) {
   ParMesh pmesh(MPI_COMM_WORLD, smesh);
   const Numbers par =
       Run<ParMesh, ParSubMesh, ParFiniteElementSpace>(pmesh, dim, r_out, delta,
-                                                      degree);
+                                                      degree, eliminate_border);
   // The serial problem, on every rank: its norms are local sums.
   Numbers ser;
   {
@@ -207,6 +212,11 @@ int main(int argc, char* argv[]) {
   // A stratified core, gamma a quartic in the level.
   RunCase(2, 0.5, 4);
   RunCase(3, 0.5, 4);
+  // The border eliminated in place of the fields.
+  RunCase(2, 0.0, 0, true);
+  RunCase(3, 0.0, 0, true);
+  RunCase(2, 0.5, 4, true);
+  RunCase(3, 0.5, 4, true);
   if (Mpi::Root()) {
     std::cout << num_checks << " checks, " << num_failures << " failures\n";
   }

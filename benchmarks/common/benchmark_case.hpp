@@ -299,6 +299,8 @@ struct CaseOptions {
   real_t cavity_taper = 2.0;      // -profile-fluid: the core's taper
   int profile_fluid = -1;         // referential: the fluid by its pressure
                                   // profile; the degree of gamma (-1: off)
+  bool eliminate_border = false;  // -profile-fluid: the border eliminated
+                                  // in place of the fields
   bool profile_unstable_neutral = false;  // treat unstable levels as neutral
   bool profile_survey = false;  // profile border: layers by the survey alone
   // dahlen: the pressure split on the gravitating solve (-up)
@@ -443,6 +445,12 @@ struct CaseOptions {
     args.AddOption(&cavity_taper, "-cavity-taper", "--cavity-taper",
                    "With -profile-fluid: the power of the taper of the "
                    "continuation into the core.");
+    args.AddOption(&eliminate_border, "-eliminate-border",
+                   "--eliminate-border", "-no-eliminate-border",
+                   "--no-eliminate-border",
+                   "With -profile-fluid: solve by eliminating the fluid's "
+                   "border in place of the fields "
+                   "(SetProfileFluidCondensation).");
     args.AddOption(&profile_fluid, "-profile-fluid", "--profile-fluid",
                    "Method referential: the fluid core by its pressure "
                    "profile (SetProfileFluid), on the discrete equilibrium "
@@ -1683,21 +1691,36 @@ class Case {
     const bool root = Mpi::Root();
     MFEM_VERIFY(dim == 3, "-profile-fluid: three dimensions.");
     const int first = manifest.Interfaces().front().attribute;
+    const auto walls = manifest.FluidSolidInterfaces(fluid_attributes[0]);
     MFEM_VERIFY(fluid_attributes.Size() == 1 &&
-                    manifest.FluidSolidInterfaces(fluid_attributes[0])
-                            .size() == 1,
-                "-profile-fluid supports one fluid core inside a solid "
-                "shell (the radial continuation is one-sided).");
-    const auto& itf = manifest.Interfaces()
-        [manifest.FluidSolidInterfaces(fluid_attributes[0])[0] - first];
-    profile_wall_ = itf.radius;
+                    (walls.size() == 1 || walls.size() == 2),
+                "-profile-fluid supports one fluid region: a core inside a "
+                "solid shell, or a shell between an inner core and a "
+                "mantle.");
+    // The fluid's outer wall, and its inner one where it is a shell.
+    profile_wall_ = 0.0;
+    profile_inner_wall_ = 0.0;
+    for (const int w : walls) {
+      profile_wall_ =
+          std::max(profile_wall_, manifest.Interfaces()[w - first].radius);
+    }
+    if (walls.size() == 2) {
+      profile_inner_wall_ =
+          std::min(manifest.Interfaces()[walls[0] - first].radius,
+                   manifest.Interfaces()[walls[1] - first].radius);
+    }
     const RadialProfiles radial(
         (manifest.Path().parent_path() / "radial_profiles.txt").string());
     const auto bounds = radial.Boundaries();
+    const int fluid_layer = walls.size() == 2 ? 1 : 0;
     MFEM_VERIFY(bounds.front() == 0.0 &&
-                    std::abs(bounds[1] - profile_wall_) <
+                    static_cast<int>(bounds.size()) > fluid_layer + 1 &&
+                    std::abs(bounds[fluid_layer + 1] - profile_wall_) <
+                        1e-10 * profile_wall_ &&
+                    std::abs(bounds[fluid_layer] - profile_inner_wall_) <=
                         1e-10 * profile_wall_,
-                "-profile-fluid: the fluid must be the innermost layer.");
+                "-profile-fluid: the fluid must be the innermost layer, or "
+                "the one about an inner core.");
     // The potential, zero at infinity: -G M / R at the surface, then
     // inwards by Simpson's rule on the gravity, layer by layer.
     const auto g = [&](real_t r) {
@@ -1713,18 +1736,29 @@ class Case {
       return sum;
     };
     real_t phi_wall = -G * radial.EnclosedMass(bounds.back()) / bounds.back();
-    for (int k = static_cast<int>(bounds.size()) - 1; k > 1; k--) {
+    for (int k = static_cast<int>(bounds.size()) - 1; k > fluid_layer + 1;
+         k--) {
       phi_wall -= integral(bounds[k - 1], bounds[k], 200);
     }
     const int table = 400;
     std::vector<real_t> radii(table + 1), levels(table + 1),
         densities(table + 1);
+    // Evenly in the square of the radius between the fluid's walls (from
+    // the centre for a core): the level is quadratic in the radius there.
+    const real_t r2_inner = profile_inner_wall_ * profile_inner_wall_;
+    const real_t r2_wall = profile_wall_ * profile_wall_;
     for (int i = 0; i <= table; i++) {
-      radii[i] =
-          profile_wall_ * std::sqrt(static_cast<real_t>(i) / table);
-      densities[i] = radial.Eval("rho", radii[i]);
+      radii[i] = std::sqrt(r2_inner + (r2_wall - r2_inner) * i / table);
     }
+    radii[0] = profile_inner_wall_;
     radii[table] = profile_wall_;
+    for (int i = 0; i <= table; i++) {
+      // Within the fluid: at its walls the density jumps.
+      const real_t r =
+          std::min(profile_wall_ * (1.0 - 1e-12),
+                   std::max(radii[i], profile_inner_wall_ * (1.0 + 1e-12)));
+      densities[i] = radial.Eval("rho", r);
+    }
     levels[table] = phi_wall;
     for (int i = table; i > 0; i--) {
       levels[i - 1] = levels[i] - integral(radii[i - 1], radii[i], 4);
@@ -1741,7 +1775,9 @@ class Case {
       std::vector<real_t> values(table + 1);
       for (int i = 0; i <= table; i++) {
         values[i] = excess.Value(
-            std::min(radii[i], profile_wall_ * (1.0 - 1e-12)), 0.0, 0.0);
+            std::min(profile_wall_ * (1.0 - 1e-12),
+                     std::max(radii[i], profile_inner_wall_ * (1.0 + 1e-12))),
+            0.0, 0.0);
       }
       profile_->SetBullenExcess(values);
     }
@@ -1759,9 +1795,12 @@ class Case {
       if (r >= bounds.back()) {
         return -G * radial.EnclosedMass(bounds.back()) / r;
       }
+      if (r < profile_inner_wall_) {
+        // Within an inner core: inwards from the fluid's inner wall.
+        return levels[0] - integral(r, profile_inner_wall_, 8);
+      }
       if (r <= profile_wall_) {
-        const real_t t = r / profile_wall_;
-        const real_t s = t * t * table;
+        const real_t s = (r * r - r2_inner) / (r2_wall - r2_inner) * table;
         const int i = std::min(static_cast<int>(s), table - 1);
         return levels[i] + (s - i) * (levels[i + 1] - levels[i]);
       }
@@ -1775,7 +1814,8 @@ class Case {
     *profile_zeta0_ = reference.Potential();
     profile_zeta0_c_ =
         std::make_unique<GridFunctionCoefficient>(profile_zeta0_.get());
-    const real_t model_mass = radial.EnclosedMass(profile_wall_);
+    const real_t model_mass = radial.EnclosedMass(profile_wall_) -
+                              radial.EnclosedMass(profile_inner_wall_);
     profile_mass_error_ =
         reference.Report().regions[0].mass / model_mass - 1.0;
     profile_newton_ = static_cast<int>(reference.Report().residuals.size());
@@ -2048,6 +2088,7 @@ class Case {
         continuation.taper_power = options.taper_power;
         continuation.radial_power = options.taper_radial;
         continuation.cavity_taper_power = options.cavity_taper;
+        continuation.inner_wall_radius = profile_inner_wall_;
         Ecomplement_ = NewRadialContinuation(*fes_u, *fes_complement_,
                                              fluid_attributes, profile_wall_,
                                              radius, r_out, continuation);
@@ -2057,6 +2098,29 @@ class Case {
             *fes_complement_, *Ecomplement_,
             {ProfileRegion{fluid_attributes, profile_.get(),
                            options.profile_fluid}});
+        ref_problem->SetProfileFluidCondensation(options.eliminate_border);
+        // A solid that only the fluid touches (an inner core) turns in
+        // it at no cost: its rotations are removed with the body's.
+        for (const int attribute : solid_attributes) {
+          bool enclosed = true;
+          for (const auto& f : manifest.Interfaces()) {
+            if (f.BelowAttribute() == attribute ||
+                f.AboveAttribute() == attribute) {
+              const int other = f.BelowAttribute() == attribute
+                                    ? f.AboveAttribute()
+                                    : f.BelowAttribute();
+              enclosed = enclosed && fluid_attributes.Find(other) >= 0;
+            }
+          }
+          if (enclosed) {
+            ref_problem->AddRegionRotations(Array<int>({attribute}));
+            if (root) {
+              std::cout << "Layer " << attribute
+                        << " is enclosed by fluid: its rotations are "
+                           "projected.\n";
+            }
+          }
+        }
         if (root) {
           std::cout << "Referential setup: the continuation "
                     << extension_seconds << " s, the profile fluid's forms "
@@ -2396,7 +2460,8 @@ class Case {
   std::unique_ptr<HypreParMatrix> Evac_, Ef_;
   // The fluid by its pressure profile (-profile-fluid).
   bool ref_profile_ = false;
-  real_t profile_wall_ = 0.0, profile_mass_error_ = 0.0;
+  real_t profile_wall_ = 0.0, profile_inner_wall_ = 0.0,
+         profile_mass_error_ = 0.0;
   int profile_newton_ = 0;
   std::optional<planetmodel::ModelFile> profile_model_file_;
   std::unique_ptr<TabulatedProfile> profile_;

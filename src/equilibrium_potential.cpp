@@ -855,6 +855,34 @@ StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
       breaks.push_back(c);
     }
   }
+  const real_t tolerance = region.neutral_tolerance;
+  if (region.breaks.empty() && region.survey_bins > 0) {
+    // The survey: each bin of the levels neutral (0), stratified (1) or
+    // unstable (-1) by the excess at its middle; a break where the kind
+    // changes, by bisection of the excess between the two middles. (An
+    // unstable interval becomes a layer of its own, which is refused
+    // below with its levels named.)
+    const int bins = region.survey_bins;
+    const real_t width = (highest - lowest) / bins;
+    auto kind = [&](real_t c) {
+      const real_t excess = region.profile->BullenExcess(c);
+      return excess > tolerance ? 1 : excess < -tolerance ? -1 : 0;
+    };
+    int last = kind(lowest + 0.5 * width);
+    for (int b = 1; b < bins; b++) {
+      const real_t middle = lowest + (b + 0.5) * width;
+      const int here = kind(middle);
+      if (here != last) {
+        real_t lo = middle - width, hi = middle;
+        for (int it = 0; it < 60; it++) {
+          const real_t mid = 0.5 * (lo + hi);
+          (kind(mid) == last ? lo : hi) = mid;
+        }
+        breaks.push_back(0.5 * (lo + hi));
+        last = here;
+      }
+    }
+  }
   std::sort(breaks.begin(), breaks.end());
   std::vector<real_t> ends{lowest};
   ends.insert(ends.end(), breaks.begin(), breaks.end());

@@ -368,6 +368,15 @@ class NonlinearSelfGravitatingProblem {
   void SetProfileFluid(std::vector<ProfileRegion> fluids,
                        const mfem::GridFunction& reference_potential);
   bool HasProfileFluid() const { return !fluids_.empty(); }
+  /** @brief A solid region of the body that only fluid touches (an
+   * inner core): its rotations are removed from every linear solve's
+   * displacement, with the body's rigid motions
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * AddRegionRotations()). On a spherically symmetric model they cost
+   * nothing. By the body's domain attributes; before the first solve. */
+  void AddRegionRotations(const mfem::Array<int>& solid_attributes) {
+    free_rotations_.push_back(solid_attributes);
+  }
   /** @brief The state's shift of each neutral region's levels and the
    * coefficients of each stratified region's change of its Bernoulli
    * function, region after region (FluidOffsets()). */
@@ -508,6 +517,8 @@ class NonlinearSelfGravitatingProblem {
   // equation of state, layers, and the fluid as a profile at the state.
   std::vector<StratifiedRegion> fluid_stratified_;
   void SyncFluids();
+  // The regions whose rotations are removed (AddRegionRotations()).
+  std::vector<mfem::Array<int>> free_rotations_;
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
   std::unique_ptr<mfem::GridFunction> zeta_complement_;
   std::unique_ptr<mfem::GridFunctionCoefficient> zeta0_c_;

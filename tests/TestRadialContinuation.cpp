@@ -205,6 +205,115 @@ TEST_P(RadialContinuationDim, TraceAndTapers) {
   EXPECT_EQ(worst, 0.0);
 }
 
+// A shell between two walls (RadialContinuationOptions::inner_wall_radius):
+// the canned ball with an inner core (data/earth_innercore_{2d,3d}.msh:
+// attributes 1 the inner core, 2 the fluid shell, 3 the mantle, 4 the
+// buffer; radii 1230/6371, 3483/6371, 1, and 1.2 or 1.4 outside). The
+// body is the inner core and the mantle together.
+TEST_P(RadialContinuationDim, AShellBetweenTwoWalls) {
+  const int dim = GetParam();
+  const double r_inner = 1230.0 / 6371.0, r_out = dim == 2 ? 1.2 : 1.4;
+  Mesh parent(dim == 2 ? "../data/earth_innercore_2d.msh"
+                       : "../data/earth_innercore_3d.msh",
+              1, 1);
+  Array<int> body_attr({1, 3}), complement_attr({2, 4}), cavity_attr({2});
+  SubMesh body = SubMesh::CreateFromDomain(parent, body_attr);
+  SubMesh complement = SubMesh::CreateFromDomain(parent, complement_attr);
+  H1_FECollection fec(2, dim);
+  FiniteElementSpace fes_u(&body, &fec, dim), fes_c(&complement, &fec, dim);
+  RadialContinuationOptions options;
+  options.inner_wall_radius = r_inner;
+  auto E = NewRadialContinuation(fes_u, fes_c, cavity_attr, kRc, 1.0, r_out,
+                                 options);
+  Nodes nodes(fes_c);
+  auto in_shell = [&](int i) {
+    const double r = nodes.Radius(i);
+    return r > r_inner * (1.0 + 1e-9) && r < kRc * (1.0 - 1e-9);
+  };
+  auto weight = [&](int i) {
+    return (nodes.Radius(i) - r_inner) / (kRc - r_inner);
+  };
+  GridFunction u(&fes_u), U(&fes_c);
+
+  // A constant on the inner core and another on the mantle: a node of
+  // the shell takes them by its place between the walls.
+  Vector c_inner(dim), c_mantle(dim);
+  c_inner = 0.3;
+  c_inner(0) = -0.2;
+  c_mantle = -0.5;
+  c_mantle(0) = 0.7;
+  VectorFunctionCoefficient two(dim, [&](const Vector& x, Vector& v) {
+    v = x.Norml2() < 0.5 * (r_inner + kRc) ? c_inner : c_mantle;
+  });
+  u.ProjectCoefficient(two);
+  E->Mult(u, U);
+  double worst = 0.0;
+  int shell_nodes = 0;
+  for (int i = 0; i < fes_c.GetNDofs(); i++) {
+    if (!in_shell(i)) {
+      continue;
+    }
+    shell_nodes++;
+    const double a = weight(i);
+    for (int d = 0; d < dim; d++) {
+      worst = std::max(worst, std::abs(U(fes_c.DofToVDof(i, d)) -
+                                       (a * c_mantle(d) +
+                                        (1.0 - a) * c_inner(d))));
+    }
+  }
+  EXPECT_GT(shell_nodes, 0);
+  EXPECT_LT(worst, 1e-12);
+
+  // A rigid motion of the two solids together is continued rigidly: a
+  // translation exactly, a rotation to the projections' small push into
+  // the solids (a part in a thousand of the radius).
+  VectorFunctionCoefficient rigid(dim, RigidField);
+  GridFunction exact(&fes_c);
+  u.ProjectCoefficient(rigid);
+  exact.ProjectCoefficient(rigid);
+  E->Mult(u, U);
+  worst = 0.0;
+  for (int i = 0; i < fes_c.GetNDofs(); i++) {
+    if (!in_shell(i)) {
+      continue;
+    }
+    for (int d = 0; d < dim; d++) {
+      const int v = fes_c.DofToVDof(i, d);
+      worst = std::max(worst, std::abs(U(v) - exact(v)));
+    }
+  }
+  EXPECT_LT(worst, 3e-3);
+
+  // The trace is copied on both walls and on the surface.
+  VectorFunctionCoefficient smooth(
+      dim, [](const Vector& x, Vector& v) { SmoothField(x, v, 1.0, 0.3); });
+  u.ProjectCoefficient(smooth);
+  E->Mult(u, U);
+  FiniteElementSpace parent_fes(&parent, &fec, dim);
+  SubMeshDofInjection inj_c(fes_c, parent_fes), inj_b(fes_u, parent_fes);
+  auto J = NewSubMeshPairingMatrix(inj_c, inj_b);
+  Vector trace(fes_c.GetVSize());
+  J->Mult(u, trace);
+  int on_inner = 0, on_outer = 0;
+  worst = 0.0;
+  for (int i = 0; i < fes_c.GetNDofs(); i++) {
+    const int v = fes_c.DofToVDof(i, 0);
+    if (J->RowSize(v) == 0) {
+      continue;
+    }
+    const double r = nodes.Radius(i);
+    on_inner += std::abs(r - r_inner) < 1e-3 ? 1 : 0;
+    on_outer += std::abs(r - kRc) < 1e-3 ? 1 : 0;
+    for (int d = 0; d < dim; d++) {
+      const int w = fes_c.DofToVDof(i, d);
+      worst = std::max(worst, std::abs(U(w) - trace(w)));
+    }
+  }
+  EXPECT_GT(on_inner, 0);
+  EXPECT_GT(on_outer, 0);
+  EXPECT_LT(worst, 1e-14);
+}
+
 TEST_P(RadialContinuationDim, RigidRule) {
   const int dim = GetParam();
   RadialContinuationOptions options;

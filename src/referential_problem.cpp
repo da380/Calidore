@@ -270,8 +270,9 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
       for (int i = 0; i < elem.Size(); i++) {
         if (elem[i] < 0) {
           for (int d = 0; d < dim; d++) {
-            retry(d, static_cast<int>(which.size())) =
-                pts(d, i) * factor / pullback;
+            // (At the factor times the first point's radius, as the
+            // parallel overload has it: the two then give one operator.)
+            retry(d, static_cast<int>(which.size())) = pts(d, i) * factor;
           }
           which.push_back(i);
         }
@@ -349,7 +350,7 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialVacuumExtension(
 
 std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
     FiniteElementSpace& solid_fes, FiniteElementSpace& fluid_fes,
-    real_t r_interface, real_t taper_power, real_t pushout) {
+    real_t r_interface, real_t taper_power, real_t pushout, real_t r_inner) {
   MFEM_VERIFY(solid_fes.FEColl() == fluid_fes.FEColl() &&
                   solid_fes.GetVDim() == fluid_fes.GetVDim(),
               "NewRadialFluidExtension: the spaces must share a "
@@ -415,7 +416,7 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
       r += coords(d, sb) * coords(d, sb);
     }
     r = std::sqrt(r);
-    real_t t = r / r_interface;
+    real_t t = (r - r_inner) / (r_interface - r_inner);
     t = std::min(real_t(1), std::max(real_t(0), t));
     t = std::pow(t, taper_power);
     if (t > 0.0 && r > 1e-12 * r_interface) {
@@ -461,8 +462,9 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
       for (int i = 0; i < elem.Size(); i++) {
         if (elem[i] < 0) {
           for (int d = 0; d < dim; d++) {
-            retry(d, static_cast<int>(which.size())) =
-                pts(d, i) * factor / pushout;
+            // (At the factor times the first point's radius, as the
+            // parallel overload has it: the two then give one operator.)
+            retry(d, static_cast<int>(which.size())) = pts(d, i) * factor;
           }
           which.push_back(i);
         }
@@ -528,7 +530,7 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
 #ifdef MFEM_USE_MPI
 std::unique_ptr<mfem::HypreParMatrix> NewRadialFluidExtension(
     ParFiniteElementSpace& solid_fes, ParFiniteElementSpace& fluid_fes,
-    real_t r_interface, real_t taper_power, real_t pushout) {
+    real_t r_interface, real_t taper_power, real_t pushout, real_t r_inner) {
   MFEM_VERIFY(solid_fes.FEColl() == fluid_fes.FEColl() &&
                   solid_fes.GetVDim() == fluid_fes.GetVDim(),
               "NewRadialFluidExtension: the spaces must share a "
@@ -603,7 +605,7 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialFluidExtension(
       r += coords(d, sb) * coords(d, sb);
     }
     r = std::sqrt(r);
-    real_t t = r / r_interface;
+    real_t t = (r - r_inner) / (r_interface - r_inner);
     t = std::min(real_t(1), std::max(real_t(0), t));
     t = std::pow(t, taper_power);
     if (t == 0.0 || r <= 1e-12 * r_interface) {
@@ -1188,9 +1190,15 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialContinuation(
   SubMesh buffer = SubMesh::CreateFromDomain(parent, buffer_attributes);
   FiniteElementSpace cavity_fes(&cavity, fec, vdim, body_fes.GetOrdering());
   FiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
+  const real_t r_inner = options.inner_wall_radius;
+  MFEM_VERIFY(r_inner >= 0.0 && r_inner < r_wall &&
+                  (r_inner == 0.0 || !options.rigid_cavity),
+              "NewRadialContinuation: an inner wall is inside the outer "
+              "one, and not with the rigid rule of the cavity.");
   auto E_cavity =
       NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
-                              options.cavity_taper_power, options.pushout);
+                              r_inner > 0.0 ? 1.0 : options.cavity_taper_power,
+                              options.pushout, r_inner);
   auto E_buffer =
       NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
                                options.taper_power, options.pullback,
@@ -1201,6 +1209,20 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialContinuation(
   SubMeshDofInjection inj_comp(complement_fes, parent_fes);
   SubMeshDofInjection inj_cavity(cavity_fes, parent_fes);
   SubMeshDofInjection inj_buffer(buffer_fes, parent_fes);
+
+  if (r_inner > 0.0) {
+    // A shell between two walls: the outer wall's part above, linear in
+    // the radius and nothing at the inner wall; the inner wall's part,
+    // which is the rule of a buffer outside a body of the inner radius,
+    // nothing at the outer wall. Each copies the trace on both walls:
+    // one copy is taken off.
+    auto E_inner = NewRadialVacuumExtension(body_fes, cavity_fes, r_inner,
+                                            r_wall, 1.0, options.pullback, 0.0);
+    SubMeshDofInjection inj_body(body_fes, parent_fes);
+    auto J = NewSubMeshPairingMatrix(inj_cavity, inj_body);
+    std::unique_ptr<SparseMatrix> both(mfem::Add(*E_cavity, *E_inner));
+    E_cavity.reset(mfem::Add(1.0, *both, -1.0, *J));
+  }
 
   if (options.rigid_cavity) {
     // E u = R[u] + E_0 (u - R[u]) in the cavity: E_0 + (R_c - E_0 R_b) C,
@@ -1306,9 +1328,15 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
   ParSubMesh buffer = ParSubMesh::CreateFromDomain(parent, buffer_attributes);
   ParFiniteElementSpace cavity_fes(&cavity, fec, vdim, body_fes.GetOrdering());
   ParFiniteElementSpace buffer_fes(&buffer, fec, vdim, body_fes.GetOrdering());
+  const real_t r_inner = options.inner_wall_radius;
+  MFEM_VERIFY(r_inner >= 0.0 && r_inner < r_wall &&
+                  (r_inner == 0.0 || !options.rigid_cavity),
+              "NewRadialContinuation: an inner wall is inside the outer "
+              "one, and not with the rigid rule of the cavity.");
   auto E_cavity =
       NewRadialFluidExtension(body_fes, cavity_fes, r_wall,
-                              options.cavity_taper_power, options.pushout);
+                              r_inner > 0.0 ? 1.0 : options.cavity_taper_power,
+                              options.pushout, r_inner);
   auto E_buffer =
       NewRadialVacuumExtension(body_fes, buffer_fes, r_body, r_outer,
                                options.taper_power, options.pullback,
@@ -1319,6 +1347,16 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
   SubMeshDofInjection inj_comp(complement_fes, parent_fes);
   SubMeshDofInjection inj_cavity(cavity_fes, parent_fes);
   SubMeshDofInjection inj_buffer(buffer_fes, parent_fes);
+
+  if (r_inner > 0.0) {
+    // As in serial: the two walls' parts, less one copy of the trace.
+    auto E_inner = NewRadialVacuumExtension(body_fes, cavity_fes, r_inner,
+                                            r_wall, 1.0, options.pullback, 0.0);
+    SubMeshDofInjection inj_body(body_fes, parent_fes);
+    auto J = NewSubMeshPairingTrueDofMatrix(inj_cavity, inj_body);
+    std::unique_ptr<HypreParMatrix> both(ParAdd(E_cavity.get(), E_inner.get()));
+    E_cavity.reset(mfem::Add(1.0, *both, -1.0, *J));
+  }
 
   if (options.rigid_cavity) {
     // As in serial, on true dofs; the wall's columns are gathered to
@@ -1970,6 +2008,60 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupRigidModes() {
     n.GetBlock(1) = ones_;
     projector_block_->Add(n);
   }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::AddRegionRotations(
+    const Array<int>& solid_attributes) {
+  Mesh* mesh = fes_->GetMesh();
+  Array<int> attr_marker(mesh->attributes.Max());
+  attr_marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= attr_marker.Size(),
+                "AddRegionRotations: no such attribute of the body's mesh.");
+    attr_marker[a - 1] = 1;
+  }
+  // The dofs of the region's elements.
+  Array<int> in_region(fes_->GetVSize());
+  in_region = 0;
+  Array<int> vdofs;
+  for (int e = 0; e < mesh->GetNE(); e++) {
+    if (attr_marker[mesh->GetAttribute(e) - 1]) {
+      fes_->GetElementVDofs(e, vdofs);
+      for (const int v : vdofs) {
+        in_region[FiniteElementSpace::DecodeDof(v)] = 1;
+      }
+    }
+  }
+  auto gf = detail::MakeGridFunction(fes_);
+  BlockVector n(offsets_);
+  auto add = [&](VectorCoefficient& c) {
+    gf->ProjectCoefficient(c);
+    for (int i = 0; i < in_region.Size(); i++) {
+      if (!in_region[i]) {
+        (*gf)[i] = 0.0;
+      }
+    }
+    Vector t;
+    gf->GetTrueDofs(t);
+    if (projector_u_->Add(t)) {
+      // The same vector as the displacement's projector now holds it
+      // (orthonormal to the others), with no potential partner.
+      n.GetBlock(0) = projector_u_->Basis(projector_u_->Size() - 1);
+      n.GetBlock(1) = 0.0;
+      projector_block_->Add(n);
+    }
+  };
+  auto& map = *ref_rheology_->EquilibriumMapping();
+  if (dim_ == 2) {
+    MappedRotation rot(map, 2);
+    add(rot);
+  } else {
+    for (int c = 0; c < 3; c++) {
+      MappedRotation rot(map, c);
+      add(rot);
+    }
+  }
+  MarkOperatorDirty();
 }
 
 // ---------------------------------------------------------------------------

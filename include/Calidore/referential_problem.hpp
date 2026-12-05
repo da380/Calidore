@@ -106,7 +106,11 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
  * into the solid by @p pushout for robust point location. The interior
  * rule is a gauge choice: agreement of observables between two
  * @f$E@f$s is a gauge-invariance test. The extension is one-sided:
- * nested shells (a fluid layer between two solids) are not supported.
+ * with @p r_inner above zero the taper is
+ * @f$((r - r_i)/(r_c - r_i))^p@f$, vanishing at an inner sphere, which
+ * is the outer wall's part of a fluid shell's continuation
+ * (NewRadialContinuation() with
+ * RadialContinuationOptions::inner_wall_radius adds the inner wall's).
  *
  * Both spaces must share the solid space's FiniteElementCollection
  * object and live on SubMeshes of one parent. Returns fluid vsize by
@@ -115,7 +119,7 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialVacuumExtension(
 std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
     mfem::FiniteElementSpace& solid_fes, mfem::FiniteElementSpace& fluid_fes,
     mfem::real_t r_interface, mfem::real_t taper_power = 2.0,
-    mfem::real_t pushout = 1.001);
+    mfem::real_t pushout = 1.001, mfem::real_t r_inner = 0.0);
 
 #ifdef MFEM_USE_MPI
 /**
@@ -129,7 +133,8 @@ std::unique_ptr<mfem::SparseMatrix> NewRadialFluidExtension(
 std::unique_ptr<mfem::HypreParMatrix> NewRadialFluidExtension(
     mfem::ParFiniteElementSpace& solid_fes,
     mfem::ParFiniteElementSpace& fluid_fes, mfem::real_t r_interface,
-    mfem::real_t taper_power = 2.0, mfem::real_t pushout = 1.001);
+    mfem::real_t taper_power = 2.0, mfem::real_t pushout = 1.001,
+    mfem::real_t r_inner = 0.0);
 #endif
 
 /** @brief Options of NewRadialContinuation(). */
@@ -157,6 +162,17 @@ struct RadialContinuationOptions {
   /// are dense in the wall's dofs: every one of them holds every wall
   /// dof.
   bool rigid_cavity = false;
+  /// The cavity is a shell between two walls of the body, this the
+  /// radius of the inner one (zero: an enclosed cavity). A node of the
+  /// shell then takes the two walls' displacements at its radial
+  /// projections onto them, weighted linearly in the radius between
+  /// them:
+  /// @f$E u = a\,u(x_c) + (1 - a)\,u(x_i)@f$,
+  /// @f$a = (r - r_i)/(r_c - r_i)@f$. A rigid motion common to the two
+  /// walls is continued rigidly (a rotation to the projections' small
+  /// push into the solids). Not with rigid_cavity; the cavity's taper
+  /// power is not used.
+  mfem::real_t inner_wall_radius = 0.0;
 };
 
 /**
@@ -619,6 +635,20 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * whole-body. The metric is assembled at solver setup,
    * after all SetFluid() configuration. */
   void SetTisserandGauge(bool on);
+
+  /**
+   * @brief Remove the rotations of a solid region enclosed by fluid (an
+   * inner core) from the displacement, with the body's rigid motions.
+   *
+   * On a spherically symmetric model a solid that only a fluid touches
+   * can turn within it at no cost: its rotations about the centre are
+   * null vectors of the operator. Its translations are not (gravity
+   * restores them) and stay. Before the first Solve().
+   *
+   * @param solid_attributes The region's domain attributes on the
+   * body's (Sub)Mesh.
+   */
+  void AddRegionRotations(const mfem::Array<int>& solid_attributes);
 
   /**
    * @brief Ball-wide mode: regularise the pure-gauge vacuum-extension
