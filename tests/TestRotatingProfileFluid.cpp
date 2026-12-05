@@ -27,6 +27,9 @@
     load. The rotation is a strong one, the centrifugal acceleration an
     eighth of gravity at the surface, and it changes the response by
     several per cent, far above the agreement.
+  - With a stably stratified core: the fluid's labels are then levels of
+    the geopotential, and its border has the applied potential's terms
+    in every coefficient. The derivatives again, in two dimensions.
 */
 
 namespace {
@@ -56,6 +59,19 @@ struct RotatingBody {
   std::unique_ptr<EquilibriumPotential> potential;
   std::unique_ptr<SparseMatrix> E;
   Array<int> surface;
+  // With an excess of its Bullen parameter the core is stably
+  // stratified, of this degree, with an equation of state whose labels
+  // go beyond the reference's levels (so that the fluid's terms are
+  // twice differentiable near the reference, for the gates by
+  // differences).
+  int degree = 0;
+  std::unique_ptr<HomotheticEquationOfState> wide;
+
+  ProfileRegion Region() {
+    ProfileRegion region{core, &profile, degree};
+    region.equation_of_state = wide.get();
+    return region;
+  }
 
   static Mesh Load(int dim, int refinements) {
     Mesh mesh(CoreMeshFile(dim).c_str(), 1, 1);
@@ -92,7 +108,8 @@ struct RotatingBody {
     return TabulatedProfile(levels, densities);
   }
 
-  RotatingBody(int dim_, int order, real_t omega2, int refinements = 0)
+  RotatingBody(int dim_, int order, real_t omega2, int refinements = 0,
+               real_t excess = 0.0, int degree_ = 0)
       : dim(dim_),
         parent(Load(dim_, refinements)),
         body(SubMesh::CreateFromDomain(parent, body_attr)),
@@ -121,6 +138,14 @@ struct RotatingBody {
         rho(MantleDensity()) {
     reference.omega2 = dim == 2 ? omega2 : 0.0;
     reference.Prepare(profile);
+    if (excess > 0.0) {
+      degree = degree_;
+      profile.SetBullenExcess(excess);
+      const real_t range = profile.HighestLevel() - profile.LowestLevel();
+      wide = std::make_unique<HomotheticEquationOfState>(
+          profile, profile.LowestLevel() - 0.1 * range,
+          profile.HighestLevel() + 0.1 * range);
+    }
     potential = std::make_unique<EquilibriumPotential>(
         fes_zeta, rho, std::vector<ProfileRegion>{{core, &profile}}, kG,
         DtNDegree(dim));
@@ -142,7 +167,7 @@ struct RotatingBody {
     auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim));
     p->SetAppliedPotential(psi);
-    p->SetProfileFluid({{core, &profile}}, potential->Potential());
+    p->SetProfileFluid({Region()}, potential->Potential());
     if (sigma) {
       p->SetSurfaceLoad(*sigma, surface);
     }
@@ -397,4 +422,120 @@ TEST(RotatingProfileFluid, AUniformLoadAgainstTheIndependentCalculation) {
     EXPECT_GT(rotation, 100.0 * errors.back());
   }
   EXPECT_LT(errors[1], errors[0]);
+}
+
+// A stably stratified core in the turning frame: the residual and the
+// tangent with the border's several coefficients.
+TEST(RotatingProfileFluid, AStratifiedCoreByDifferences) {
+  const int dim = 2;
+  const real_t excess = 0.3;
+  RotatingBody b(dim, 2, 1.0, 0, excess, 3);
+  FunctionCoefficient sigma(Load);
+  auto p = b.Problem(&sigma);
+  const int n = p->LevelShifts().Size();
+  ASSERT_EQ(n, 4);
+  VectorFunctionCoefficient u_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+  VectorFunctionCoefficient v_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  VectorFunctionCoefficient w_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  FunctionCoefficient z_c([](const Vector& x) {
+    return 0.05 * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2);
+  });
+  FunctionCoefficient chi_c([](const Vector& x) {
+    return std::cos(1.3 * x[0] - 0.6) * std::sin(0.9 * x[1] + 0.5);
+  });
+  FunctionCoefficient eta_c(
+      [](const Vector& x) { return std::sin(0.8 * x[0] + 1.9 * x[1]); });
+  GridFunction u0(&b.fes_u), v(&b.fes_u), w(&b.fes_u);
+  GridFunction z0(&b.fes_zeta), chi(&b.fes_zeta), eta(&b.fes_zeta);
+  u0.ProjectCoefficient(u_c);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  z0.ProjectCoefficient(z_c);
+  z0 += p->ReferencePotential();
+  chi.ProjectCoefficient(chi_c);
+  eta.ProjectCoefficient(eta_c);
+  // The change of the Bernoulli function and its variations, of the
+  // stratification's size (the maximum over the labels is then not
+  // degenerate).
+  Vector gamma0(n), v_gamma(n), w_gamma(n);
+  gamma0[0] = 0.03;
+  gamma0[1] = 0.03 + 0.02 * excess;
+  v_gamma[0] = 0.7;
+  v_gamma[1] = 0.7 + 0.5 * excess;
+  w_gamma[0] = -1.3;
+  w_gamma[1] = -1.3 + 0.4 * excess;
+  for (int k = 2; k < n; k++) {
+    gamma0[k] = 1e-3 * excess / (k * k);
+    v_gamma[k] = 0.05 * excess / (k * k) * (k % 2 ? 1.0 : -1.0);
+    w_gamma[k] = 0.04 * excess / (k * k);
+  }
+  auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
+                 const Vector& dgamma) {
+    p->Displacement() = u0;
+    p->Displacement().Add(step, du);
+    p->Potential() = z0;
+    p->Potential().Add(step, dz);
+    p->LevelShifts() = gamma0;
+    p->LevelShifts().Add(step, dgamma);
+  };
+  const real_t h = 1e-4;
+  auto derivative = [&](const GridFunction& du, const GridFunction& dz,
+                        const Vector& dgamma, auto&& value) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma);
+      return value();
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  set(0.0, v, chi, v_gamma);
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  const real_t pairing = r_u * v + r_zeta * chi + r_gamma * v_gamma;
+  const real_t dE = derivative(v, chi, v_gamma, [&] { return p->Energy(); });
+  EXPECT_NEAR(dE, pairing, 1e-5 * std::abs(pairing));
+
+  set(0.0, v, chi, v_gamma);
+  auto& tangent = p->Tangent();
+  Vector k_u, k_zeta, k_gamma(n);
+  tangent.ApplyBlockOperator(w, eta, k_u, k_zeta);
+  for (int k = 0; k < n; k++) {
+    k_u.Add(w_gamma[k], tangent.ProfileFluidColumnU(k));
+    k_zeta.Add(w_gamma[k], tangent.ProfileFluidColumnZeta(k));
+    k_gamma[k] = tangent.ProfileFluidColumnU(k) * w +
+                 tangent.ProfileFluidColumnZeta(k) * eta;
+    for (int l = 0; l < n; l++) {
+      k_gamma[k] += tangent.ProfileFluidBlock()(k, l) * w_gamma[l];
+    }
+  }
+  const real_t vKw = k_u * v + k_zeta * chi + k_gamma * v_gamma;
+  const real_t dr = derivative(w, eta, w_gamma, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_u * v + a_zeta * chi + a_gamma * v_gamma;
+  });
+  // The border's rows by themselves, where the applied potential's part
+  // of a stratified fluid's columns is.
+  GridFunction zero_z(&b.fes_zeta);
+  zero_z = 0.0;
+  Vector no_gamma(n);
+  no_gamma = 0.0;
+  const real_t rows = derivative(w, zero_z, no_gamma, [&] {
+    Vector a_u, a_zeta, a_gamma;
+    p->Residual(a_u, a_zeta, a_gamma);
+    return a_gamma * v_gamma;
+  });
+  set(0.0, v, chi, v_gamma);
+  real_t rows_tangent = 0.0;
+  for (int k = 0; k < n; k++) {
+    rows_tangent += v_gamma[k] * (tangent.ProfileFluidColumnU(k) * w);
+  }
+  std::cout << "stratified: dE " << dE << " against " << pairing << "; v K w "
+            << vKw << " against " << dr << "; the border's rows in the "
+            << "displacement " << rows_tangent << " against " << rows << "\n";
+  EXPECT_NEAR(dr, vKw, 1e-5 * std::abs(vKw));
+  EXPECT_NEAR(rows, rows_tangent, 1e-5 * std::abs(rows_tangent));
 }

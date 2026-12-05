@@ -1225,8 +1225,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * number. Where @f$D@f$ has no inverse to rounding (an incompressible
    * neutral fluid) the default elimination is used.
    *
-   * With the profile fluids alone: not with the level border, the water
-   * load, rotation or the Tisserand gauge, where it is ignored.
+   * The rate of rotation as an unknown (SetSpin(), SetSpinFromData())
+   * is eliminated with it, its unknowns joining the fluids' in one
+   * small block: seven solves of a column become none. Not with the
+   * level border, the water load, the older rotation borders or the
+   * Tisserand gauge, where the option is ignored.
    */
   void SetProfileFluidCondensation(bool on = true) { profile_condense_ = on; }
   bool ProfileFluidCondensation() const { return profile_condense_; }

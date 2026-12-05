@@ -5101,19 +5101,50 @@ bool InvertSmall(const DenseMatrix& A, DenseMatrix& inverse) {
 
 bool LinearQuasiStaticReferentialSelfGravitatingProblem::
     SolveCondensedProfileBorder(const Vector& B, Vector& X, bool& done) {
-  const int np = profile_Db_.Height();
-  // The border's block and its inverse, where it has one to rounding.
-  DenseMatrix D_inverse;
-  done = InvertSmall(profile_Db_, D_inverse);
-  if (!done) {
-    return false;
+  // The borders that are eliminated here: the profile fluids' and, with
+  // the rate of rotation an unknown, the rate's (and the centre's), with
+  // their block against the fluids'.
+  const int nf = profile_enabled_ ? profile_Db_.Height() : 0;
+  const int nq = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
+  const int np = nf + nq;
+  if (spin_enabled_) {
+    BuildSpinBorder();
   }
+  std::vector<Vector> cols_u(np), cols_z(np);
+  DenseMatrix D(np);
+  D = 0.0;
   Vector r(np), s(np);
   r = 0.0;
-  if (profile_border_load_.Size() > 0) {
-    MFEM_VERIFY(profile_border_load_.Size() == np,
+  for (int k = 0; k < nf; k++) {
+    cols_u[k].MakeRef(profile_col_u_[k], 0, profile_col_u_[k].Size());
+    cols_z[k].MakeRef(profile_col_z_[k], 0, profile_col_z_[k].Size());
+    for (int l = 0; l < nf; l++) {
+      D(k, l) = profile_Db_(k, l);
+    }
+  }
+  if (nf > 0 && profile_border_load_.Size() > 0) {
+    MFEM_VERIFY(profile_border_load_.Size() == nf,
                 "SetProfileFluidBorderLoad: one for each coefficient.");
-    r = profile_border_load_;
+    for (int k = 0; k < nf; k++) {
+      r[k] = profile_border_load_[k];
+    }
+  }
+  for (int k = 0; k < nq; k++) {
+    cols_u[nf + k].MakeRef(spin_col_u_[k], 0, spin_col_u_[k].Size());
+    cols_z[nf + k].MakeRef(spin_col_z_[k], 0, spin_col_z_[k].Size());
+    r[nf + k] = spin_load_.Size() == nq ? spin_load_[k] : spin_r_[k];
+    for (int l = 0; l < nq; l++) {
+      D(nf + k, nf + l) = spin_D_(k, l);
+    }
+    for (int i = 0; i < nf; i++) {
+      D(nf + k, i) = D(i, nf + k) = spin_cross_(k, i);
+    }
+  }
+  // The borders' block and its inverse, where it has one to rounding.
+  DenseMatrix D_inverse;
+  done = InvertSmall(D, D_inverse);
+  if (!done) {
+    return false;
   }
   D_inverse.Mult(r, s);
 
@@ -5123,12 +5154,12 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   B_block_->GetBlock(0) = B;
   B_block_->GetBlock(1) = B_zeta_;
   for (int k = 0; k < np; k++) {
-    B_block_->GetBlock(0).Add(-s[k], profile_col_u_[k]);
-    B_block_->GetBlock(1).Add(-s[k], profile_col_z_[k]);
+    B_block_->GetBlock(0).Add(-s[k], cols_u[k]);
+    B_block_->GetBlock(1).Add(-s[k], cols_z[k]);
   }
 
   CondensedBorderOperator condensed(
-      *block_op_, offsets_[1], profile_col_u_, profile_col_z_, D_inverse,
+      *block_op_, offsets_[1], cols_u, cols_z, D_inverse,
       [this](const Vector& a, const Vector& b) { return Dot(a, b); });
   ProjectedOperator projected_operator(condensed, *projector_block_);
   auto krylov = MakeBlockKrylov();
@@ -5159,12 +5190,18 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
     Zeta_true_ = X_block_->GetBlock(1);
   }
   // y = D^{-1} (r - B^T x).
-  Vector t(np);
+  Vector t(np), y(np);
   for (int k = 0; k < np; k++) {
-    t[k] = r[k] - Dot(profile_col_u_[k], X) - Dot(profile_col_z_[k], Zeta_true_);
+    t[k] = r[k] - Dot(cols_u[k], X) - Dot(cols_z[k], Zeta_true_);
   }
-  profile_gamma_.SetSize(np);
-  D_inverse.Mult(t, profile_gamma_);
+  D_inverse.Mult(t, y);
+  profile_gamma_.SetSize(nf);
+  for (int k = 0; k < nf; k++) {
+    profile_gamma_[k] = y[k];
+  }
+  for (int k = 0; k < nq; k++) {
+    (k < 3 ? spin_omega_[k] : spin_centre_[k - 3]) = y[nf + k];
+  }
   DistributePotential(Zeta_true_);
   return ok;
 }
@@ -5175,9 +5212,8 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const
       !profile_enabled_ && !spin_enabled_) {
     return SolveUnbordered(B, X);
   }
-  if (profile_condense_ && profile_enabled_ && !sea_enabled_ &&
-      !rot_enabled_ && !level_enabled_ && !tisserand_gauge_ &&
-      !spin_enabled_) {
+  if (profile_condense_ && (profile_enabled_ || spin_enabled_) &&
+      !sea_enabled_ && !rot_enabled_ && !level_enabled_ && !tisserand_gauge_) {
     bool done = false;
     const bool ok = SolveCondensedProfileBorder(B, X, done);
     if (done) {

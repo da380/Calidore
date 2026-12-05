@@ -1,3 +1,5 @@
+#include <chrono>
+
 #include "EquilibriumPotentialTestCommon.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "NonlinearTestCommon.hpp"
@@ -682,7 +684,7 @@ struct Spinning {
   FunctionCoefficient sigma;
   NonlinearSelfGravitatingProblem problem;
 
-  Spinning(TwoBodies& p, bool with_load)
+  Spinning(TwoBodies& p, bool with_load, bool eliminate_border = false)
       : s(p.sphere, *p.E, &p.map, p.spec),
         pushed(3, *s.stress, p.map),
         law(3, s.Xi, &pushed),
@@ -695,6 +697,7 @@ struct Spinning {
     if (with_load) {
       problem.SetSurfaceLoad(sigma, p.sphere.surface);
     }
+    problem.Options().eliminate_fluid_border = eliminate_border;
   }
 };
 
@@ -1101,6 +1104,35 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   const auto& steps = problem.Corrections();
   ASSERT_GE(steps.size(), 3u);
   EXPECT_LT(steps[2] / steps[1], 0.05);
+
+  // With the borders eliminated in place of the fields (the fluid's, the
+  // rate's and the centre's, in one small block): the same state, by
+  // one solve to a tangent where the other route has eight.
+  {
+    Spinning eliminated(p, true, true);
+    eliminated.problem.Options().refresh_contraction = 0.0;
+    const auto begun = std::chrono::steady_clock::now();
+    ASSERT_TRUE(eliminated.problem.Solve());
+    const real_t seconds = std::chrono::duration<real_t>(
+                               std::chrono::steady_clock::now() - begun)
+                               .count();
+    Vector rate(eliminated.problem.AngularVelocity());
+    rate -= omega;
+    Vector axis_point(eliminated.problem.RotationCentre());
+    axis_point -= centre;
+    std::cout << "the borders eliminated: u against the other route "
+              << RelDiff(eliminated.problem.Displacement(),
+                         problem.Displacement())
+              << ", the rate " << rate.Norml2() / omega.Norml2()
+              << ", the centre " << axis_point.Norml2() / centre.Norml2()
+              << "; " << eliminated.problem.Iterations() << " iterations, "
+              << seconds << " s\n";
+    EXPECT_LT(RelDiff(eliminated.problem.Displacement(),
+                      problem.Displacement()),
+              1e-6);
+    EXPECT_LT(rate.Norml2(), 1e-7 * omega.Norml2());
+    EXPECT_LT(axis_point.Norml2(), 1e-5 * centre.Norml2());
+  }
 
   // The state in the mantle's frame: the mantle's displacement from the
   // reference then has no net rotation or translation, and what no
