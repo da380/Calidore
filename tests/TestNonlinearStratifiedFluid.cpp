@@ -64,6 +64,7 @@ struct StratifiedBody {
   // Above zero: the region's layers are found by a survey of its
   // profile in that many bins, and its breaks are not given.
   int survey_bins = 0;
+  int breaks_given = 0;
 
   static Mesh Load(int dim, int refinements) {
     Mesh mesh(CoreMeshFile(dim).c_str(), 1, 1);
@@ -155,7 +156,10 @@ struct StratifiedBody {
     region.continuation_low_pressure = table.ContinuationUpper();
     region.equation_of_state = wide.get();
     if (survey_bins > 0) {
-      region.survey_bins = survey_bins;  // the layers found, not given
+      // The layers found, not given, but for the first `breaks_given`.
+      region.survey_bins = survey_bins;
+      const auto all = profile.Breaks();
+      region.breaks.assign(all.begin(), all.begin() + breaks_given);
     } else {
       region.breaks = profile.Breaks();
     }
@@ -756,4 +760,17 @@ TEST(LayeredRadialBenchmark, TheSurveyFindsTheLayers) {
   ASSERT_TRUE(p->Solve());
   ASSERT_TRUE(q->Solve());
   EXPECT_LT(RelDiff(q->Displacement(), p->Displacement()), 1e-8);
+
+  // With one of the breaks given (as a model gives those at its
+  // interfaces) the survey finds the other, and does not find the given
+  // one again.
+  StratifiedBody mixed(dim, 2, 0.0, 4, 0, false, {0.3, 0.0, 1.0}, {0.35, 0.7});
+  mixed.survey_bins = 48;
+  mixed.breaks_given = 1;
+  const auto both = mixed.Problem(&sigma)->FluidLayers(0);
+  ASSERT_EQ(both.size(), layers.size());
+  for (size_t j = 0; j < layers.size(); j++) {
+    EXPECT_EQ(both[j].degree, layers[j].degree);
+    EXPECT_NEAR(both[j].highest, layers[j].highest, 1e-10 * range);
+  }
 }

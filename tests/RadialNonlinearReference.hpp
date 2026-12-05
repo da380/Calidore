@@ -31,6 +31,16 @@
   The reference state (sigma = 0) is the solution with the centre's level
   the profile's lowest: the core's mass and the shell's pressure p0 are
   taken from that solution, so the reference is this calculation's own.
+
+  With an inner core (inner_radius above zero): a uniform solid ball
+  within the fluid, of the same law about its own hydrostatic stress.
+  The fluid is then integrated from the ball's deformed surface, with
+  the ball's mass within, and `centre_level` is the level there. The
+  ball is in the same radial equilibrium as the shell, from the centre,
+  where the stretch is one number in every direction: that stretch is a
+  second unknown, found (within each trial of the first) so that the
+  ball's surface carries the fluid's pressure there on its deformed
+  area, P(a_i) = -p_i (r_i / a_i)^(d-1).
 */
 
 #pragma once
@@ -52,9 +62,13 @@ struct RadialNonlinearReference {
   const Calidore::PressureProfile* profile;  // with its datum
   real_t centre_level;                       // of the reference
   int steps = 4000;
+  // An inner core: its radius (zero: none) and density.
+  real_t inner_radius = 0.0, rho_inner = 0.0;
 
-  // Of the reference, filled by Prepare().
-  real_t core_mass = 0.0, wall_pressure = 0.0;
+  // Of the reference, filled by Prepare(): the mass within the wall (an
+  // inner core's included), the pressure at the wall and at an inner
+  // core's surface.
+  real_t core_mass = 0.0, wall_pressure = 0.0, inner_pressure = 0.0;
 
   real_t Area() const { return dim == 2 ? 2.0 * M_PI : 4.0 * M_PI; }
   real_t Gravity(real_t m, real_t r) const {
@@ -75,13 +89,25 @@ struct RadialNonlinearReference {
            (K * I1 + 4.0 * M_PI * G * rho_shell * (b * b - R * R) / (2.0 * dim));
   }
 
+  real_t InnerMass() const {
+    return rho_inner * Area() * std::pow(inner_radius, dim) / dim;
+  }
+  // The inner core's reference pressure.
+  real_t BallPressure(real_t R) const {
+    return inner_pressure + rho_inner * 4.0 * M_PI * G * rho_inner *
+                                (inner_radius * inner_radius - R * R) /
+                                (2.0 * dim);
+  }
+
   struct Core {
     real_t radius, level, mass;
   };
 
-  // The core from a level at the centre: out to a given radius, or (stop
-  // at a mass) until that mass is within.
-  Core IntegrateCore(real_t c0, bool to_mass, real_t target) const {
+  // The fluid from a level at its innermost point (the centre, or an
+  // inner core's surface, now at the radius r0): out to a given radius,
+  // or (stop at a mass) until that mass is within.
+  Core IntegrateCore(real_t c0, bool to_mass, real_t target,
+                     real_t r0 = 0.0) const {
     auto rhs = [&](real_t r, real_t c, real_t m, real_t& dc, real_t& dm) {
       dc = Gravity(m, r);
       dm = Area() * std::pow(r, dim - 1) * profile->Density(c);
@@ -95,10 +121,10 @@ struct RadialNonlinearReference {
       c += h * (k1c + 2 * k2c + 2 * k3c + k4c) / 6.0;
       m += h * (k1m + 2 * k2m + 2 * k3m + k4m) / 6.0;
     };
-    const real_t h = a / steps;
-    real_t r = 0.0, c = c0, m = 0.0;
+    const real_t h = (a - r0) / steps;
+    real_t r = r0, c = c0, m = InnerMass();
     if (!to_mass) {
-      const real_t hh = target / steps;
+      const real_t hh = (target - r0) / steps;
       for (int i = 0; i < steps; i++) {
         step(r, hh, c, m);
         r += hh;
@@ -132,14 +158,16 @@ struct RadialNonlinearReference {
   // The reference: its core's mass and the wall's pressure, and the
   // profile's datum that makes the fluid's pressure the shell's there.
   void Prepare(Calidore::PressureProfile& with_datum) {
-    const Core core = IntegrateCore(centre_level, false, a);
+    const Core core = IntegrateCore(centre_level, false, a, inner_radius);
     core_mass = core.mass;
     wall_pressure = ShellPressure(a);
     with_datum.SetDatum(wall_pressure - with_datum.Pressure0(core.level));
+    inner_pressure = with_datum.Pressure(centre_level);
   }
 
   struct Shell {
     real_t surface_radius, surface_stress, wall_radius, wall_level;
+    real_t inner_radius = 0.0, centre_stretch = 1.0;
   };
 
   // The stretch along the radius that gives the stress P at the
@@ -163,8 +191,66 @@ struct RadialNonlinearReference {
     Pt = lt * (-p0 + la * (Er + (dim - 1) * Et) + 2.0 * mu * Et);
   }
 
+  // The inner core from the stretch at its centre: the radius of its
+  // surface and the stress there.
+  void IntegrateBall(real_t stretch, real_t& r, real_t& P) const {
+    // From a small radius, within which the state is the centre's.
+    real_t R = 1e-4 * inner_radius;
+    const real_t E0 = 0.5 * (stretch * stretch - 1.0);
+    r = stretch * R;
+    P = stretch * (-BallPressure(0.0) + (dim * la + 2.0 * mu) * E0);
+    auto rhs = [&](real_t R_, real_t r_, real_t P_, real_t& dr, real_t& dP) {
+      real_t lr, Pt;
+      Stretch(P_, r_ / R_, BallPressure(R_), lr, Pt);
+      dr = lr;
+      dP = -(dim - 1) * (P_ - Pt) / R_ +
+           rho_inner *
+               Gravity(rho_inner * Area() * std::pow(R_, dim) / dim, r_);
+    };
+    const real_t h = (inner_radius - R) / steps;
+    for (int i = 0; i < steps; i++) {
+      real_t k1r, k1p, k2r, k2p, k3r, k3p, k4r, k4p;
+      rhs(R, r, P, k1r, k1p);
+      rhs(R + 0.5 * h, r + 0.5 * h * k1r, P + 0.5 * h * k1p, k2r, k2p);
+      rhs(R + 0.5 * h, r + 0.5 * h * k2r, P + 0.5 * h * k2p, k3r, k3p);
+      rhs(R + h, r + h * k3r, P + h * k3p, k4r, k4p);
+      r += h * (k1r + 2 * k2r + 2 * k3r + k4r) / 6.0;
+      P += h * (k1p + 2 * k2p + 2 * k3p + k4p) / 6.0;
+      R += h;
+    }
+  }
+
+  // The inner core under the fluid's pressure p at its surface: the
+  // stretch at its centre, by the secant rule, and its surface's radius.
+  void SolveBall(real_t p, real_t& stretch, real_t& radius) const {
+    auto residual = [&](real_t l, real_t& r) {
+      real_t P;
+      IntegrateBall(l, r, P);
+      return P + p * std::pow(r / inner_radius, dim - 1);
+    };
+    real_t r_a, r_b;
+    real_t l_a = 1.0, f_a = residual(l_a, r_a);
+    real_t l_b = 1.0 - 1e-6, f_b = residual(l_b, r_b);
+    for (int it = 0; it < 60 && f_b != f_a; it++) {
+      const real_t l_new = l_b - f_b * (l_b - l_a) / (f_b - f_a);
+      l_a = l_b;
+      f_a = f_b;
+      l_b = l_new;
+      f_b = residual(l_b, r_b);
+      if (std::abs(l_b - l_a) < 1e-15) {
+        break;
+      }
+    }
+    stretch = l_b;
+    radius = r_b;
+  }
+
   Shell Integrate(real_t c0) const {
-    const Core core = IntegrateCore(c0, true, core_mass);
+    real_t inner = 0.0, stretch = 1.0;
+    if (inner_radius > 0.0) {
+      SolveBall(profile->Pressure(c0), stretch, inner);
+    }
+    const Core core = IntegrateCore(c0, true, core_mass, inner);
     real_t r = core.radius;
     real_t P = -profile->Pressure(core.level) *
                std::pow(core.radius / a, dim - 1);
@@ -186,12 +272,15 @@ struct RadialNonlinearReference {
       P += h * (k1p + 2 * k2p + 2 * k3p + k4p) / 6.0;
       R += h;
     }
-    return {r, P, core.radius, core.level};
+    return {r, P, core.radius, core.level, inner, stretch};
   }
 
   struct Solution {
     real_t surface_displacement, wall_displacement, centre_level, wall_level;
     int iterations;
+    // With an inner core: the displacement of its surface, and the
+    // stretch at its centre.
+    real_t inner_displacement = 0.0, centre_stretch = 1.0;
   };
 
   // The state under the surface mass sigma per unit reference area.
@@ -221,7 +310,7 @@ struct RadialNonlinearReference {
       }
     }
     return {s1.surface_radius - b, s1.wall_radius - a, c_b, s1.wall_level,
-            iterations};
+            iterations, s1.inner_radius - inner_radius, s1.centre_stretch};
   }
 };
 

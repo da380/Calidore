@@ -300,6 +300,7 @@ struct CaseOptions {
   int profile_fluid = -1;         // referential: the fluid by its pressure
                                   // profile; the degree of gamma (-1: off)
   bool eliminate_border = false;  // -profile-fluid: the border eliminated
+  int fluid_survey = 0;           // -profile-fluid: bins of the layer survey
                                   // in place of the fields
   bool profile_unstable_neutral = false;  // treat unstable levels as neutral
   bool profile_survey = false;  // profile border: layers by the survey alone
@@ -445,6 +446,12 @@ struct CaseOptions {
     args.AddOption(&cavity_taper, "-cavity-taper", "--cavity-taper",
                    "With -profile-fluid: the power of the taper of the "
                    "continuation into the core.");
+    args.AddOption(&fluid_survey, "-profile-fluid-survey",
+                   "--profile-fluid-survey",
+                   "With -profile-fluid and a degree: find further layers "
+                   "of the fluid from its profile's excess, surveyed in "
+                   "this many bins of its levels (0: the layers are the "
+                   "model's fluid layers).");
     args.AddOption(&eliminate_border, "-eliminate-border",
                    "--eliminate-border", "-no-eliminate-border",
                    "--no-eliminate-border",
@@ -1691,12 +1698,19 @@ class Case {
     const bool root = Mpi::Root();
     MFEM_VERIFY(dim == 3, "-profile-fluid: three dimensions.");
     const int first = manifest.Interfaces().front().attribute;
-    const auto walls = manifest.FluidSolidInterfaces(fluid_attributes[0]);
-    MFEM_VERIFY(fluid_attributes.Size() == 1 &&
+    // One fluid region, which may be several layers of the model one
+    // upon another (a fluid cut at the ends of its neutral stretches).
+    Array<int> fluid_sorted(fluid_attributes);
+    fluid_sorted.Sort();
+    const int num_fluid = fluid_sorted.Size();
+    const auto walls = manifest.FluidSolidInterfaces();
+    MFEM_VERIFY(num_fluid >= 1 &&
+                    fluid_sorted[num_fluid - 1] - fluid_sorted[0] ==
+                        num_fluid - 1 &&
                     (walls.size() == 1 || walls.size() == 2),
-                "-profile-fluid supports one fluid region: a core inside a "
-                "solid shell, or a shell between an inner core and a "
-                "mantle.");
+                "-profile-fluid supports one fluid region, of one layer or "
+                "of several adjoining: a core inside a solid shell, or a "
+                "shell between an inner core and a mantle.");
     // The fluid's outer wall, and its inner one where it is a shell.
     profile_wall_ = 0.0;
     profile_inner_wall_ = 0.0;
@@ -1712,10 +1726,13 @@ class Case {
     const RadialProfiles radial(
         (manifest.Path().parent_path() / "radial_profiles.txt").string());
     const auto bounds = radial.Boundaries();
-    const int fluid_layer = walls.size() == 2 ? 1 : 0;
+    // The model's layers that are the fluid: [fluid_layer, last_layer].
+    const int fluid_layer = fluid_sorted[0] - 1;
+    const int last_layer = fluid_sorted[num_fluid - 1] - 1;
     MFEM_VERIFY(bounds.front() == 0.0 &&
-                    static_cast<int>(bounds.size()) > fluid_layer + 1 &&
-                    std::abs(bounds[fluid_layer + 1] - profile_wall_) <
+                    fluid_layer == (walls.size() == 2 ? 1 : 0) &&
+                    static_cast<int>(bounds.size()) > last_layer + 1 &&
+                    std::abs(bounds[last_layer + 1] - profile_wall_) <
                         1e-10 * profile_wall_ &&
                     std::abs(bounds[fluid_layer] - profile_inner_wall_) <=
                         1e-10 * profile_wall_,
@@ -1736,28 +1753,52 @@ class Case {
       return sum;
     };
     real_t phi_wall = -G * radial.EnclosedMass(bounds.back()) / bounds.back();
-    for (int k = static_cast<int>(bounds.size()) - 1; k > fluid_layer + 1;
+    for (int k = static_cast<int>(bounds.size()) - 1; k > last_layer + 1;
          k--) {
       phi_wall -= integral(bounds[k - 1], bounds[k], 200);
     }
-    const int table = 400;
+    // The table: each of the fluid's layers evenly in the square of the
+    // radius (the level is quadratic in the radius from the centre), so
+    // that the interfaces between them are nodes of it. `owner` is the
+    // layer a node's values are taken in: at an interface the one above.
+    const int per_layer = 400;
+    const int table = per_layer * num_fluid;
     std::vector<real_t> radii(table + 1), levels(table + 1),
         densities(table + 1);
-    // Evenly in the square of the radius between the fluid's walls (from
-    // the centre for a core): the level is quadratic in the radius there.
-    const real_t r2_inner = profile_inner_wall_ * profile_inner_wall_;
-    const real_t r2_wall = profile_wall_ * profile_wall_;
-    for (int i = 0; i <= table; i++) {
-      radii[i] = std::sqrt(r2_inner + (r2_wall - r2_inner) * i / table);
+    std::vector<int> owner(table + 1);
+    for (int j = 0; j < num_fluid; j++) {
+      const real_t lo = bounds[fluid_layer + j], hi = bounds[fluid_layer + j + 1];
+      for (int i = 0; i <= per_layer; i++) {
+        const int node = j * per_layer + i;
+        radii[node] = i == 0 ? lo
+                      : i == per_layer
+                            ? hi
+                            : std::sqrt(lo * lo + (hi * hi - lo * lo) * i /
+                                                      per_layer);
+        owner[node] = fluid_layer + j;
+      }
     }
-    radii[0] = profile_inner_wall_;
-    radii[table] = profile_wall_;
+    owner[table] = last_layer;
+    // A radius within the layer a node's values are taken in: at the
+    // layer's ends the fields may jump.
+    const auto within = [&](int node) {
+      const real_t lo = bounds[owner[node]], hi = bounds[owner[node] + 1];
+      return std::min(hi - 1e-12 * profile_wall_,
+                      std::max(radii[node], lo + 1e-12 * profile_wall_));
+    };
     for (int i = 0; i <= table; i++) {
-      // Within the fluid: at its walls the density jumps.
-      const real_t r =
-          std::min(profile_wall_ * (1.0 - 1e-12),
-                   std::max(radii[i], profile_inner_wall_ * (1.0 + 1e-12)));
-      densities[i] = radial.Eval("rho", r);
+      densities[i] = radial.Eval("rho", within(i));
+    }
+    profile_breaks_.clear();
+    for (int j = 1; j < num_fluid; j++) {
+      // One fluid: its density is continuous where its layers meet.
+      const real_t r = bounds[fluid_layer + j];
+      const real_t below = radial.Eval("rho", r - 1e-12 * profile_wall_);
+      const real_t above = radial.Eval("rho", r + 1e-12 * profile_wall_);
+      MFEM_VERIFY(std::abs(above - below) < 1e-8 * above,
+                  "-profile-fluid: the density jumps between two of the "
+                  "fluid's layers (two fluids, which the profile fluid is "
+                  "not).");
     }
     levels[table] = phi_wall;
     for (int i = table; i > 0; i--) {
@@ -1765,21 +1806,44 @@ class Case {
     }
     profile_ = std::make_unique<TabulatedProfile>(levels, densities);
     if (options.profile_fluid > 0) {
-      const int layer = fluid_attributes[0] - 1;
-      MFEM_VERIFY(profile_model_file_->HasField(layer, kStratification),
-                  "-profile-fluid with a degree: the fluid layer states no "
-                  "stratification (the field bullen_excess of the model "
-                  "file).");
-      const auto excess =
-          profile_model_file_->FieldOn(layer, kStratification).AsScalar();
       std::vector<real_t> values(table + 1);
-      for (int i = 0; i <= table; i++) {
-        values[i] = excess.Value(
-            std::min(profile_wall_ * (1.0 - 1e-12),
-                     std::max(radii[i], profile_inner_wall_ * (1.0 + 1e-12))),
-            0.0, 0.0);
+      for (int j = 0; j < num_fluid; j++) {
+        const int layer = fluid_layer + j;
+        MFEM_VERIFY(profile_model_file_->HasField(layer, kStratification),
+                    "-profile-fluid with a degree: a fluid layer states no "
+                    "stratification (the field bullen_excess of the model "
+                    "file).");
+        const auto excess =
+            profile_model_file_->FieldOn(layer, kStratification).AsScalar();
+        for (int i = 0; i <= table; i++) {
+          if (owner[i] == layer) {
+            values[i] = excess.Value(within(i), 0.0, 0.0);
+          }
+        }
       }
       profile_->SetBullenExcess(values);
+      // The model's own breaks: the levels where its fluid layers meet
+      // (interfaces of the mesh), and those of the radii within a layer
+      // where its stratification changes (which the mesh does not
+      // follow).
+      for (int j = 1; j < num_fluid; j++) {
+        profile_breaks_.push_back(levels[j * per_layer]);
+      }
+      profile_breaks_meshed_ = num_fluid - 1;
+      for (int j = 0; j < num_fluid; j++) {
+        for (const double r :
+             StratificationChanges(*profile_model_file_, fluid_layer + j)) {
+          const int i = std::clamp(
+              static_cast<int>(std::upper_bound(radii.begin(), radii.end(),
+                                                r) -
+                               radii.begin()) - 1,
+              0, table - 1);
+          const real_t t = (r * r - radii[i] * radii[i]) /
+                           (radii[i + 1] * radii[i + 1] - radii[i] * radii[i]);
+          profile_breaks_.push_back(levels[i] +
+                                    t * (levels[i + 1] - levels[i]));
+        }
+      }
     }
     profile_->SetDatum(radial.Eval("p0", profile_wall_) -
                        profile_->Pressure0(phi_wall));
@@ -1800,9 +1864,13 @@ class Case {
         return levels[0] - integral(r, profile_inner_wall_, 8);
       }
       if (r <= profile_wall_) {
-        const real_t s = (r * r - r2_inner) / (r2_wall - r2_inner) * table;
-        const int i = std::min(static_cast<int>(s), table - 1);
-        return levels[i] + (s - i) * (levels[i + 1] - levels[i]);
+        const int i = std::clamp(
+            static_cast<int>(std::upper_bound(radii.begin(), radii.end(), r) -
+                             radii.begin()) - 1,
+            0, table - 1);
+        const real_t s = (r * r - radii[i] * radii[i]) /
+                         (radii[i + 1] * radii[i + 1] - radii[i] * radii[i]);
+        return levels[i] + s * (levels[i + 1] - levels[i]);
       }
       return phi_wall + integral(profile_wall_, r, 8);
     });
@@ -2094,10 +2162,24 @@ class Case {
                                              radius, r_out, continuation);
         const auto extension_seconds = Seconds(t_extension);
         const auto t_forms = Clock::now();
-        ref_problem->SetProfileFluid(
-            *fes_complement_, *Ecomplement_,
-            {ProfileRegion{fluid_attributes, profile_.get(),
-                           options.profile_fluid}});
+        // With a degree the fluid is a stack of layers: its breaks the
+        // model's own (where its fluid layers meet, interfaces of the
+        // mesh), and any further ones the profile's excess shows.
+        ProfileRegion fluid{fluid_attributes, profile_.get(),
+                            options.profile_fluid};
+        if (options.profile_fluid > 0) {
+          fluid.breaks = profile_breaks_;
+          fluid.survey_bins = options.fluid_survey;
+        }
+        ref_problem->SetProfileFluid(*fes_complement_, *Ecomplement_, {fluid});
+        if (root && options.profile_fluid > 0) {
+          std::cout << "Profile fluid: " << profile_breaks_.size()
+                    << " breaks from the model (" << profile_breaks_meshed_
+                    << " at interfaces of the mesh), a survey of "
+                    << options.fluid_survey << " bins; "
+                    << ref_problem->ProfileFluidShifts().Size()
+                    << " coefficients\n";
+        }
         ref_problem->SetProfileFluidCondensation(options.eliminate_border);
         // A solid that only the fluid touches (an inner core) turns in
         // it at no cost: its rotations are removed with the body's.
@@ -2462,6 +2544,8 @@ class Case {
   bool ref_profile_ = false;
   real_t profile_wall_ = 0.0, profile_inner_wall_ = 0.0,
          profile_mass_error_ = 0.0;
+  std::vector<real_t> profile_breaks_;
+  int profile_breaks_meshed_ = 0;
   int profile_newton_ = 0;
   std::optional<planetmodel::ModelFile> profile_model_file_;
   std::unique_ptr<TabulatedProfile> profile_;

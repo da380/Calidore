@@ -856,7 +856,7 @@ StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
     }
   }
   const real_t tolerance = region.neutral_tolerance;
-  if (region.breaks.empty() && region.survey_bins > 0) {
+  if (region.survey_bins > 0) {
     // The survey: each bin of the levels neutral (0), stratified (1) or
     // unstable (-1) by the excess at its middle; a break where the kind
     // changes, by bisection of the excess between the two middles. (An
@@ -878,7 +878,15 @@ StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
           const real_t mid = 0.5 * (lo + hi);
           (kind(mid) == last ? lo : hi) = mid;
         }
-        breaks.push_back(0.5 * (lo + hi));
+        // One that a given break already marks is that break.
+        const real_t found = 0.5 * (lo + hi);
+        bool given = false;
+        for (const real_t c : region.breaks) {
+          given = given || std::abs(c - found) < 0.25 * width;
+        }
+        if (!given) {
+          breaks.push_back(found);
+        }
         last = here;
       }
     }
@@ -904,7 +912,9 @@ StratifiedRegion MakeStratifiedRegion(const ProfileRegion& region,
                     << ends[j] << " and " << ends[j + 1]
                     << " (the mean excess of its Bullen parameter over one "
                     << "is " << excess << "): make the model stable, or "
-                    << "neutral there.");
+                    << "neutral there, before it is given (planetmodel's "
+                    << "Model.stabilised does so, keeping the layer's "
+                    << "mass).");
     const bool neutral = excess <= region.neutral_tolerance;
     MFEM_VERIFY(neutral || region.degree > 0,
                 "A stratified fluid region: region "

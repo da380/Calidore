@@ -27,6 +27,10 @@ a planetmodel `Model` in SI:
                    bullen_mantle with a core that is stably stratified in
                    its lower half and neutral above: a fluid region that
                    is a stack of layers
+  bullen_mantle_stacked_split, prem_4_split
+                   the same bodies as bullen_mantle_stacked and prem_4,
+                   their fluid cut into layers at the ends of its neutral
+                   stretches, so that the mesh has interfaces there
   aw_mantle        aw_core's core under a mantle that is itself exactly
                    neutral
   prem_4           PREM without its ocean, isotropic, on four layers: inner
@@ -423,6 +427,56 @@ def prem_6() -> Model:
          "upper_mantle", "crust"], name="prem_6")
 
 
+#: The field in which a fluid layer holds its stratification.
+BULLEN_EXCESS = "bullen_excess"
+
+
+def split_fluid(model: Model, name: str) -> Model:
+    """`model` with each fluid layer cut where its Bullen excess passes
+    between a neutral stretch and a stratified one: those knots of the
+    layer become interfaces of the model (`Model.refined`), which the
+    mesh then follows, and a solver that takes the fluid as a stack of
+    layers finds its layers' ends on element faces. Nothing else
+    changes: the parts keep the layer's fields, and the density is
+    continuous across the cuts. A model without such knots is returned
+    under the new name."""
+    cuts = []
+    for layer in model.layers:
+        if BULLEN_EXCESS not in layer:
+            continue
+        excess = layer[BULLEN_EXCESS]
+        pieces = excess.radial_pieces()
+        if pieces is None:
+            raise ValueError(
+                f"the Bullen excess of layer {layer.index} of {model.name} "
+                "is not piecewise polynomial: its neutral stretches are "
+                "not known")
+        knots = np.asarray(pieces[0], dtype=float)
+        middles = 0.5 * (knots[:-1] + knots[1:])
+        neutral = [float(np.asarray(excess(r)).ravel()[0]) == 0.0
+                   for r in middles]
+        cuts += [float(knots[k]) for k in range(1, len(knots) - 1)
+                 if neutral[k - 1] != neutral[k]]
+    if cuts:
+        model = model.refined(cuts)
+    return model.replaced(name=name, check=False)
+
+
+@functools.cache
+def bullen_mantle_stacked_split() -> Model:
+    """bullen_mantle_stacked with the knot of its core an interface: the
+    same body, its core two fluid layers (`split_fluid`)."""
+    return split_fluid(bullen_mantle_stacked(), "bullen_mantle_stacked_split")
+
+
+@functools.cache
+def prem_4_split() -> Model:
+    """prem_4 with its outer core cut at the ends of its neutral
+    stretches (`split_fluid`): four fluid layers, stratified, neutral,
+    stratified, neutral from the inner core outwards."""
+    return split_fluid(prem_4(), "prem_4_split")
+
+
 #: Models whose single interior interface the perturbation benchmark can
 #: shift, with the keyword that moves it (SI metres).
 SHIFTABLE: dict[str, str] = {
@@ -442,7 +496,9 @@ MODELS: dict[str, Callable[[], Model]] = {
     "bullen_core_strong": bullen_core_strong,
     "bullen_mantle": bullen_mantle,
     "bullen_mantle_stacked": bullen_mantle_stacked,
+    "bullen_mantle_stacked_split": bullen_mantle_stacked_split,
     "prem_4": prem_4,
+    "prem_4_split": prem_4_split,
     "prem_6": prem_6,
 }
 

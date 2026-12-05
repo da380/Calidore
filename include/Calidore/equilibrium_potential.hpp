@@ -110,16 +110,17 @@ struct ProfileRegion {
   /// A layer is neutral when that mean excess is within this of zero.
   /// One below it by more is unstable, and refused.
   mfem::real_t neutral_tolerance = 1e-4;
-  /// For a region at finite amplitude with a degree above zero and no
-  /// breaks given: find the layers from the profile. Its levels are
-  /// surveyed in this many bins, each neutral or stratified by its
-  /// excess, and a break is put where the kind changes (found between
-  /// the two bins by bisection of the excess against the tolerance).
-  /// Zero: no survey, the region is one layer. The breaks so found are
-  /// where the profile puts them, not where the mesh has its
-  /// interfaces: a layer's boundary that cuts through elements costs
-  /// accuracy, and breaks given at interfaces of the mesh are the
-  /// better practice where the model has them.
+  /// For a region with a degree above zero: find layers from the
+  /// profile as well. Its levels are surveyed in this many bins, each
+  /// neutral or stratified by its excess, and a break is put where the
+  /// kind changes (found between the two bins by bisection of the
+  /// excess against the tolerance), unless one of `breaks` is within a
+  /// quarter of a bin of it and marks it already. Zero: no survey, the
+  /// breaks are those given. The breaks so found are where the profile
+  /// puts them, not where the mesh has its interfaces: a layer's
+  /// boundary that cuts through elements costs accuracy, and breaks
+  /// given at interfaces of the mesh are the better practice where the
+  /// model has them (a model's fluid can be cut there before meshing).
   int survey_bins = 0;
 
   /// Whether the region has more than the one number of a neutral
@@ -151,7 +152,7 @@ struct StratifiedRegion {
  * otherwise stratified, with a polynomial of the region's degree; an
  * unstable layer is refused. A region without breaks is one layer,
  * unless it asks for the survey (ProfileRegion::survey_bins), which
- * finds its breaks from the profile's excess.
+ * finds breaks from the profile's excess, further to any given.
  *
  * Every point at which a form of the fluid is evaluated must have its
  * level within the range given: one outside takes the extreme label,
