@@ -453,10 +453,10 @@ class ReferentialElasticRheology : public Rheology {
  * the true-dof inner product; the potential needs no projection (2-D:
  * the constant is handled as in the Eulerian class).
  *
- * **Solver**: block MINRES on the symmetric saddle system with the
- * projected block-diagonal preconditioner (AMG/GS on the displacement
- * block and on the shifted mapped Laplacian). Serial and parallel in one
- * class, as throughout.
+ * **Solver**: FGMRES on the symmetric block system by default (block
+ * MINRES with SetBlockGMRES(false)), with the projected block-diagonal
+ * preconditioner (AMG/GS on the displacement block and on the shifted
+ * mapped Laplacian). Serial and parallel in one class, as throughout.
  */
 class LinearQuasiStaticReferentialSelfGravitatingProblem
     : public LinearQuasiStaticProblemBase {
@@ -536,6 +536,10 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * degree-zero @f$r^2@f$ part is not an interior harmonic, so pass its
    * gradient as plain analytic data). Registered as
    * time-dependent; call before the first AssembleForce().
+   *
+   * For a body that is solid throughout. Refused with an eliminated
+   * FluidRegion and with a profile fluid: the potential also loads a
+   * fluid, through its level, and those terms are not assembled.
    */
   void SetTidalLoad(mfem::VectorCoefficient& grad_psi);
 
@@ -600,17 +604,22 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * @f$\operatorname{diag}(C_3 - C_1, C_3 - C_2, -C_3)@f$: the secular
    * balance of Maitra & Al-Attar (2024), with the body's own inertia,
    * its fluids' included by their density at their levels. A surface
-   * load's own inertia is the rows' data.
+   * load's own inertia is the rows' data. With a profile fluid the
+   * block has one more term, the change of the fluid's density with its
+   * level under the change of the rate,
+   * @f$\int\hat\rho'\,J\,\psi_k\psi_l@f$ (not positive), and the
+   * diagonal form is that of the rest.
    *
    * The body's rigid motions are removed from the displacement as
    * before. With the rate an unknown that is a choice of frame: the
    * operator is unchanged when the configuration and
    * @f$\boldsymbol\Omega@f$ are turned together, and the solution in
    * another frame differs by such a pair. The axis is through the
-   * origin.
+   * origin unless its point is free (below).
    *
    * Calls SetAppliedPotential(); the same order of calls. Not with the
-   * water load or the older rotation borders.
+   * older rotation borders. The water load goes with it (SetWaterLoad(),
+   * after this), the water's column then in the rate's rows.
    *
    * **The centre.** A body free of forces turns about an axis through
    * its centre of mass, and a load, an inner core or a fluid may move
@@ -666,12 +675,13 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * With the water load (SetWaterLoad(), after this) the sea surface
    * follows the perturbation of the centrifugal potential and the
    * water moved is in the inertia: the usual rotational feedback on
-   * sea level. This form is not the same in every frame (the model
-   * does not turn, so a rotation of the frame is not made up by a
-   * change of the rate), and with the water it is to be solved in the
-   * mantle's frame, SetTisserandGauge(): moved there afterwards
-   * (SpinSolutionToFrame()) the rate's change was a part in a thousand
-   * off the traditional border's.
+   * sea level.
+   *
+   * In this form the model does not turn, and a rotation of the
+   * displacement is a null vector by itself, with no change of the
+   * rate to go with it: the rate's change is the same whatever frame
+   * the displacement is solved in, and SpinSolutionToFrame() moves the
+   * displacement and leaves it.
    */
   void SetSpinFromData(const CentrifugalSpatialPotential& psi,
                        const mfem::Vector& principal_moments);
@@ -706,7 +716,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * the rotation @f$\boldsymbol\theta\times\boldsymbol\varphi_e@f$
    * and the change of the rate by @f$\boldsymbol\theta\times
    * \boldsymbol\Omega@f$, whose axial part is the same in every
-   * frame. After Solve(); the displacement and SpinChange() are
+   * frame. With the usual theory's form (SetSpinFromData()) the null
+   * vector is the displacement's rotation alone, and the change of the
+   * rate is left. The potential is not moved (where the continuation
+   * does not turn with the body it has a part in the move, which is
+   * left out). After Solve(); the displacement and SpinChange() are
    * changed in place.
    *
    * @param solid_attributes The part, by the body's domain attributes.

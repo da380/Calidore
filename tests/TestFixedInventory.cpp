@@ -137,8 +137,14 @@ TEST(FixedInventory, AtRestTheModelIsTheFixedPoint) {
               << "; the potential against the model "
               << PotentialError(b.potential->Potential(), model)
               << ", the density " << DensityError(b) << ", the mass "
-              << report.mass_errors(0) << "\n";
+              << report.mass_errors(0)
+              << "; the inventory's volume over the region's, less one, "
+              << report.volume_ratios(0) - 1.0 << "\n";
     EXPECT_TRUE(report.converged);
+    // The region was made to hold its inventory: the two volumes differ
+    // by the mesh's error, and that is what the scaling takes up.
+    EXPECT_LT(std::abs(report.volume_ratios(0) - 1.0), 1e-2);
+    EXPECT_NE(report.volume_ratios(0), 1.0);
     EXPECT_LT(PotentialError(b.potential->Potential(), model),
               dim == 2 ? 1e-4 : 1e-3);
     EXPECT_LT(DensityError(b), dim == 2 ? 1e-3 : 5e-3);

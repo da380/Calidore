@@ -198,6 +198,10 @@ TEST(NonlinearProfileFluid, TheReferenceIsASolutionWithoutLoad) {
   // The mass is the discrete reference's, the model's to the mesh's
   // accuracy.
   EXPECT_NEAR(p->FluidMasses()(0) / b.model.CoreMass(), 1.0, 1e-4);
+  // What the reference leaves of the displacement's rows before it is
+  // taken off: the mesh's error, against the stress's term.
+  std::cout << "the reference's imbalance " << p->ReferenceImbalance() << "\n";
+  EXPECT_GT(p->ReferenceImbalance(), 0.0);
   // The residual there is rounding, not zero (the solid class's is zero
   // exactly), and so are the corrections: an absolute tolerance says
   // when to stop.
@@ -1072,3 +1076,81 @@ INSTANTIATE_TEST_SUITE_P(Orders, OceanDerivatives,
                                          std::make_pair(2, false),
                                          std::make_pair(1, true),
                                          std::make_pair(2, true)));
+
+// The iteration stops on every unknown, not on the displacement alone.
+// Light water, which hardly loads the body, is added to an ocean while a
+// cap of ice sits on the land. The displacement is the cap's and
+// settles in a few iterations of the kept tangent; the sea surface,
+// whose rise moves the shoreline, is still settling then. The iteration
+// goes on until it has stopped too, and the water's row is then met.
+TEST(ThinOcean, TheIterationWaitsForTheSeaLevel) {
+  const int dim = 3;
+  const real_t slope = 0.03, rise = 0.01, rho_w = 1e-6;
+  auto held = [slope](real_t s) {
+    const real_t c = s / slope;
+    return 2.0 * M_PI * (s * (c + 1.0) - 0.5 * slope * (c * c - 1.0));
+  };
+  const real_t added = rho_w * (held(rise) - held(0.0));
+  CoreBody b(dim, 1);
+  ConstantCoefficient gravity(SurfaceGravity(b));
+  FunctionCoefficient depth(
+      [slope](const Vector& x) { return -slope * x[2] / x.Norml2(); });
+  FunctionCoefficient cap([](const Vector& x) {
+    const real_t m = std::max(x[2] / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m;
+  });
+  auto make = [&]() {
+    auto p = b.Problem(&cap);
+    p->SetOcean(depth, gravity, rho_w, b.surface, false, added);
+    p->Options().eliminate_fluid_border = true;
+    return p;
+  };
+  auto p = make();
+  ASSERT_TRUE(p->Solve());
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  Vector none(dim);
+  none = 0.0;
+  VectorConstantCoefficient zero(none);
+  const real_t size = p->Displacement().ComputeL2Error(zero);
+  int settled = 0;
+  for (const real_t correction : p->Corrections()) {
+    if (correction <= p->Options().rel_tol * size) {
+      settled++;
+    }
+  }
+  // The same stopped where the displacement alone would have stopped it.
+  auto early = make();
+  early->Options().max_iterations = p->Iterations() - settled + 1;
+  (void)early->Solve();
+  early->Residual(r_u, r_zeta, r_gamma);
+  std::cout << p->Iterations() << " iterations, of which " << settled
+            << " with the displacement's correction within the tolerance; "
+            << "the water's row over the mass added "
+            << p->SeaResidual() / added << ", and stopped on the displacement "
+            << early->SeaResidual() / added << "; the sea surface rises by "
+            << p->SeaLevel() / SurfaceGravity(b) << ", and stopped on the "
+            << "displacement by " << early->SeaLevel() / SurfaceGravity(b)
+            << "\n";
+  // The displacement alone would have stopped the iteration earlier, with
+  // the water's row less well met.
+  EXPECT_GE(settled, 2);
+  EXPECT_LT(std::abs(p->SeaResidual()), 1e-8 * added);
+  EXPECT_GT(std::abs(early->SeaResidual()), 10.0 * std::abs(p->SeaResidual()));
+}
+
+// Ice is given as what is there, in the reference and now, and not as a
+// change: a negative mass, for which the energy and its derivative part
+// company, is refused where it is read.
+TEST(ThinOceanDeathTest, NegativeIceIsRefused) {
+  const real_t rho_w = 0.4;
+  CoreBody b(3, 1);
+  ConstantCoefficient gravity(SurfaceGravity(b));
+  FunctionCoefficient depth(Depth);
+  ConstantCoefficient none(0.0), less(-1e-3);
+  auto p = b.Problem();
+  p->SetOcean(depth, gravity, rho_w, b.surface);
+  p->SetIce(none, less);
+  Vector r_u, r_zeta, r_gamma;
+  EXPECT_DEATH(p->Residual(r_u, r_zeta, r_gamma), "not negative");
+}

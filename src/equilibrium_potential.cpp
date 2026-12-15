@@ -762,6 +762,8 @@ FixedInventoryReport SolveAtFixedInventory(
   FixedInventoryReport report;
   report.mass_errors.SetSize(n);
   report.mass_errors = 0.0;
+  report.volume_ratios.SetSize(n);
+  report.volume_ratios = 1.0;
 
   // The map G: from a potential, the profiles in level that its levels
   // and the inventories give, and the potential of those profiles. Each
@@ -785,8 +787,11 @@ FixedInventoryReport SolveAtFixedInventory(
         levels[i] = region.lowest_level + (i - 1) * width;
       }
       potential.VolumeBelow(k, levels, width, volume);
-      // The inventory's own volume at the top, whatever the mesh's.
+      // The inventory's own volume at the top, whatever the mesh's:
+      // the region's volumes are scaled to it, and by how much is
+      // reported.
       const real_t scale = profiles[k]->Volume() / volume.back();
+      report.volume_ratios(k) = scale;
       for (auto& v : volume) {
         v *= scale;
       }

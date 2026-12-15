@@ -1141,7 +1141,22 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   {
     const real_t rate_before = problem.AngularVelocity().Norml2();
     Vector theta_state, shift_state;
+    Vector r_u, r_zeta, r_gamma, r_omega;
+    problem.Residual(r_u, r_zeta, r_gamma, r_omega);
+    const real_t left_u = r_u.Norml2(), left_zeta = r_zeta.Norml2(),
+                 left_omega = r_omega.Norml2();
     problem.MoveToFrame(b.body_attr, &theta_state, &shift_state);
+    // The move turns and shifts the configuration, the rate and the
+    // centre, and leaves the potential: what the residual gains is the
+    // potential's part of the move outside the body, of first order in
+    // it.
+    problem.Residual(r_u, r_zeta, r_gamma, r_omega);
+    std::cout << "the residual before the move and after: displacement "
+              << left_u << " -> " << r_u.Norml2() << ", potential "
+              << left_zeta << " -> " << r_zeta.Norml2() << ", the rate's rows "
+              << left_omega << " -> " << r_omega.Norml2()
+              << "; the reference's axis off a principal one by "
+              << problem.ReferenceAxisTilt() << "\n";
     Vector spin(3), push(3);
     spin = 0.0;
     push = 0.0;
@@ -1477,4 +1492,25 @@ TEST(FreeRotation, AnOceanAndIceWithTheRateFree) {
   EXPECT_GT(tilt, 1e-4);
   EXPECT_EQ(problem.Iterations(), 1);
   EXPECT_NEAR(problem.SeaLevel() / sea, 1.0, 1e-9);
+}
+
+// A reference whose rate is not along a principal axis of its inertia
+// is not a steady rotation. The part of I Omega off the axis is small
+// beside I Omega whatever the axis (the bulge is small), so it is
+// measured against the spread of the principal moments: turned from the
+// figure's axis by three degrees, the reference is refused.
+TEST(FreeRotationDeathTest, AReferenceThatIsNotSteadyIsRefused) {
+  TwoBodies p(3, OblateSpec());
+  State s(p.sphere, *p.E, &p.map, p.spec);
+  PushedStress pushed(3, *s.stress, p.map);
+  QuadraticMaterialLaw law(3, s.Xi, &pushed);
+  NonlinearSelfGravitatingProblem problem(
+      &p.sphere.fes_u, &p.sphere.fes_zeta, &p.sphere.fes_c, *p.E, law, *s.rho,
+      kG, DtNDegree(3), &p.map);
+  Vector tilted(p.spec.AngularVelocity(3));
+  tilted(0) += 0.05 * tilted.Norml2();
+  problem.SetRotation(tilted);
+  problem.SetProfileFluid({{p.sphere.core, &s.profile}},
+                          s.potential->Potential());
+  EXPECT_DEATH(problem.AngularMomentum(), "not along a principal axis");
 }

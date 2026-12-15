@@ -261,6 +261,32 @@ struct Case {
     s.conservation = row / (scale + 1e-300);
     return s;
   }
+  // A tidal load on a body with a profile fluid, the two calls in either
+  // order.
+  void Tide(bool fluid_first) {
+    TabulatedProfile profile = ModelProfile();
+    const double wall_level = profile.HighestLevel();
+    GridFunction zeta0 = ReferenceField(profile);
+    GridFunctionCoefficient zeta0_c(&zeta0);
+    Array<int> core({1});
+    auto E = NewRadialContinuation(fes_u, fes_c, core, kMeshRCmb, 1.0, r_out,
+                                   RadialContinuationOptions{});
+    profile.SetDatum(bg.PressureAt(kMeshRCmb) - profile.Pressure0(wall_level));
+    LinearQuasiStaticReferentialSelfGravitatingProblem problem(
+        &fes_u, &fes_zeta, bg.Rheology(), bg.Density(), kG, kDtNDegree,
+        &zeta0_c);
+    Vector along(3);
+    along = 0.0;
+    along(2) = 1.0;
+    VectorConstantCoefficient grad_psi(along);
+    if (fluid_first) {
+      problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, 0}});
+      problem.SetTidalLoad(grad_psi);
+    } else {
+      problem.SetTidalLoad(grad_psi);
+      problem.SetProfileFluid(fes_c, *E, {ProfileRegion{core, &profile, 0}});
+    }
+  }
 };
 
 double RelDiff(const Vector& a, const Vector& b) {
@@ -451,4 +477,13 @@ TEST(ReferentialProfileFluid, TheWaterLoadAgreesWithTheLevelBorder) {
   EXPECT_LT(std::abs(profile.conservation), 1e-8);
   // The water is seen.
   EXPECT_GT(RelDiff(profile.u, dry.u), 5e-2);
+}
+
+// A tidal load is a load on the solid alone: with a profile fluid the
+// potential would also move the fluid's level, and those terms are not
+// assembled. Refused, whichever is set first.
+TEST(ReferentialProfileFluidDeathTest, ATidalLoadIsRefused) {
+  Case c(1);
+  EXPECT_DEATH(c.Tide(true), "not with a profile fluid");
+  EXPECT_DEATH(c.Tide(false), "not with SetTidalLoad");
 }

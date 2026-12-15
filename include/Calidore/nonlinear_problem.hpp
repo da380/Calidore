@@ -19,7 +19,15 @@ namespace Calidore {
  * tangent. */
 struct NewtonOptions {
   /// The iteration stops when the L2 norm of a correction is at most
-  /// rel_tol times that of the displacement, or at most abs_tol.
+  /// rel_tol times that of the displacement, or at most abs_tol. With
+  /// unknowns beside the displacement (NonlinearSelfGravitatingProblem:
+  /// the potential, the fluids' levels, the sea surface's, the rate of
+  /// rotation and its centre) each one's correction must also be at most
+  /// rel_tol times its own change from the reference, or, for one that
+  /// has not moved, at most what the displacement's tolerance comes to
+  /// in its units (as a root mean square over the body: a length for the
+  /// centre, times the reference's gravity for a potential or a level,
+  /// over the body's radius and times the rate for the rate).
   mfem::real_t rel_tol = 1e-10;
   mfem::real_t abs_tol = 0.0;
   /// The most iterations taken.
@@ -300,8 +308,8 @@ class NonlinearSelfGravitatingProblem {
    * (NewRadialVacuumExtension): vdofs in serial. It must give the
    * identity mapping on the outer sphere.
    * @param law The material law of the body.
-   * @param density @f$\rho@f$, on the body.
-   * @param density @f$\rho@f$ is per unit volume of the mesh.
+   * @param density @f$\rho@f$, on the body, per unit volume of the
+   * mesh.
    * @param equilibrium The mapping of the mesh onto the equilibrium
    * configuration; nullptr is the identity. With a mapping the mesh is a
    * reference of labels: the law is taken about the image of the mesh
@@ -381,7 +389,9 @@ class NonlinearSelfGravitatingProblem {
    * functional of SetAppliedPotential() with the centrifugal potential
    * at @f$\boldsymbol\Omega@f$ and @f$h@f$ the size of the angular
    * momentum, which is the reference's (the body's own inertia, its
-   * fluids' and nothing of a load's, at the rate given here). At the
+   * fluids' and, with SetOcean(), that of the reference's column of
+   * water and ice; nothing of a surface load's; at the rate given
+   * here). At the
    * state @f$\boldsymbol\Omega@f$ is along the axis of the body's
    * greatest moment as deformed and loaded, and its size @f$h@f$ over
    * that moment: the rotation follows the figure. The tangent is the
@@ -412,6 +422,14 @@ class NonlinearSelfGravitatingProblem {
   const mfem::Vector& AngularVelocity() const { return Omega_; }
   /** @brief @f$h@f$, the size of the reference's angular momentum. */
   mfem::real_t AngularMomentum();
+  /** @brief How far the reference's angular velocity is from a
+   * principal axis of its inertia: the part of @f$\mathbf I
+   * \boldsymbol\Omega@f$ off the axis, over the rate and the spread of
+   * the principal moments, which for a small angle between the two is
+   * that angle. What is left of the rate's rows at the reference is
+   * taken off them with the reference's other terms; above @f$10^{-2}@f$
+   * the reference is refused as not a steady rotation. */
+  mfem::real_t ReferenceAxisTilt();
   /**
    * @brief The state in the frame of a part of the solid (the mantle):
    * the frame in which that part's displacement from the reference has
@@ -427,12 +445,19 @@ class NonlinearSelfGravitatingProblem {
    * turned by @f$\boldsymbol\theta@f$ (the displacement by
    * @f$\boldsymbol\theta\times\boldsymbol\varphi@f$), the rate and
    * the centre with it, and the configuration and the centre shifted
-   * together. The move is the linearised one, for a small
-   * @f$\boldsymbol\theta@f$, which the class's frame gives; a larger
-   * one is refused. After Solve().
+   * together. The configuration's move is a rotation proper, its
+   * vector found from the linearised condition in a few passes. The
+   * potential is left as it is. At the body's particles that is right;
+   * in the buffer and in a fluid's cavity, where the continuation does
+   * not turn with the body, the potential has a part of first order in
+   * the move that is not added, and the state is then off a solution
+   * by that much there (the residual says by how much; a Solve() from
+   * the moved state restores it). The move is for the small one the
+   * class's frame gives, and a larger one is refused. After Solve().
    *
    * @param solid_attributes The part, by the body's domain attributes.
-   * @param theta If not null, the rotation of the move.
+   * @param theta If not null, the rotation of the move (the sum of the
+   * passes' rotation vectors).
    * @param shift If not null, the translation of the move.
    */
   void MoveToFrame(const mfem::Array<int>& solid_attributes,
@@ -534,6 +559,9 @@ class NonlinearSelfGravitatingProblem {
    * SetOcean()'s @p added_mass is then what is added to ice and water
    * together from outside.
    *
+   * Both are the ice that is there, not negative, and not a change of
+   * it (a negative value is refused).
+   *
    * After SetOcean(), before the first evaluation. Not owned.
    */
   void SetIce(mfem::Coefficient& reference, mfem::Coefficient& now);
@@ -563,6 +591,22 @@ class NonlinearSelfGravitatingProblem {
   void SetProfileFluid(std::vector<ProfileRegion> fluids,
                        const mfem::GridFunction& reference_potential);
   bool HasProfileFluid() const { return !fluids_.empty(); }
+  /**
+   * @brief How far the reference is from a discrete equilibrium: the
+   * size of what it leaves of the displacement's rows (its stress's
+   * term with the gravity's, the fluids' and an applied potential's)
+   * over the larger of the stress's term and the gravity's, as vectors
+   * on the true dofs.
+   *
+   * Every evaluation takes that remainder off, so that the reference is
+   * a solution without loads; but the stress and a fluid's pressure
+   * still act in the tangent and at second order, and a reference far
+   * from equilibrium (a wrong pressure datum on a fluid's wall, a stress
+   * with a traction on a free surface) changes the response without any
+   * other sign. For an equilibrium the number is the mesh's error. A
+   * thin ocean's reference column is no part of it.
+   */
+  mfem::real_t ReferenceImbalance();
   /** @brief A solid region of the body that only fluid touches (an
    * inner core): its rotations are removed from every linear solve's
    * displacement, with the body's rigid motions
@@ -684,6 +728,7 @@ class NonlinearSelfGravitatingProblem {
   int dtn_degree_;
   mfem::Coefficient* sigma_ = nullptr;
   mfem::Array<int> surface_marker_;
+  const mfem::IntegrationRule* surface_rule_ = nullptr;
   mfem::VectorCoefficient* body_force_ = nullptr;
   mfem::MatrixCoefficient* stress_load_ = nullptr;
   mfem::Coefficient* potential_source_ = nullptr;
@@ -758,10 +803,12 @@ class NonlinearSelfGravitatingProblem {
   bool spin_ = false;
   std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;
   mfem::Vector Omega_, spin_c0_, centre_, spin_cc0_;
-  mfem::real_t spin_h_ = 0.0, spin_mass_ = 0.0;
+  mfem::real_t spin_h_ = 0.0, spin_mass_ = 0.0, spin_tilt_ = 0.0;
+  mfem::real_t reference_imbalance_ = 0.0;
   bool free_centre_ = false;
   void SpinMoments(mfem::Vector& S, bool with_load,
-                   mfem::real_t* mass = nullptr);
+                   mfem::real_t* mass = nullptr,
+                   mfem::DenseMatrix* inertia = nullptr);
   void ReferenceSpin();
   std::unique_ptr<mfem::FiniteElementSpace> fes_zeta_complement_;
   std::unique_ptr<mfem::GridFunction> zeta_complement_;

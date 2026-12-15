@@ -444,6 +444,16 @@ struct FixedInventoryReport {
   /// Each region's mass over its inventory's, less one: the smoothing of
   /// the hypsometry and the table leave it small, not zero.
   mfem::Vector mass_errors;
+  /// The volume of each region's inventory over the region's own as the
+  /// mesh and its mapping have it, at the last iteration. The region's
+  /// volumes below its levels are multiplied by this, so that the whole
+  /// inventory fills the whole region. Off one by the mesh's error on a
+  /// region made to hold its inventory; by more where the region's
+  /// shape was changed and its inventory kept, and the fluid found is
+  /// then that of an inventory scaled to the region. Its root of the
+  /// dimension's order, less one, is the relative change of the
+  /// region's size that would hold the inventory as given.
+  mfem::Vector volume_ratios;
 };
 
 /**
@@ -458,6 +468,12 @@ struct FixedInventoryReport {
  * profile in level; from the profile a solve of the potential; until
  * the potential stops changing. The plain iteration converges linearly
  * and slowly, and is accelerated (FixedInventoryOptions).
+ *
+ * The inventory's volume and the region's must agree. Where they do not
+ * the region's volumes are scaled to the inventory's
+ * (FixedInventoryReport::volume_ratios): right for the mesh's error,
+ * and for more than that a statement about the fluid that the caller
+ * should mean.
  *
  * @param potential The problem, with a start given: its regions'
  * profiles must be the ones given here, in the same order.

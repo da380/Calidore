@@ -767,8 +767,14 @@ void LinearQuasiStaticMixedSelfGravitatingProblem::SetupGravityIntegrators() {
   grav_g1_ = g1;
   // The product rule with the Hessian of the discrete Phi0 is the
   // default: the nodal interpolant limited every
-  // gravitating solve to second order in the energy norm.
-  UseDiscreteBackgroundHessian();
+  // gravitating solve to second order in the energy norm. Not with a
+  // potential of order one, whose Hessian within an element is nothing
+  // (on straight simplices) or not consistent: the term rho u . (grad
+  // grad Phi0) v would be lost at every mesh size, and the interpolant
+  // of the gradient keeps it to first order.
+  if (phi0_shadow_->FESpace()->GetMaxElementOrder() > 1) {
+    UseDiscreteBackgroundHessian();
+  }
   auto* g2 = new DomainVectorDivVectorIntegrator(*minus_half_rho_grad_);
   auto& integs = StiffnessIntegrators();
   integs.AddDomainIntegrator(g1);

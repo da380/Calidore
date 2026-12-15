@@ -119,6 +119,8 @@ if(USE_MPI)
     target_link_libraries(TestNonlinearClampedPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearSelfGravitatingPar TestNonlinearSelfGravitatingPar.cpp)
     target_link_libraries(TestNonlinearSelfGravitatingPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestFreeRotationPar TestFreeRotationPar.cpp)
+    target_link_libraries(TestFreeRotationPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearProfileFluidPar TestNonlinearProfileFluidPar.cpp)
     target_link_libraries(TestNonlinearProfileFluidPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestFaultProblemPar TestFaultProblemPar.cpp)
@@ -251,6 +253,9 @@ if(USE_MPI)
         add_test(NAME TestNonlinearSelfGravitatingPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearSelfGravitatingPar>)
+        add_test(NAME TestFreeRotationPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestFreeRotationPar>)
         add_test(NAME TestNonlinearProfileFluidPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearProfileFluidPar>)
@@ -400,6 +405,7 @@ if(USE_MPI)
             TestBoundaryNormalIntegratorsPar_np${np}
             TestMixedProblemFluidPar_np${np}
             TestEquilibriumFiguresPar_np${np}
+            TestFreeRotationPar_np${np}
             PROPERTIES LABELS "slow")
     endforeach()
 endif()

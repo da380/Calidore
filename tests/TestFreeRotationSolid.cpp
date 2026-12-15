@@ -245,7 +245,11 @@ TEST(FreeRotationSolid, TheUsualTheoryOnASphere) {
     newer.SetRelTol(1e-12);
     newer.AssembleForce(0.0);
     ASSERT_TRUE(newer.Solve());
-    newer.SpinSolutionToFrame(b.body_attr);
+    const double unmoved = RelDiff(newer.SpinChange(), older.AngularVelocity());
+    const Vector theta = newer.SpinSolutionToFrame(b.body_attr);
+    std::cout << "the rate's change as it comes, against the traditional "
+              << "border's: " << unmoved << "; the move's angle "
+              << theta.Norml2() << "\n";
 
     BilinearForm mass(&b.fes_u);
     mass.AddDomainIntegrator(new VectorMassIntegrator(b.rho));
@@ -279,12 +283,13 @@ TEST(FreeRotationSolid, TheUsualTheoryOnASphere) {
 // perturbation of the centrifugal potential, and the water moved is in
 // the inertia. The newer border in that form (SetSpinFromData) with the
 // water load, against the traditional border with it, on a sphere: an
-// ice load in the north, an ocean over the south. Both in the mantle's
-// frame (SetTisserandGauge): the usual theory is not the same in
-// another frame, where the water follows the rate's change of that
-// frame; solved in another and moved to the mantle's afterwards, as
-// the newer border without water may be, the rate's change is off by
-// a part in a thousand. And the newer with its borders eliminated,
+// ice load in the north, an ocean over the south. In this form the
+// model does not turn, and the rate's change does not depend on the
+// frame the displacement is solved in: in the mantle's frame
+// (SetTisserandGauge) and in the class's own it is the same, and a move
+// to the mantle's frame afterwards turns the displacement and leaves
+// it. (Turned with the frame, as the full theory's is, it would be off
+// by a part in a thousand.) And the newer with its borders eliminated,
 // where the water's border has its block against the rate's in the one
 // small matrix.
 TEST(FreeRotationSolid, TheUsualTheoryWithTheWaterLoad) {
@@ -333,6 +338,8 @@ TEST(FreeRotationSolid, TheUsualTheoryWithTheWaterLoad) {
   const double level_elimination = eliminated->UniformPotentialTerm() /
                                        bordered->UniformPotentialTerm() -
                                    1.0;
+  // The two frames' solutions as they come, before any move.
+  const double unmoved = RelDiff(bordered->SpinChange(), newer->SpinChange());
   // Solved in another frame and moved to the mantle's afterwards.
   bordered->SpinSolutionToFrame(b.body_attr);
   const double moved = RelDiff(bordered->SpinChange(), newer->SpinChange());
@@ -376,8 +383,9 @@ TEST(FreeRotationSolid, TheUsualTheoryWithTheWaterLoad) {
             << "); the displacements less their rigid parts by "
             << in_displacement << "; the water changes the rate's change by "
             << RelDiff(w_newer, dry.SpinChange())
-            << "; solved in another frame and moved to the mantle's, the "
-            << "rate's change differs by " << moved
+            << "; solved in another frame, the rate's change differs by "
+            << unmoved << " as it comes, and moved to the mantle's by "
+            << moved
             << "; the borders eliminated: the rate " << in_elimination
             << ", the level " << level_elimination << "\n";
   // Measured 8.6e-5, 6e-6 and 5e-5; without the water the two differ
@@ -388,4 +396,7 @@ TEST(FreeRotationSolid, TheUsualTheoryWithTheWaterLoad) {
   EXPECT_GT(RelDiff(w_newer, dry.SpinChange()), 3e-2);
   EXPECT_LT(in_elimination, 1e-8);
   EXPECT_LT(std::abs(level_elimination), 1e-8);
+  // Measured 1.5e-6, as it comes and moved.
+  EXPECT_LT(unmoved, 1e-5);
+  EXPECT_LT(moved, 1e-5);
 }

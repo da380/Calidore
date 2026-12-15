@@ -270,7 +270,8 @@ void RadialHarmonicMapping::EvalGradient(DenseMatrix& F,
   real_t h = 0.0, dh = 0.0;
   Vector tangential;
   if (r < 1e-10 * R) {
-    // At the centre the mapping is linear: its gradient a little way off.
+    // At the centre the mapping is homogeneous of degree one and its
+    // gradient a function of the direction: taken a little way off.
     Vector off(dim_);
     off = 0.0;
     off(dim_ - 1) = 1e-10 * R;

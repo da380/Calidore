@@ -42,14 +42,18 @@
  * moved along the radius to where its sphere's mean level is, to first
  * order. The gravity only sizes the step, and the reference's is smooth
  * where a derivative of the computed potential is not. Then each
- * sphere's volume is restored by the part that is constant on it. The
+ * sphere's volume is restored by the part that is constant on it.
  * Where the density is uniform through a layer only its boundaries are
  * matched (HydrostaticFigureOptions::uniform_layers). The
  * step ignores the change of the potential that the new shape makes,
  * so the iteration converges linearly, by about one half for an
  * Earth-like body, and is accelerated by Anderson's mixing. Its fixed
- * point is the solution of the exact equations for a radial mapping:
- * Poisson's equation on the mapped body and the level condition.
+ * point solves the equations of a radial mapping, Poisson's equation on
+ * the mapped body and the level condition, as the mapping's basis can
+ * state the second: the level's projection on the radial polynomials
+ * and the harmonics kept has no part that varies over a matched sphere.
+ * What is left of the level's variation is the discretisation's error,
+ * and falls with the mesh; harmonics that are not kept are not seen.
  */
 
 #pragma once

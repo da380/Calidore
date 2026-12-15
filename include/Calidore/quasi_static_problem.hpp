@@ -566,12 +566,17 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
 
   // --- fluid regions --------------------------------------------------------
   //
+  // Neither treatment here is the route to a fluid region now: that is
+  // the region eliminated with its border (profile_border.hpp), or in
+  // the referential class the fluid by its pressure profile. These two
+  // are kept for comparison.
+  //
   // One engine, two treatments. Both treatments of an inviscid fluid
   // region run on the same deviatoric fluid operator eps mu Q (the
   // rheology supplies the fluid's bulk modulus; the shear term below
   // is artificial), read two ways:
   //   - MAXWELL RELAXATION (SetFluid with MaxwellRelaxationOptions,
-  //     the DEFAULT and the general method): eps mu Q is the per-step
+  //     the call's default): eps mu Q is the per-step
   //     effective shear of an artificial Maxwell solid, and Solve()
   //     relaxes the Heaviside-loaded system to the secular static
   //     response. Honest at any stratification, any geometry, any
@@ -592,8 +597,9 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
 
   /**
    * @brief Declare the marked element attributes an inviscid fluid
-   * region, treated by MAXWELL RELAXATION — the default general
-   * method. The rheology supplies the fluid's physical stiffness (its
+   * region, treated by MAXWELL RELAXATION, the default of the two
+   * treatments here (neither is the route to a fluid region now: see
+   * the note above). The rheology supplies the fluid's physical stiffness (its
    * bulk modulus, with zero shear); this call makes the fluid an
    * artificial Maxwell solid and Solve() the SECULAR relaxation: the
    * load is applied as a Heaviside step and the quasi-static Maxwell

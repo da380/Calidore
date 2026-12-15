@@ -2636,8 +2636,13 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
     u_->Add(theta(c), *rotation);
   }
   Vector turned(3);
-  theta.cross3D(spin_psi_->AngularVelocity(), turned);
-  spin_omega_ += turned;
+  if (spin_moments_.Size() == 0) {
+    theta.cross3D(spin_psi_->AngularVelocity(), turned);
+    spin_omega_ += turned;
+  }
+  // (In the usual theory's form the model does not turn: a rotation of
+  // the displacement is a null vector by itself, and the rate's change
+  // is the same whatever frame the displacement is in.)
   if (spin_free_centre_) {
     // And no net translation of the part: the displacement and the
     // centre shifted together (the centre turned with the frame first).
@@ -3046,6 +3051,10 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetTidalLoad(
   MFEM_VERIFY(fluids_.empty(),
               "SetTidalLoad: not with eliminated fluid regions yet (the "
               "fluid mass term's tidal load is not folded).");
+  MFEM_VERIFY(!profile_enabled_,
+              "SetTidalLoad: not with a profile fluid (the potential's load "
+              "on the fluid, through its level, is not assembled: the load "
+              "would be on the solid alone).");
   RegisterTimeDependent(grad_psi);
   // -rho_tilde (grad psi o phi_e) . v on the displacement row; the
   // composition with the mapping is the caller's (the coefficient's),
@@ -4646,6 +4655,10 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupProfileFluid() {
   MFEM_VERIFY(fluids_.empty() && !glue_set_ && !sea_enabled_ && !rot_enabled_,
               "SetProfileFluid: not with a FluidRegion, the water load or "
               "rotation.");
+  MFEM_VERIFY(tidal_coefs_.empty(),
+              "SetProfileFluid: not with SetTidalLoad (the potential's load "
+              "on the fluid, through its level, is not assembled: the load "
+              "would be on the solid alone).");
   const int regions = static_cast<int>(profile_fluids_.size());
   MFEM_VERIFY(regions > 0, "SetProfileFluid: no regions.");
   Diffeomorphism* mapping = ref_rheology_->EquilibriumMapping();
