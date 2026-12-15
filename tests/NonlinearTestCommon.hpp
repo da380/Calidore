@@ -134,6 +134,24 @@ struct Maxwell {
   }
 };
 
+// The same body with relaxation times that fall with the stress
+// (PowerLawMaxwellLaw): exponent three on the branch with a full tensor,
+// two and a half on the branch in shear, the stresses of the tests about
+// where the power law takes over.
+struct PowerLaw {
+  Maxwell body;  // its coefficients
+  ConstantCoefficient gamma1{1.0}, n1{3.0}, mu01{0.15};
+  ConstantCoefficient gamma2{0.7}, n2{2.5}, mu02{0.2};
+  PowerLawMaxwellLaw law;
+
+  explicit PowerLaw(int dim) : body(dim), law(dim, body.C, &body.T0) {
+    law.AddBranch(body.C1, body.tau1);
+    law.AddShearBranch(body.mu2, body.tau2);
+    law.SetPowerLaw(0, gamma1, n1, mu01);
+    law.SetPowerLaw(1, gamma2, n2, mu02);
+  }
+};
+
 // A law for the tests: one tensor of internal variables,
 //   W = e.C0 e / 2 + (e - a).C1 (e - a) / 2,
 //   A = (1 + g e.e + q a.a) (e - a) / tau,

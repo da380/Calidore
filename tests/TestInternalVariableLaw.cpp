@@ -496,6 +496,233 @@ TEST_P(InternalVariableLawTest, TheMaxwellLawDissipates) {
   }
 }
 
+// The Maxwell law with relaxation times that fall with the stress
+// (PowerLawMaxwellLaw).
+//
+// - Its derivatives by differences, with the equilibrium stress in the
+//   norm and without; the reference at rest; with no power law set, or
+//   with gamma zero, the Maxwell law.
+// - The norm is that of the Cauchy stress's deviator: computed here from
+//   a deformation gradient, T = F S F^T / J, with nothing of the law's
+//   own formula in material quantities.
+// - At small strain about a hydrostatic equilibrium: with the
+//   equilibrium stress in, 2 (mu - p_0) |dev E|, the stress of the shear
+//   modulus of small motions; without it 2 mu |dev E|, mu the unrelaxed
+//   shear modulus of the law's tensors.
+// - A stage: Newton's method, the tangent by differences and not
+//   symmetric; stages in sequence of first order against a fine
+//   integration.
+TEST_P(InternalVariableLawTest, ThePowerLawsDerivatives) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto at = points.Point(1, 2);
+  const auto e = Tensor(dim, 0.1, 1.0);
+  const auto alpha = MaxwellState(dim, 0.07, 2.2);
+  auto power = PowerLaw(dim);
+  for (const auto in_norm : {true, false}) {
+    power.law.SetEquilibriumStressInNorm(in_norm);
+    CheckDerivatives(power.law, at, e, alpha);
+  }
+  EXPECT_FALSE(power.law.SymmetricStage());
+  // At rest in the reference.
+  auto alpha0 = Vector(), rate = Vector(), no_strain = Vector(e.Size());
+  no_strain = 0.0;
+  power.law.ReferenceState(*at.T, at.ip, alpha0);
+  power.law.Rate(*at.T, at.ip, no_strain, alpha0, rate, nullptr, nullptr);
+  EXPECT_EQ(rate.Normlinf(), 0.0);
+
+  // The rates are the Maxwell law's times 1 + gamma (s / 2 mu_0)^(n-1),
+  // branch by branch.
+  const auto ns = power.law.StrainSize();
+  auto maxwell_rate = Vector();
+  power.law.SetEquilibriumStressInNorm(true);
+  power.law.Rate(*at.T, at.ip, e, alpha, rate, nullptr, nullptr);
+  power.body.law.Rate(*at.T, at.ip, e, alpha, maxwell_rate, nullptr, nullptr);
+  const auto s = power.law.StressNorm(*at.T, at.ip, e, alpha);
+  const real_t factors[2] = {1.0 + 1.0 * std::pow(s / 0.3, 2.0),
+                             1.0 + 0.7 * std::pow(s / 0.4, 1.5)};
+  EXPECT_GT(factors[0], 1.1);
+  for (auto i = 0; i < 2 * ns; i++) {
+    EXPECT_NEAR(rate[i], factors[i / ns] * maxwell_rate[i], 1e-14);
+  }
+
+  // With no power law the law is the Maxwell law.
+  auto plain = PowerLawMaxwellLaw(dim, power.body.C, &power.body.T0);
+  plain.AddBranch(power.body.C1, power.body.tau1);
+  plain.AddShearBranch(power.body.mu2, power.body.tau2);
+  EXPECT_TRUE(plain.SymmetricStage());
+  auto closed = Vector();
+  EXPECT_EQ(SolveStage(plain, *at.T, at.ip, e, alpha, 0.9, closed), 0);
+  plain.Rate(*at.T, at.ip, e, alpha, rate, nullptr, nullptr);
+  rate -= maxwell_rate;
+  EXPECT_EQ(rate.Normlinf(), 0.0);
+}
+
+TEST_P(InternalVariableLawTest, ThePowerLawsNormIsTheCauchyDeviators) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto at = points.Point(2, 1);
+  auto power = PowerLaw(dim);
+  const auto alpha = MaxwellState(dim, 0.07, 2.2);
+  // A deformation gradient, not symmetric, and its Green strain.
+  auto F = DenseMatrix(dim);
+  for (auto i = 0; i < dim; i++) {
+    for (auto j = 0; j < dim; j++) {
+      F(i, j) = (i == j ? 1.0 : 0.0) + 0.15 * std::cos(1.0 + i + 2.0 * j);
+    }
+  }
+  auto e = Vector(), stress = Vector(), t0 = Vector();
+  GreenStrain(F, e);
+  auto T0 = DenseMatrix();
+  power.body.T0.Eval(T0, *at.T, at.ip);
+  MatrixToMandel(T0, t0);
+  for (const auto in_norm : {true, false}) {
+    power.law.SetEquilibriumStressInNorm(in_norm);
+    power.law.Energy(*at.T, at.ip, e, alpha, &stress, nullptr, nullptr,
+                     nullptr);
+    if (!in_norm) {
+      stress -= t0;
+    }
+    auto S = DenseMatrix(), FS = DenseMatrix(dim), cauchy = DenseMatrix(dim);
+    MandelToMatrix(dim, stress, S);
+    Mult(F, S, FS);
+    MultABt(FS, F, cauchy);
+    cauchy *= 1.0 / F.Det();
+    auto trace = real_t{0}, square = real_t{0};
+    for (auto i = 0; i < dim; i++) {
+      trace += cauchy(i, i);
+    }
+    for (auto i = 0; i < dim; i++) {
+      for (auto j = 0; j < dim; j++) {
+        const auto deviator = cauchy(i, j) - (i == j ? trace / dim : 0.0);
+        square += deviator * deviator;
+      }
+    }
+    EXPECT_NEAR(power.law.StressNorm(*at.T, at.ip, e, alpha),
+                std::sqrt(square), 1e-14);
+    EXPECT_GT(square, 1e-4);
+  }
+
+  // At small strain from the reference state.
+  auto alpha0 = Vector();
+  power.law.ReferenceState(*at.T, at.ip, alpha0);
+  auto small = Tensor(dim, 1e-6, 1.0);
+  auto P = DenseMatrix();
+  auto deviator = Vector(small.Size());
+  SymmetricTensorBasis::DeviatoricProjector(dim, P);
+  P.Mult(small, deviator);
+  const auto mu = power.body.mu.Eval(*at.T, at.ip) +
+                  power.body.mu1.Eval(*at.T, at.ip) +
+                  power.body.mu2.Eval(*at.T, at.ip);
+  const auto pressure = -T0(0, 0);
+  ASSERT_GT(pressure, 0.01);
+  power.law.SetEquilibriumStressInNorm(true);
+  EXPECT_NEAR(power.law.StressNorm(*at.T, at.ip, small, alpha0) /
+                  (2.0 * (mu - pressure) * deviator.Norml2()),
+              1.0, 1e-4);
+  power.law.SetEquilibriumStressInNorm(false);
+  EXPECT_NEAR(power.law.StressNorm(*at.T, at.ip, small, alpha0) /
+                  (2.0 * mu * deviator.Norml2()),
+              1.0, 1e-4);
+}
+
+TEST_P(InternalVariableLawTest, AStageOfThePowerLaw) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto at = points.Point(2, 0);
+  auto power = PowerLaw(dim);
+  auto& law = power.law;
+  const auto ns = law.StrainSize();
+  const auto e = Tensor(dim, 0.1, 1.0);
+  const auto start = MaxwellState(dim, 0.06, 2.9);
+  const auto h = 0.9;
+
+  auto alpha = Vector();
+  auto dalpha_de = DenseMatrix();
+  const auto iterations =
+      SolveStage(law, *at.T, at.ip, e, start, h, alpha, &dalpha_de);
+  EXPECT_GT(iterations, 2);
+  EXPECT_LT(iterations, 12);
+  auto rate = Vector(), left = Vector(alpha);
+  law.Rate(*at.T, at.ip, e, alpha, rate, nullptr, nullptr);
+  left -= start;
+  left.Add(-h, rate);
+  EXPECT_LT(left.Normlinf(), 1e-15);
+  const auto by_differences =
+      Differences(e, law.NumInternal(), [&](const Vector& x, Vector& a) {
+        ASSERT_GE(SolveStage(law, *at.T, at.ip, x, start, h, a), 0);
+      });
+  EXPECT_LT(Distance(by_differences, dalpha_de), 1e-8);
+
+  // As a law: the tangent by differences, and not symmetric.
+  auto field = QuadratureFunction(&points.space, law.NumInternal());
+  field = 0.0;
+  auto here = Vector();
+  field.GetValues(at.T->ElementNo, at.ip.index, here);
+  here = start;
+  auto stage = StageLaw(law, field, h);
+  EXPECT_FALSE(stage.SymmetricTangent());
+  auto S = Vector();
+  auto tangent = DenseMatrix();
+  stage.Evaluate(*at.T, at.ip, e, &S, &tangent);
+  const auto tangent_by_differences =
+      Differences(e, ns, [&](const Vector& x, Vector& s) {
+        stage.Evaluate(*at.T, at.ip, x, &s, nullptr);
+      });
+  EXPECT_LT(Distance(tangent_by_differences, tangent), 1e-8);
+  auto transposed = DenseMatrix(tangent);
+  transposed.Transpose();
+  EXPECT_GT(Distance(transposed, tangent), 1e-4);
+
+  // Stages in sequence under a strain e_0 sin t, against the classical
+  // Runge-Kutta scheme on the rate with fine steps: first order.
+  const auto end = 2.0;
+  auto strain = [&](real_t t) {
+    auto x = Vector(e);
+    x *= std::sin(t);
+    return x;
+  };
+  auto reference = Vector();
+  law.ReferenceState(*at.T, at.ip, reference);
+  {
+    const auto n = 16000;
+    const auto dt = end / n;
+    auto k1 = Vector(), k2 = Vector(), k3 = Vector(), k4 = Vector();
+    auto x = Vector(reference.Size());
+    auto rate_at = [&](real_t t, const Vector& a, Vector& k) {
+      law.Rate(*at.T, at.ip, strain(t), a, k, nullptr, nullptr);
+    };
+    for (auto i = 0; i < n; i++) {
+      const auto t = i * dt;
+      rate_at(t, reference, k1);
+      add(reference, 0.5 * dt, k1, x);
+      rate_at(t + 0.5 * dt, x, k2);
+      add(reference, 0.5 * dt, k2, x);
+      rate_at(t + 0.5 * dt, x, k3);
+      add(reference, dt, k3, x);
+      rate_at(t + dt, x, k4);
+      reference.Add(dt / 6.0, k1);
+      reference.Add(dt / 3.0, k2);
+      reference.Add(dt / 3.0, k3);
+      reference.Add(dt / 6.0, k4);
+    }
+  }
+  auto error = [&](int steps) {
+    auto state = Vector(), next = Vector();
+    law.ReferenceState(*at.T, at.ip, state);
+    const auto dt = end / steps;
+    for (auto k = 1; k <= steps; k++) {
+      EXPECT_GE(SolveStage(law, *at.T, at.ip, strain(k * dt), state, dt, next),
+                0);
+      state = next;
+    }
+    state -= reference;
+    return state.Normlinf();
+  };
+  EXPECT_NEAR(error(80) / error(160), 2.0, 0.1);
+  EXPECT_GT(reference.Normlinf(), 1e-2);
+}
+
 INSTANTIATE_TEST_SUITE_P(Dims, InternalVariableLawTest, testing::Values(2, 3));
 
 namespace {

@@ -368,4 +368,157 @@ bool MaxwellLaw::ClosedFormStage(ElementTransformation& T,
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// PowerLawMaxwellLaw
+
+PowerLawMaxwellLaw::PowerLawMaxwellLaw(int dim, MatrixCoefficient& C_infinity,
+                                       MatrixCoefficient* T0)
+    : MaxwellLaw(dim, C_infinity, T0) {}
+
+void PowerLawMaxwellLaw::SetPowerLaw(int k, Coefficient& gamma, Coefficient& n,
+                                     Coefficient& mu0) {
+  MFEM_VERIFY(k >= 0 && k < NumBranches(),
+              "PowerLawMaxwellLaw::SetPowerLaw: no such branch.");
+  power_laws_.resize(NumBranches());
+  if (!power_laws_[k].gamma) {
+    powers_++;
+  }
+  power_laws_[k] = {&gamma, &n, &mu0};
+}
+
+real_t PowerLawMaxwellLaw::SquaredStressNorm(ElementTransformation& T,
+                                             const IntegrationPoint& ip,
+                                             const Vector& e,
+                                             const Vector& alpha,
+                                             Vector* in_strain,
+                                             Vector* in_internal) {
+  const auto dim = SpaceDim(), ns = StrainSize(), n = NumInternal();
+  const auto derivatives = in_strain || in_internal;
+  Energy(T, ip, e, alpha, &s_, derivatives ? &dS_de_ : nullptr,
+         derivatives ? &dS_dalpha_ : nullptr, nullptr);
+  if (!equilibrium_in_norm_ && T0_) {
+    // (Energy() has left the equilibrium stress in t0_.)
+    s_ -= t0_;
+  }
+  // S and C = 1 + 2 E as matrices.
+  auto S = DenseMatrix(), C = DenseMatrix(), SC = DenseMatrix(dim);
+  MandelToMatrix(dim, s_, S);
+  MandelToMatrix(dim, e, C);
+  C *= 2.0;
+  for (auto i = 0; i < dim; i++) {
+    C(i, i) += 1.0;
+  }
+  Mult(S, C, SC);
+  auto a = real_t{0}, b = real_t{0};
+  for (auto i = 0; i < dim; i++) {
+    b += SC(i, i);
+    for (auto j = 0; j < dim; j++) {
+      a += SC(i, j) * SC(j, i);
+    }
+  }
+  const auto det = C.Det();
+  const auto q = a - b * b / dim;
+  if (!derivatives) {
+    return q / det;
+  }
+  // The gradients of s^2 = q / det C in S at fixed C, and in E at fixed
+  // S (through C, with dC = 2 dE):
+  //   (2 C S C - (2 b / d) C) / det C,
+  //   2 (2 S C S - (2 b / d) S - q C^-1) / det C.
+  auto CSC = DenseMatrix(dim), SCS = DenseMatrix(dim), inverse = DenseMatrix(C);
+  Mult(C, SC, CSC);
+  Mult(SC, S, SCS);
+  inverse.Invert();
+  auto in_S = DenseMatrix(dim), in_E = DenseMatrix(dim);
+  for (auto i = 0; i < dim; i++) {
+    for (auto j = 0; j < dim; j++) {
+      in_S(i, j) = (2.0 * CSC(i, j) - 2.0 * b / dim * C(i, j)) / det;
+      in_E(i, j) = 2.0 *
+                   (2.0 * SCS(i, j) - 2.0 * b / dim * S(i, j) -
+                    q * inverse(i, j)) /
+                   det;
+    }
+  }
+  MatrixToMandel(in_S, g_s_);
+  MatrixToMandel(in_E, g_e_);
+  if (in_strain) {
+    in_strain->SetSize(ns);
+    dS_de_.MultTranspose(g_s_, *in_strain);
+    *in_strain += g_e_;
+  }
+  if (in_internal) {
+    in_internal->SetSize(n);
+    dS_dalpha_.MultTranspose(g_s_, *in_internal);
+  }
+  return q / det;
+}
+
+real_t PowerLawMaxwellLaw::StressNorm(ElementTransformation& T,
+                                      const IntegrationPoint& ip,
+                                      const Vector& e, const Vector& alpha) {
+  return std::sqrt(
+      std::max(SquaredStressNorm(T, ip, e, alpha, nullptr, nullptr),
+               real_t{0}));
+}
+
+void PowerLawMaxwellLaw::Rate(ElementTransformation& T,
+                              const IntegrationPoint& ip, const Vector& e,
+                              const Vector& alpha, Vector& rate,
+                              DenseMatrix* drate_de,
+                              DenseMatrix* drate_dalpha) {
+  // The Maxwell law's rate, each branch's times
+  // 1 + gamma (s / 2 mu_0)^(n - 1).
+  MaxwellLaw::Rate(T, ip, e, alpha, rate, drate_de, drate_dalpha);
+  if (powers_ == 0) {
+    return;
+  }
+  const auto ns = StrainSize(), n = NumInternal();
+  const auto derivatives = drate_de || drate_dalpha;
+  const auto s2 = std::max(
+      SquaredStressNorm(T, ip, e, alpha, derivatives ? &ds2_de_ : nullptr,
+                        derivatives ? &ds2_dalpha_ : nullptr),
+      real_t{0});
+  power_laws_.resize(NumBranches());
+  for (auto k = 0; k < NumBranches(); k++) {
+    const auto& law = power_laws_[k];
+    if (!law.gamma) {
+      continue;
+    }
+    const auto gamma = law.gamma->Eval(T, ip);
+    const auto power = law.n->Eval(T, ip) - 1.0;
+    const auto scale = 2.0 * law.mu0->Eval(T, ip);
+    // (s / scale)^power in s^2, and its derivative in s^2: at no stress
+    // the latter has no limit for an exponent below three, and is left
+    // out.
+    const auto ratio2 = s2 / (scale * scale);
+    const auto factor = 1.0 + gamma * std::pow(ratio2, 0.5 * power);
+    const auto slope =
+        s2 > 0.0 ? gamma * 0.5 * power * std::pow(ratio2, 0.5 * power - 1.0) /
+                       (scale * scale)
+                 : 0.0;
+    for (auto i = 0; i < ns; i++) {
+      const auto row = k * ns + i;
+      const auto linear = rate[row];
+      for (auto j = 0; j < ns && drate_de; j++) {
+        (*drate_de)(row, j) =
+            factor * (*drate_de)(row, j) + linear * slope * ds2_de_[j];
+      }
+      for (auto j = 0; j < n && drate_dalpha; j++) {
+        (*drate_dalpha)(row, j) =
+            factor * (*drate_dalpha)(row, j) + linear * slope * ds2_dalpha_[j];
+      }
+      rate[row] = factor * linear;
+    }
+  }
+}
+
+bool PowerLawMaxwellLaw::ClosedFormStage(ElementTransformation& T,
+                                         const IntegrationPoint& ip,
+                                         const Vector& e, const Vector& start,
+                                         real_t h, Vector& alpha,
+                                         DenseMatrix* dalpha_de) {
+  return powers_ == 0 &&
+         MaxwellLaw::ClosedFormStage(T, ip, e, start, h, alpha, dalpha_de);
+}
+
 }  // namespace Calidore

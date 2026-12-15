@@ -16,7 +16,8 @@
     whose law varies from point to point: one, two and three for
     backward Euler, SDIRK23Solver(2) and SDIRK33Solver against a fine
     run, for the Maxwell law; one and three for the law whose stage is
-    not symmetric.
+    not symmetric and for the Maxwell law with a power law, whose stage
+    is solved by Newton's method at each point.
   - The fields are functions of the state: after a step of a scheme
     whose last stage is the step's end, the displacement is the one
     SolveAt() finds at the new state.
@@ -24,6 +25,9 @@
     with a Maxwell rheology, its internal variables collocated, backward
     Euler) on the same mesh gives the same displacement to the order of
     the load.
+  - The power law at a small load against the linear layer's
+    (PowerLawRelaxation), both by the classical Runge-Kutta scheme, which
+    calls for rates alone.
   - With the load held, the functional at the state falls at every step.
   - A static solve that fails inside a step is recorded where asked.
 */
@@ -179,6 +183,7 @@ TEST_P(EvolutionTest, OrdersInTime) {
   auto body = Body(dim, order, type, dim == 2 ? 4 : 2);
   auto maxwell = Maxwell(dim);
   auto steered = SteeredLaw(dim);
+  auto power = PowerLaw(dim);
   auto traction = TractionInTime(dim, 0.04);
   const auto end = 1.0;
   struct Case {
@@ -187,7 +192,8 @@ TEST_P(EvolutionTest, OrdersInTime) {
     const char* name;
   };
   for (const auto& c : {Case{&maxwell.law, true, "the Maxwell law"},
-                        Case{&steered, false, "the steered law"}}) {
+                        Case{&steered, false, "the steered law"},
+                        Case{&power.law, false, "the power law"}}) {
     auto stage = StageLaw(*c.law);
     auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
                                            traction, body.top);
@@ -342,6 +348,80 @@ TEST(EvolutionSmallLoad, AgainstTheLinearLayer) {
   EXPECT_LT(differences[0], 1e-5);
   EXPECT_GT(differences[1], 50.0 * differences[0]);
   EXPECT_LT(differences[1], 2e-2);
+}
+
+// The Maxwell law with a power law at a small load against the linear
+// layer's, by the classical Runge-Kutta scheme on both: an explicit
+// scheme asks for rates alone, and the two are then one scheme (the
+// linear layer's implicit step predicts and corrects its relaxation
+// times, which is another). The power law's stress is set about the
+// stress the load makes, so that it acts.
+TEST(EvolutionSmallLoad, ThePowerLawAgainstTheLinearLayers) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  const auto load = 1e-6;
+  auto kappa = ConstantCoefficient(2.0), mu_inf = ConstantCoefficient(0.3);
+  auto mu1 = ConstantCoefficient(0.7), tau1 = ConstantCoefficient(0.8);
+  auto lambda = ConstantCoefficient(2.0 - 2.0 * 0.3 / dim);
+  auto gamma = ConstantCoefficient(1.0), n = ConstantCoefficient(3.0);
+  auto mu0 = ConstantCoefficient(0.5 * load);
+  auto no_gamma = ConstantCoefficient(0.0);
+  auto C = IsotropicElasticTensorCoefficient(dim, lambda, mu_inf);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, load));
+  const auto dt = 0.1;
+  const auto steps = 4;
+
+  // The linear layer.
+  auto relaxation = PowerLawRelaxation(gamma, n, mu0);
+  auto rheology = IsotropicMaxwellRheology(
+      dim, kappa, mu_inf,
+      std::vector<MaxwellBranch>{{&mu1, &tau1, &relaxation}});
+  auto linear = LinearQuasiStaticClampedProblem(&body.fes, rheology,
+                                                body.bottom, traction, body.top);
+  linear.SetRelTol(1e-13);
+  auto visco = ViscoelasticOperator(linear);
+  ASSERT_TRUE(visco.Collocated());
+  ASSERT_FALSE(visco.IsLinear());
+  {
+    auto ode = RK4Solver();
+    ode.Init(visco);
+    auto m = Vector(visco.Height());
+    m = 0.0;
+    auto t = real_t{0}, step = real_t{dt};
+    for (auto i = 0; i < steps; i++) {
+      ode.Step(m, t, step);
+    }
+    ASSERT_TRUE(visco.SolveElastic(m, t));
+  }
+
+  // The same with the law at finite strain, and with no power law for
+  // the size of what the power law does.
+  auto run = [&](Coefficient& g) {
+    auto law = PowerLawMaxwellLaw(dim, C);
+    law.AddShearBranch(mu1, tau1);
+    law.SetPowerLaw(0, g, n, mu0);
+    auto stage = StageLaw(law);
+    auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
+    problem.Options().refresh_contraction = 0.0;
+    auto evolution = InternalVariableEvolution(problem, stage);
+    const auto alpha = March(evolution, RK4Solver(), steps * dt, steps);
+    evolution.SetTime(steps * dt);
+    EXPECT_TRUE(evolution.SolveAt(alpha));
+    return GridFunction(problem.Displacement());
+  };
+  const auto with_power = run(gamma), newtonian = run(no_gamma);
+  auto difference = GridFunction(with_power);
+  difference -= linear.Displacement();
+  auto effect = GridFunction(with_power);
+  effect -= newtonian;
+  const auto size = L2Norm(linear.Displacement());
+  std::cout << "the power law against the linear layer's: the displacements "
+               "differ by "
+            << L2Norm(difference) / size << "; the power law changes them by "
+            << L2Norm(effect) / size << "\n";
+  EXPECT_LT(L2Norm(difference), 1e-5 * size);
+  EXPECT_GT(L2Norm(effect), 1e-3 * size);
 }
 
 // A static solve that fails inside a step: recorded where asked, with

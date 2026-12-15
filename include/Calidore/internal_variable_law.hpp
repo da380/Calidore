@@ -347,7 +347,7 @@ class MaxwellLaw : public InternalVariableLaw {
                        mfem::DenseMatrix* dalpha_de) override;
   bool SymmetricStage() const override { return true; }
 
- private:
+ protected:
   struct Branch {
     mfem::MatrixCoefficient* C = nullptr;  // null for a branch in shear
     mfem::Coefficient* mu = nullptr;
@@ -363,6 +363,96 @@ class MaxwellLaw : public InternalVariableLaw {
   std::vector<Branch> branches_;
   mfem::DenseMatrix C_q_, T0_q_, range_, deviator_;
   mfem::Vector t0_, difference_, stress_;
+};
+
+/**
+ * @brief The Maxwell law with relaxation times that fall with the
+ * stress: a composite of Newtonian and power-law creep,
+ * @f[
+ *   \tau_k = \frac{\tau_{k0}}{1 + \gamma_k\,
+ *   (s / 2\mu_{0k})^{\,n_k - 1}},
+ * @f]
+ * Newtonian where the stress @f$s@f$ is small against
+ * @f$2\mu_0\gamma^{-1/(n-1)}@f$ and a power law of exponent @f$n@f$
+ * above it (the form of PowerLawRelaxation in the small-strain layer).
+ * The energy is the Maxwell law's, and so is the stress.
+ *
+ * @f$s@f$ is the norm of the deviator of the Cauchy stress,
+ * @f$\mathbf T = J^{-1}\mathbf F\mathbf S\mathbf F^T@f$, written in
+ * material quantities: with @f$\mathbf C = \mathbf 1 + 2\mathbf E@f$,
+ * @f[
+ *   s^2 = \frac{\operatorname{tr}(\mathbf S\mathbf C\mathbf S\mathbf C)
+ *   - \operatorname{tr}(\mathbf S\mathbf C)^2/d}{\det\mathbf C},
+ * @f]
+ * the deviator that of the mesh's dimension. It is the whole stress,
+ * of every branch and of the equilibrium, so a branch's rate depends on
+ * the others' internal variables: the rate derives from no potential,
+ * a stage is solved by Newton's method at each point, and its tangent
+ * is not symmetric.
+ *
+ * With the equilibrium stress in it (the default) @f$s@f$ is of the
+ * stress that is there. About a hydrostatic equilibrium that is, to
+ * first order in the strain, the stress of the shear modulus of small
+ * motions, @f$2(\mu - p_0)\,\mathrm{dev}\,\mathbf E@f$ for a law whose
+ * tensor has the shear modulus @f$\mu@f$: the pressure's part in the
+ * deviator comes with the strain. Without it
+ * (SetEquilibriumStressInNorm(false)) @f$s@f$ is of the stress less the
+ * equilibrium's, carried to the current configuration in the same way,
+ * @f$2\mu\,\mathrm{dev}\,\mathbf E@f$ to that order.
+ *
+ * A branch without a power law is the Maxwell law's; with none the law
+ * is that law, closed form and symmetry included.
+ */
+class PowerLawMaxwellLaw : public MaxwellLaw {
+ public:
+  PowerLawMaxwellLaw(int dim, mfem::MatrixCoefficient& C_infinity,
+                     mfem::MatrixCoefficient* T0 = nullptr);
+
+  /** @brief The power law of branch @p k (counted as the branches were
+   * added): @f$\gamma_k@f$, @f$n_k@f$ and @f$\mu_{0k}@f$, which may
+   * vary over the body; not owned. */
+  void SetPowerLaw(int k, mfem::Coefficient& gamma, mfem::Coefficient& n,
+                   mfem::Coefficient& mu0);
+  /** @brief Whether the equilibrium stress is in the stress whose norm
+   * sets the relaxation times (it is, unless set false). */
+  void SetEquilibriumStressInNorm(bool in) { equilibrium_in_norm_ = in; }
+
+  /** @brief @f$s@f$ at a point. */
+  mfem::real_t StressNorm(mfem::ElementTransformation& T,
+                          const mfem::IntegrationPoint& ip,
+                          const mfem::Vector& e, const mfem::Vector& alpha);
+
+  void Rate(mfem::ElementTransformation& T, const mfem::IntegrationPoint& ip,
+            const mfem::Vector& e, const mfem::Vector& alpha,
+            mfem::Vector& rate, mfem::DenseMatrix* drate_de,
+            mfem::DenseMatrix* drate_dalpha) override;
+  bool ClosedFormStage(mfem::ElementTransformation& T,
+                       const mfem::IntegrationPoint& ip, const mfem::Vector& e,
+                       const mfem::Vector& start, mfem::real_t h,
+                       mfem::Vector& alpha,
+                       mfem::DenseMatrix* dalpha_de) override;
+  bool SymmetricStage() const override { return powers_ == 0; }
+
+ private:
+  struct PowerLaw {
+    mfem::Coefficient* gamma = nullptr;
+    mfem::Coefficient* n = nullptr;
+    mfem::Coefficient* mu0 = nullptr;
+  };
+  // s^2 and, where asked, its derivatives in the strain and in the
+  // internal variables.
+  mfem::real_t SquaredStressNorm(mfem::ElementTransformation& T,
+                                 const mfem::IntegrationPoint& ip,
+                                 const mfem::Vector& e,
+                                 const mfem::Vector& alpha,
+                                 mfem::Vector* in_strain,
+                                 mfem::Vector* in_internal);
+
+  std::vector<PowerLaw> power_laws_;
+  int powers_ = 0;
+  bool equilibrium_in_norm_ = true;
+  mfem::Vector s_, g_s_, g_e_, ds2_de_, ds2_dalpha_;
+  mfem::DenseMatrix dS_de_, dS_dalpha_;
 };
 
 }  // namespace Calidore

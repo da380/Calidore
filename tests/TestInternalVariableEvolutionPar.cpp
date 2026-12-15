@@ -5,8 +5,8 @@
 
   The body of TestNonlinearClamped under a traction that varies in time,
   from the reference: three steps of backward Euler and two of the
-  third-order scheme, for the Maxwell law and for the law whose stage is
-  not symmetric. Compared: the displacement at the end, the size of the
+  third-order scheme, for the Maxwell law, for the law whose stage is
+  not symmetric and for the Maxwell law with a power law. Compared: the displacement at the end, the size of the
   state (the integral of the square of the internal variables, summed
   over the ranks), and the count of static solves. The state is a vector
   on each rank, the points of its own elements.
@@ -100,7 +100,9 @@ Found Run(FiniteElementSpace& fes, InternalVariableLaw& law,
   return found;
 }
 
-void RunCase(int dim, int order, int type, bool steered, bool third,
+// `which`: 0 the Maxwell law, 1 the law whose stage is not symmetric, 2
+// the Maxwell law with a power law.
+void RunCase(int dim, int order, int type, int which, bool third,
              const std::string& label) {
   auto smesh = MakeBody(dim, type, dim == 2 ? 4 : 2);
   auto bottom = Marker(smesh, 1);
@@ -108,8 +110,11 @@ void RunCase(int dim, int order, int type, bool steered, bool third,
   auto fec = H1_FECollection(order, dim);
   auto maxwell = Maxwell(dim);
   auto other = SteeredLaw(dim);
+  auto power = PowerLaw(dim);
   InternalVariableLaw& law =
-      steered ? static_cast<InternalVariableLaw&>(other) : maxwell.law;
+      which == 1   ? static_cast<InternalVariableLaw&>(other)
+      : which == 2 ? static_cast<InternalVariableLaw&>(power.law)
+                   : maxwell.law;
   const auto steps = third ? 2 : 3;
 
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
@@ -143,12 +148,14 @@ int main(int argc, char* argv[]) {
   Mpi::Init(argc, argv);
   Hypre::Init();
 
-  RunCase(2, 2, 0, false, false, "2d-o2-tri Maxwell, backward Euler");
-  RunCase(2, 2, 0, false, true, "2d-o2-tri Maxwell, SDIRK33");
-  RunCase(3, 1, 1, false, false, "3d-o1-hex Maxwell, backward Euler");
-  RunCase(2, 2, 0, true, false,
+  RunCase(2, 2, 0, 0, false, "2d-o2-tri Maxwell, backward Euler");
+  RunCase(2, 2, 0, 0, true, "2d-o2-tri Maxwell, SDIRK33");
+  RunCase(3, 1, 1, 0, false, "3d-o1-hex Maxwell, backward Euler");
+  RunCase(2, 2, 0, 1, false,
           "2d-o2-tri a stage without symmetry, backward Euler");
-  RunCase(3, 2, 0, true, true, "3d-o2-tet a stage without symmetry, SDIRK33");
+  RunCase(3, 2, 0, 1, true, "3d-o2-tet a stage without symmetry, SDIRK33");
+  RunCase(2, 2, 0, 2, false, "2d-o2-tri the power law, backward Euler");
+  RunCase(3, 2, 0, 2, true, "3d-o2-tet the power law, SDIRK33");
 
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks
