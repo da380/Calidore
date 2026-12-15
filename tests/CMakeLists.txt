@@ -477,6 +477,10 @@ add_executable(TestMaterialLaw TestMaterialLaw.cpp)
 target_link_libraries(TestMaterialLaw PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestMaterialLaw)
 
+add_executable(TestInternalVariableLaw TestInternalVariableLaw.cpp)
+target_link_libraries(TestInternalVariableLaw PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestInternalVariableLaw)
+
 add_executable(TestNonlinearClamped TestNonlinearClamped.cpp)
 target_link_libraries(TestNonlinearClamped PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearClamped)

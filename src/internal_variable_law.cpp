@@ -1,0 +1,309 @@
+/**
+ * @file internal_variable_law.cpp
+ * @brief Implementation of internal_variable_law.hpp.
+ */
+
+#include "Calidore/internal_variable_law.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace Calidore {
+
+using namespace mfem;
+
+int SolveStage(InternalVariableLaw& law, ElementTransformation& T,
+               const IntegrationPoint& ip, const Vector& e,
+               const Vector& start, real_t h, Vector& alpha,
+               DenseMatrix* dalpha_de, const StageOptions& options,
+               bool closed_form) {
+  const auto n = law.NumInternal();
+  MFEM_VERIFY(start.Size() == n && e.Size() == law.StrainSize(),
+              "SolveStage: the start has the law's number of internal "
+              "variables and the strain its number of components.");
+  if (closed_form &&
+      law.ClosedFormStage(T, ip, e, start, h, alpha, dalpha_de)) {
+    return 0;
+  }
+  // Newton's method on alpha - a - h A(e, alpha) = 0, from the start.
+  alpha = start;
+  auto rate = Vector(), residual = Vector(n), correction = Vector(n);
+  auto change = Vector(n);
+  auto jacobian = DenseMatrix();
+  const auto stage_jacobian = [&] {
+    jacobian *= -h;
+    for (auto i = 0; i < n; i++) {
+      jacobian(i, i) += 1.0;
+    }
+  };
+  auto iterations = -1;
+  for (auto it = 0; it < options.max_iterations && iterations < 0; it++) {
+    law.Rate(T, ip, e, alpha, rate, nullptr, &jacobian);
+    stage_jacobian();
+    subtract(alpha, start, residual);
+    residual.Add(-h, rate);
+    jacobian.Invert();
+    jacobian.Mult(residual, correction);
+    alpha -= correction;
+    subtract(alpha, start, change);
+    const auto scale = std::max(alpha.Normlinf(), change.Normlinf());
+    if (correction.Normlinf() <=
+        std::max(options.rel_tol * scale, options.abs_tol)) {
+      iterations = it + 1;
+    }
+  }
+  if (iterations < 0) {
+    return -1;
+  }
+  if (dalpha_de) {
+    auto drate_de = DenseMatrix();
+    law.Rate(T, ip, e, alpha, rate, &drate_de, &jacobian);
+    stage_jacobian();
+    jacobian.Invert();
+    dalpha_de->SetSize(n, law.StrainSize());
+    Mult(jacobian, drate_de, *dalpha_de);
+    *dalpha_de *= h;
+  }
+  return iterations;
+}
+
+// ---------------------------------------------------------------------------
+// StageLaw
+
+StageLaw::StageLaw(InternalVariableLaw& law, const QuadratureFunction& start,
+                   real_t h)
+    : MaterialLaw(law.SpaceDim()), law_(&law), start_(nullptr), h_(h) {
+  SetStart(start);
+}
+
+void StageLaw::SetStart(const QuadratureFunction& start) {
+  MFEM_VERIFY(start.GetVDim() == law_->NumInternal(),
+              "StageLaw: the start has a component for each of the law's "
+              "internal variables.");
+  start_ = &start;
+}
+
+void StageLaw::Start(ElementTransformation& T, const IntegrationPoint& ip) {
+  const auto* space = start_->GetSpace();
+  MFEM_VERIFY(T.ElementType == ElementTransformation::ELEMENT &&
+                  T.mesh == space->GetMesh(),
+              "StageLaw: evaluated off the elements of the mesh its internal "
+              "variables are on.");
+  const auto& rule = space->GetIntRule(T.ElementNo);
+  auto of_the_rule = ip.index >= 0 && ip.index < rule.GetNPoints();
+  if (of_the_rule) {
+    const auto& point = rule.IntPoint(ip.index);
+    of_the_rule = point.x == ip.x && point.y == ip.y && point.z == ip.z;
+  }
+  MFEM_VERIFY(of_the_rule,
+              "StageLaw: evaluated at a point that is not one of its rule's. "
+              "The internal variables are at the points of the rule the "
+              "problem integrates with, and the law is evaluated there "
+              "alone.");
+  start_->GetValues(T.ElementNo, ip.index, a_);
+}
+
+real_t StageLaw::Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
+                          const Vector& e, Vector* S, DenseMatrix* tangent) {
+  Start(T, ip);
+  const auto iterations =
+      SolveStage(*law_, T, ip, e, a_, h_, alpha_,
+                 tangent ? &dalpha_de_ : nullptr, options_, closed_form_);
+  MFEM_VERIFY(iterations >= 0,
+              "StageLaw: the stage's solve at a point did not converge.");
+  const auto energy = law_->Energy(T, ip, e, alpha_, S, tangent,
+                                   tangent ? &dS_dalpha_ : nullptr, nullptr);
+  if (tangent) {
+    // dS/dE at fixed internal variables, and through them.
+    product_.SetSize(StrainSize());
+    Mult(dS_dalpha_, dalpha_de_, product_);
+    *tangent += product_;
+  }
+  return energy;
+}
+
+void StageLaw::InternalVariables(ElementTransformation& T,
+                                 const IntegrationPoint& ip, const Vector& e,
+                                 Vector& alpha) {
+  Start(T, ip);
+  const auto iterations = SolveStage(*law_, T, ip, e, a_, h_, alpha, nullptr,
+                                     options_, closed_form_);
+  MFEM_VERIFY(iterations >= 0,
+              "StageLaw: the stage's solve at a point did not converge.");
+}
+
+// ---------------------------------------------------------------------------
+// MaxwellLaw
+
+MaxwellLaw::MaxwellLaw(int dim, MatrixCoefficient& C_infinity,
+                       MatrixCoefficient* T0)
+    : InternalVariableLaw(dim), C_infinity_(&C_infinity), T0_(T0) {
+  MFEM_VERIFY(C_infinity.GetHeight() == StrainSize() &&
+                  C_infinity.GetWidth() == StrainSize(),
+              "MaxwellLaw: the long-term tensor must be n_s x n_s with "
+              "n_s = d(d+1)/2.");
+  MFEM_VERIFY(!T0 || (T0->GetHeight() == dim && T0->GetWidth() == dim),
+              "MaxwellLaw: the equilibrium stress must be d x d.");
+  SymmetricTensorBasis::DeviatoricProjector(dim, deviator_);
+}
+
+void MaxwellLaw::AddBranch(MatrixCoefficient& C, Coefficient& tau) {
+  MFEM_VERIFY(C.GetHeight() == StrainSize() && C.GetWidth() == StrainSize(),
+              "MaxwellLaw: a branch's tensor must be n_s x n_s.");
+  branches_.push_back({&C, nullptr, &tau});
+  SetNumInternal(NumBranches() * StrainSize());
+}
+
+void MaxwellLaw::AddShearBranch(Coefficient& mu, Coefficient& tau) {
+  branches_.push_back({nullptr, &mu, &tau});
+  SetNumInternal(NumBranches() * StrainSize());
+}
+
+void MaxwellLaw::ReferenceState(ElementTransformation&,
+                                const IntegrationPoint&, Vector& alpha) {
+  alpha.SetSize(NumInternal());
+  alpha = 0.0;
+}
+
+void MaxwellLaw::BranchTensor(const Branch& branch, ElementTransformation& T,
+                              const IntegrationPoint& ip, DenseMatrix& C,
+                              DenseMatrix& range) {
+  const auto ns = StrainSize();
+  if (branch.C) {
+    branch.C->Eval(C, T, ip);
+    range.SetSize(ns);
+    range = 0.0;
+    for (auto i = 0; i < ns; i++) {
+      range(i, i) = 1.0;
+    }
+  } else {
+    C = deviator_;
+    C *= 2.0 * branch.mu->Eval(T, ip);
+    range = deviator_;
+  }
+}
+
+real_t MaxwellLaw::Energy(ElementTransformation& T, const IntegrationPoint& ip,
+                          const Vector& e, const Vector& alpha, Vector* S,
+                          DenseMatrix* dS_de, DenseMatrix* dS_dalpha,
+                          Vector* dW_dalpha) {
+  const auto ns = StrainSize(), n = NumInternal();
+  MFEM_VERIFY(alpha.Size() == n,
+              "MaxwellLaw: a viscous strain for each branch.");
+  C_infinity_->Eval(C_q_, T, ip);
+  stress_.SetSize(ns);
+  C_q_.Mult(e, stress_);
+  auto energy = 0.5 * (stress_ * e);
+  if (T0_) {
+    T0_->Eval(T0_q_, T, ip);
+    MatrixToMandel(T0_q_, t0_);
+    energy += t0_ * e;
+    stress_ += t0_;
+  }
+  if (dS_de) {
+    *dS_de = C_q_;
+  }
+  if (dS_dalpha) {
+    dS_dalpha->SetSize(ns, n);
+  }
+  if (dW_dalpha) {
+    dW_dalpha->SetSize(n);
+  }
+  difference_.SetSize(ns);
+  auto branch_stress = Vector(ns);
+  for (auto k = 0; k < NumBranches(); k++) {
+    BranchTensor(branches_[k], T, ip, C_q_, range_);
+    for (auto i = 0; i < ns; i++) {
+      difference_[i] = e[i] - alpha[k * ns + i];
+    }
+    C_q_.Mult(difference_, branch_stress);
+    energy += 0.5 * (branch_stress * difference_);
+    stress_ += branch_stress;
+    if (dS_de) {
+      *dS_de += C_q_;
+    }
+    for (auto i = 0; i < ns; i++) {
+      if (dW_dalpha) {
+        (*dW_dalpha)[k * ns + i] = -branch_stress[i];
+      }
+      for (auto j = 0; j < ns && dS_dalpha; j++) {
+        (*dS_dalpha)(i, k * ns + j) = -C_q_(i, j);
+      }
+    }
+  }
+  if (S) {
+    *S = stress_;
+  }
+  return energy;
+}
+
+void MaxwellLaw::Rate(ElementTransformation& T, const IntegrationPoint& ip,
+                      const Vector& e, const Vector& alpha, Vector& rate,
+                      DenseMatrix* drate_de, DenseMatrix* drate_dalpha) {
+  const auto ns = StrainSize(), n = NumInternal();
+  MFEM_VERIFY(alpha.Size() == n,
+              "MaxwellLaw: a viscous strain for each branch.");
+  rate.SetSize(n);
+  if (drate_de) {
+    drate_de->SetSize(n, ns);
+  }
+  if (drate_dalpha) {
+    drate_dalpha->SetSize(n);
+    *drate_dalpha = 0.0;
+  }
+  for (auto k = 0; k < NumBranches(); k++) {
+    const auto& branch = branches_[k];
+    const auto shear = branch.C == nullptr;
+    const auto over_tau = 1.0 / branch.tau->Eval(T, ip);
+    for (auto i = 0; i < ns; i++) {
+      // The projection on the branch's range, of the strain less the
+      // viscous strain.
+      auto value = real_t{0};
+      for (auto j = 0; j < ns; j++) {
+        const auto p = shear ? deviator_(i, j) : (i == j ? 1.0 : 0.0);
+        value += p * (e[j] - alpha[k * ns + j]);
+        if (drate_de) {
+          (*drate_de)(k * ns + i, j) = p * over_tau;
+        }
+        if (drate_dalpha) {
+          (*drate_dalpha)(k * ns + i, k * ns + j) = -p * over_tau;
+        }
+      }
+      rate[k * ns + i] = value * over_tau;
+    }
+  }
+}
+
+bool MaxwellLaw::ClosedFormStage(ElementTransformation& T,
+                                 const IntegrationPoint& ip, const Vector& e,
+                                 const Vector& start, real_t h, Vector& alpha,
+                                 DenseMatrix* dalpha_de) {
+  const auto ns = StrainSize(), n = NumInternal();
+  alpha.SetSize(n);
+  if (dalpha_de) {
+    dalpha_de->SetSize(n, ns);
+  }
+  for (auto k = 0; k < NumBranches(); k++) {
+    const auto& branch = branches_[k];
+    const auto shear = branch.C == nullptr;
+    const auto hk = h / branch.tau->Eval(T, ip);
+    // On the range of the branch (a + h_k E) / (1 + h_k); off it the
+    // start, which the rate leaves.
+    for (auto i = 0; i < ns; i++) {
+      auto on_range = real_t{0}, start_on_range = real_t{0};
+      for (auto j = 0; j < ns; j++) {
+        const auto p = shear ? deviator_(i, j) : (i == j ? 1.0 : 0.0);
+        on_range += p * (start[k * ns + j] + hk * e[j]);
+        start_on_range += p * start[k * ns + j];
+        if (dalpha_de) {
+          (*dalpha_de)(k * ns + i, j) = p * hk / (1.0 + hk);
+        }
+      }
+      alpha[k * ns + i] =
+          start[k * ns + i] - start_on_range + on_range / (1.0 + hk);
+    }
+  }
+  return true;
+}
+
+}  // namespace Calidore
