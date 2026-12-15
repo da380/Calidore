@@ -212,6 +212,27 @@ TEST(NonlinearProfileFluid, TheReferenceIsASolutionWithoutLoad) {
   EXPECT_LT(std::abs(p->LevelShifts()(0)), 1e-10);
 }
 
+// A reference that is no equilibrium: the fluid's pressure datum off by
+// a tenth of the pressure at the wall, so that the fluid presses on the
+// wall with more than the solid's stress there answers. The class takes
+// the reference's rows off the residual, and such a reference is still
+// a solution without load; ReferenceImbalance() is where it shows.
+TEST(NonlinearProfileFluid, AWrongDatumShowsInTheImbalance) {
+  CoreBody b(2, 2);
+  const real_t balanced = b.Problem()->ReferenceImbalance();
+  const real_t wall = b.reference.ShellPressure(kRc);
+  b.profile.SetDatum(b.profile.Datum() + 0.1 * wall);
+  auto p = b.Problem();
+  Vector r_u, r_zeta, r_gamma;
+  p->Residual(r_u, r_zeta, r_gamma);
+  EXPECT_LT(r_u.Normlinf(), 1e-11);
+  const real_t off = p->ReferenceImbalance();
+  std::cout << "the reference's imbalance " << balanced
+            << ", with the datum off by a tenth of the wall's pressure ("
+            << wall << ") " << off << "\n";
+  EXPECT_GT(off, 20.0 * balanced);
+}
+
 class FluidDerivatives : public testing::TestWithParam<int> {};
 
 TEST_P(FluidDerivatives, ResidualAndTangentByDifferences) {

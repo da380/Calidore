@@ -121,6 +121,8 @@ if(USE_MPI)
     target_link_libraries(TestNonlinearSelfGravitatingPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestFreeRotationPar TestFreeRotationPar.cpp)
     target_link_libraries(TestFreeRotationPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestSoftRegionMotionsPar TestSoftRegionMotionsPar.cpp)
+    target_link_libraries(TestSoftRegionMotionsPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearProfileFluidPar TestNonlinearProfileFluidPar.cpp)
     target_link_libraries(TestNonlinearProfileFluidPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestFaultProblemPar TestFaultProblemPar.cpp)
@@ -256,6 +258,9 @@ if(USE_MPI)
         add_test(NAME TestFreeRotationPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestFreeRotationPar>)
+        add_test(NAME TestSoftRegionMotionsPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestSoftRegionMotionsPar>)
         add_test(NAME TestNonlinearProfileFluidPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearProfileFluidPar>)
@@ -636,6 +641,10 @@ gtest_discover_tests(TestHydrostaticFigure)
 add_executable(TestNonlinearProfileFluid TestNonlinearProfileFluid.cpp)
 target_link_libraries(TestNonlinearProfileFluid PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearProfileFluid)
+
+add_executable(TestStaticLoveNumbers TestStaticLoveNumbers.cpp)
+target_link_libraries(TestStaticLoveNumbers PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestStaticLoveNumbers)
 
 add_executable(TestFluidEquationOfState TestFluidEquationOfState.cpp)
 target_link_libraries(TestFluidEquationOfState PRIVATE Calidore gtest_main)

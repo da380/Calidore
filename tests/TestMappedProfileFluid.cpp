@@ -454,9 +454,12 @@ Response Linear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
   return r;
 }
 
-// The nonlinear class's state under the load.
+// The nonlinear class's state under the load. With `soft` the rigid
+// motions of the spec's inner core are soft modes of every linear
+// solve.
 Response Nonlinear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
-                   const Spec& spec, bool eliminate_border = false) {
+                   const Spec& spec, bool eliminate_border = false,
+                   bool soft = false) {
   State s(b, E, map, spec);
   // The law about the image of the mesh: its stress that of the point's
   // image.
@@ -474,6 +477,9 @@ Response Nonlinear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
     problem.SetAppliedPotential(s.psi);
   }
   problem.SetProfileFluid({{b.core, &s.profile}}, s.potential->Potential());
+  if (soft) {
+    problem.AddSoftRegionMotions(spec.inner);
+  }
   FunctionCoefficient sigma(spec.load);
   problem.SetSurfaceLoad(sigma, b.surface);
   problem.Options().refresh_contraction = 0.0;
@@ -630,6 +636,17 @@ TEST(MappedInnerCore, BothClassesAgreeWithTheShapeInTheNodes) {
             << moved_nonlinear.iterations << " iterations\n";
   EXPECT_LT(RelDiff(mapped_nonlinear.u, moved_nonlinear.u), 1e-6);
   EXPECT_NEAR(mapped_nonlinear.gamma / moved_nonlinear.gamma, 1.0, 1e-6);
+
+  // The nonlinear class with the soft modes in its linear solves: the
+  // same state.
+  const Response soft_nonlinear =
+      Nonlinear(p.sphere, *p.E, &p.map, p.spec, false, true);
+  std::cout << "the nonlinear class with the soft modes: u against the "
+               "solve without "
+            << RelDiff(soft_nonlinear.u, mapped_nonlinear.u) << "; "
+            << soft_nonlinear.iterations << " iterations\n";
+  EXPECT_LT(RelDiff(soft_nonlinear.u, mapped_nonlinear.u), 1e-6);
+  EXPECT_LE(soft_nonlinear.iterations, mapped_nonlinear.iterations);
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +932,102 @@ TEST(FreeRotation, TheNullVectorsAreRotationsWithTheRate) {
   }
 }
 
+namespace {
+
+// The mass of a state of the turning body, its first moment and its
+// inertia tensor about a point, integrated here with nothing of the
+// class's: the solid's from the displacement, the fluid's from its
+// density at its level in the continued configuration, and a layer on
+// the surface, if one is given, by its mass per unit area of the
+// reference at the particle's place in the state (`surface_mass`, of
+// the boundary element's point and that place).
+struct Measured {
+  DenseMatrix inertia;
+  Vector moment;
+  real_t mass = 0.0;
+};
+
+using SurfaceMass = std::function<real_t(
+    ElementTransformation&, const IntegrationPoint&, const Vector&)>;
+
+Measured Measure(TwoBodies& p, Spinning& spinning,
+                 const GridFunction& displacement,
+                 const GridFunction& potential_on_ball, real_t shift,
+                 const Vector& rate, const Vector& about,
+                 const SurfaceMass& surface_mass = nullptr) {
+  auto& b = p.sphere;
+  Measured m;
+  m.inertia.SetSize(3);
+  m.inertia = 0.0;
+  m.moment.SetSize(3);
+  m.moment = 0.0;
+  Vector x;
+  auto add = [&](real_t w) {
+    x -= about;
+    const real_t r2 = x * x;
+    m.mass += w;
+    m.moment.Add(w, x);
+    for (int i = 0; i < 3; i++) {
+      m.inertia(i, i) += w * r2;
+      for (int j = 0; j < 3; j++) {
+        m.inertia(i, j) -= w * x(i) * x(j);
+      }
+    }
+  };
+  GridFunction on_body(&b.fes_u), continued(&b.fes_c);
+  on_body = displacement;
+  p.E->Mult(on_body, continued);
+  DisplacedDiffeomorphism state(static_cast<Diffeomorphism&>(p.map));
+  state.AddField(on_body);
+  state.AddField(continued);
+  for (int e = 0; e < b.body.GetNE(); e++) {
+    auto* T = b.body.GetElementTransformation(e);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      MappedPosition(&state, *T, ip, x);
+      add(ip.weight * T->Weight() * spinning.s.rho->Eval(*T, ip));
+    }
+  }
+  for (int be = 0; be < b.body.GetNBE() && surface_mass; be++) {
+    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = b.body.GetBdrElementTransformation(be);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      MappedPosition(&state, *T, ip, x);
+      const real_t mass = surface_mass(*T, ip, x);
+      T->SetIntPoint(&ip);
+      add(ip.weight * T->Weight() * mass);
+    }
+  }
+  FiniteElementSpace fes_level(&b.complement, &b.fec);
+  GridFunction potential(&fes_level);
+  SubMesh::Transfer(potential_on_ball, potential);
+  CentrifugalSpatialPotential psi(3, rate);
+  psi.SetCentre(about);
+  for (int e = 0; e < b.complement.GetNE(); e++) {
+    if (b.complement.GetAttribute(e) != b.core[0]) {
+      continue;
+    }
+    auto* T = b.complement.GetElementTransformation(e);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      MappedPosition(&state, *T, ip, x);
+      const real_t level = potential.GetValue(*T, ip) + psi.Value(x) - shift;
+      const real_t J = state.Jacobian(*T, ip);
+      T->SetIntPoint(&ip);
+      add(ip.weight * T->Weight() * J * spinning.s.profile.Density(level));
+    }
+  }
+  return m;
+}
+
+}  // namespace
+
 // Under a load that tilts the figure: the state found turns about its
 // own axis of greatest moment with the reference's angular momentum,
 // by an inertia tensor integrated here from the state (the solid's
@@ -935,88 +1048,15 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   const Vector centre = problem.RotationCentre();
   const real_t h = problem.AngularMomentum();
 
-  // The inertia tensor of a state about the point the axis passes
-  // through, and the mass and its first moment about that point: the
-  // solid's from the displacement, the load's, the fluid's from its
-  // density at its level in the continued configuration.
-  struct Measured {
-    DenseMatrix inertia;
-    Vector moment;
-    real_t mass = 0.0;
-  };
-  auto measure = [&](const GridFunction& displacement,
-                     const GridFunction& potential_on_ball, real_t shift,
-                     const Vector& rate, const Vector& about, bool with_load) {
-    Measured m;
-    m.inertia.SetSize(3);
-    m.inertia = 0.0;
-    m.moment.SetSize(3);
-    m.moment = 0.0;
-    Vector x;
-    auto add = [&](real_t w) {
-      x -= about;
-      const real_t r2 = x * x;
-      m.mass += w;
-      m.moment.Add(w, x);
-      for (int i = 0; i < 3; i++) {
-        m.inertia(i, i) += w * r2;
-        for (int j = 0; j < 3; j++) {
-          m.inertia(i, j) -= w * x(i) * x(j);
-        }
-      }
-    };
-    GridFunction on_body(&b.fes_u), continued(&b.fes_c);
-    on_body = displacement;
-    p.E->Mult(on_body, continued);
-    DisplacedDiffeomorphism state(static_cast<Diffeomorphism&>(p.map));
-    state.AddField(on_body);
-    state.AddField(continued);
-    for (int e = 0; e < b.body.GetNE(); e++) {
-      auto* T = b.body.GetElementTransformation(e);
-      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
-      for (int q = 0; q < rule.GetNPoints(); q++) {
-        const IntegrationPoint& ip = rule.IntPoint(q);
-        MappedPosition(&state, *T, ip, x);
-        add(ip.weight * T->Weight() * spinning.s.rho->Eval(*T, ip));
-      }
-    }
-    for (int be = 0; be < b.body.GetNBE() && with_load; be++) {
-      if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
-        continue;
-      }
-      auto* T = b.body.GetBdrElementTransformation(be);
-      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
-      for (int q = 0; q < rule.GetNPoints(); q++) {
-        const IntegrationPoint& ip = rule.IntPoint(q);
-        MappedPosition(&state, *T, ip, x);
-        add(ip.weight * T->Weight() * spinning.sigma.Eval(*T, ip));
-      }
-    }
-    FiniteElementSpace fes_level(&b.complement, &b.fec);
-    GridFunction potential(&fes_level);
-    SubMesh::Transfer(potential_on_ball, potential);
-    CentrifugalSpatialPotential psi(3, rate);
-    psi.SetCentre(about);
-    for (int e = 0; e < b.complement.GetNE(); e++) {
-      if (b.complement.GetAttribute(e) != b.core[0]) {
-        continue;
-      }
-      auto* T = b.complement.GetElementTransformation(e);
-      const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 6);
-      for (int q = 0; q < rule.GetNPoints(); q++) {
-        const IntegrationPoint& ip = rule.IntPoint(q);
-        MappedPosition(&state, *T, ip, x);
-        const real_t level = potential.GetValue(*T, ip) + psi.Value(x) - shift;
-        const real_t J = state.Jacobian(*T, ip);
-        T->SetIntPoint(&ip);
-        add(ip.weight * T->Weight() * J * spinning.s.profile.Density(level));
-      }
-    }
-    return m;
+  // The inertia tensor of the state about the point the axis passes
+  // through, and the mass and its first moment about that point.
+  const SurfaceMass load = [&](ElementTransformation& T,
+                               const IntegrationPoint& ip, const Vector&) {
+    return spinning.sigma.Eval(T, ip);
   };
   const Measured at_state =
-      measure(problem.Displacement(), problem.Potential(),
-              problem.LevelShifts()(0), omega, centre, true);
+      Measure(p, spinning, problem.Displacement(), problem.Potential(),
+              problem.LevelShifts()(0), omega, centre, load);
   // The reference, whose own centre of mass is at the origin to the
   // mesh's error only: the class drops what that leaves.
   GridFunction no_displacement(&b.fes_u);
@@ -1024,8 +1064,8 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   Vector origin(3);
   origin = 0.0;
   const Measured at_reference =
-      measure(no_displacement, problem.ReferencePotential(), 0.0, omega0,
-              origin, false);
+      Measure(p, spinning, no_displacement, problem.ReferencePotential(), 0.0,
+              omega0, origin);
   const DenseMatrix& inertia = at_state.inertia;
   const real_t mass = at_state.mass;
   Vector momentum(3), along(omega);
@@ -1425,7 +1465,11 @@ TEST(FreeRotation, WithAThinOceanByDifferences) {
 // proper comes to a state where every border's row vanishes (the
 // fluid's mass, the angular momentum and the centre, the water's
 // mass), from which a further solve takes one step that changes
-// nothing; the axis has moved and the ocean has shrunk.
+// nothing; the axis has moved and the ocean has shrunk. The state turns
+// about its axis of greatest moment with the reference's angular
+// momentum, by an inertia integrated here with the column of ice and
+// water in it: the reference's column for the reference, the state's
+// for the state.
 TEST(FreeRotation, AnOceanAndIceWithTheRateFree) {
   TwoBodies p(3, OblateSpec());
   Spinning spinning(p, false, true);
@@ -1469,6 +1513,74 @@ TEST(FreeRotation, AnOceanAndIceWithTheRateFree) {
       ice_mass += ip.weight * T->Weight() * cap.Eval(*T, ip);
     }
   }
+  // The angular momentum, by the inertia integrated here with the
+  // column of ice and water on the surface: the heavier of the ice and
+  // of the water of the whole depth, the depth being the reference's
+  // with the rise of the sea surface against the solid's, which is the
+  // sea level's change less the geopotential's at the particle, over g.
+  FiniteElementSpace fes_surface(&b.body, &b.fec);
+  GridFunction zeta(&fes_surface), zeta0(&fes_surface);
+  SubMesh::Transfer(problem.Potential(), zeta);
+  SubMesh::Transfer(problem.ReferencePotential(), zeta0);
+  CentrifugalSpatialPotential psi(3, omega), psi0(3, omega0);
+  psi.SetCentre(centre);
+  enum class Column { None, Reference, State };
+  auto column = [&](Column which) -> SurfaceMass {
+    if (which == Column::None) {
+      return nullptr;
+    }
+    return [&, which](ElementTransformation& T, const IntegrationPoint& ip,
+                      const Vector& x) {
+      T.SetIntPoint(&ip);
+      real_t deep = depth.Eval(T, ip);
+      real_t ice = 0.0;
+      if (which == Column::State) {
+        T.SetIntPoint(&ip);
+        ice = cap.Eval(T, ip);
+        Vector x0;
+        MappedPosition(&p.map, T, ip, x0);
+        const real_t change = zeta.GetValue(T, ip) - zeta0.GetValue(T, ip) +
+                              psi.Value(x) - psi0.Value(x0);
+        deep += (sea - change) / g;
+      }
+      return std::max(ice, 0.4 * std::max(deep, real_t(0)));
+    };
+  };
+  GridFunction no_displacement(&b.fes_u);
+  no_displacement = 0.0;
+  Vector origin(3);
+  origin = 0.0;
+  const Measured at_reference =
+      Measure(p, spinning, no_displacement, problem.ReferencePotential(), 0.0,
+              omega0, origin, column(Column::Reference));
+  Vector momentum0(3);
+  at_reference.inertia.Mult(omega0, momentum0);
+  // How far the state's I Omega is from h along the rate, over h: with
+  // the state's column, with the reference's in its place, with none.
+  auto off = [&](Column which) {
+    const Measured m =
+        Measure(p, spinning, problem.Displacement(), problem.Potential(),
+                problem.LevelShifts()(0), omega, centre, column(which));
+    Vector difference(3);
+    m.inertia.Mult(omega, difference);
+    difference.Add(-h / omega.Norml2(), omega);
+    return difference.Norml2() / h;
+  };
+  const real_t with_column = off(Column::State);
+  const real_t with_reference_column = off(Column::Reference);
+  const real_t without_column = off(Column::None);
+  std::cout << "the angular momentum with the column of ice and water: the "
+               "reference's I Omega along the axis over h, less one "
+            << (momentum0 * omega0) / (omega0.Norml2() * h) - 1.0
+            << "; the state's I Omega against h n, over h: " << with_column
+            << "; with the reference's column in the state's place "
+            << with_reference_column << "; with no column " << without_column
+            << "\n";
+  EXPECT_NEAR((momentum0 * omega0) / (omega0.Norml2() * h), 1.0, 1e-5);
+  EXPECT_LT(with_column, 1e-5);
+  // The column is seen, and so is its change from the reference's.
+  EXPECT_GT(with_reference_column, 100.0 * with_column);
+  EXPECT_GT(without_column, 10.0 * with_reference_column);
   ASSERT_TRUE(problem.Solve());
   const real_t tilt =
       std::sqrt(omega(0) * omega(0) + omega(1) * omega(1)) / omega.Norml2();

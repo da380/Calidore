@@ -322,6 +322,60 @@ TEST_P(RotatingDim, ResidualAndTangentByDifferences) {
   });
   EXPECT_NEAR(dr, vKw, 1e-6 * std::abs(vKw));
 
+  // The load's own part: the problem's numbers less those of the same
+  // body without the load, at the same states. The load's energy in the
+  // applied potential, its force and its part of the tangent are
+  // integrated on one rule, so the three agree as the differences
+  // allow, on the load's part alone.
+  auto bare = b.Problem();
+  auto set_bare = [&](real_t step, const GridFunction& du,
+                      const GridFunction& dz, real_t dgamma) {
+    bare->Displacement() = u0;
+    bare->Displacement().Add(step, du);
+    bare->Potential() = z0;
+    bare->Potential().Add(step, dz);
+    bare->LevelShifts()(0) = gamma0 + step * dgamma;
+  };
+  auto derivative_of_load = [&](const GridFunction& du, const GridFunction& dz,
+                                real_t dgamma, auto&& value) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma);
+      set_bare(step, du, dz, dgamma);
+      return value(*p) - value(*bare);
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  auto row = [&](NonlinearSelfGravitatingProblem& problem) {
+    Vector a_u, a_zeta, a_gamma;
+    problem.Residual(a_u, a_zeta, a_gamma);
+    return a_u * v + a_zeta * chi + a_gamma(0) * v_gamma;
+  };
+  set(0.0, v, chi, v_gamma);
+  set_bare(0.0, v, chi, v_gamma);
+  const real_t load_pairing = row(*p) - row(*bare);
+  auto& bare_tangent = bare->Tangent();
+  Vector b_u, b_zeta;
+  bare_tangent.ApplyBlockOperator(w, eta, b_u, b_zeta);
+  b_u.Add(w_gamma, bare_tangent.ProfileFluidColumnU(0));
+  b_zeta.Add(w_gamma, bare_tangent.ProfileFluidColumnZeta(0));
+  const real_t load_vKw =
+      vKw - (b_u * v + b_zeta * chi +
+             (bare_tangent.ProfileFluidColumnU(0) * w +
+              bare_tangent.ProfileFluidColumnZeta(0) * eta +
+              bare_tangent.ProfileFluidBlock()(0, 0) * w_gamma) *
+                 v_gamma);
+  const real_t load_dE = derivative_of_load(
+      v, chi, v_gamma,
+      [](NonlinearSelfGravitatingProblem& problem) { return problem.Energy(); });
+  const real_t load_dr = derivative_of_load(w, eta, w_gamma, row);
+  std::cout << dim << "-D, the load's part: dE " << load_dE << " against "
+            << load_pairing << " (" << load_dE / load_pairing - 1.0
+            << "); v K w " << load_vKw << " against " << load_dr << " ("
+            << load_vKw / load_dr - 1.0 << ")\n";
+  EXPECT_NEAR(load_dE, load_pairing, 1e-7 * std::abs(load_pairing));
+  EXPECT_NEAR(load_dr, load_vKw, 1e-7 * std::abs(load_vKw));
+
   // What the rotation adds is in what was compared: without it the same
   // numbers are others.
   RotatingBody still(dim, 2, 0.0);
