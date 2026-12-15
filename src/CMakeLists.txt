@@ -38,6 +38,7 @@ target_sources(${PROJECT_NAME} PRIVATE null_space.cpp
     mixed_problem.cpp
                                        material_law.cpp
                                        internal_variable_law.cpp
+                                       internal_variable_evolution.cpp
                                        nonlinear_problem.cpp
                                        viscoelastic.cpp
                                        adjoint.cpp

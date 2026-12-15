@@ -129,6 +129,8 @@ if(USE_MPI)
     target_link_libraries(TestCvodesAdjointPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearClampedPar TestNonlinearClampedPar.cpp)
     target_link_libraries(TestNonlinearClampedPar PRIVATE Calidore MPI::MPI_CXX)
+    add_executable(TestInternalVariableEvolutionPar TestInternalVariableEvolutionPar.cpp)
+    target_link_libraries(TestInternalVariableEvolutionPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestNonlinearSelfGravitatingPar TestNonlinearSelfGravitatingPar.cpp)
     target_link_libraries(TestNonlinearSelfGravitatingPar PRIVATE Calidore MPI::MPI_CXX)
     add_executable(TestFreeRotationPar TestFreeRotationPar.cpp)
@@ -261,6 +263,9 @@ if(USE_MPI)
         add_test(NAME TestCvodesAdjointPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestCvodesAdjointPar>)
+        add_test(NAME TestInternalVariableEvolutionPar_np${np}
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                         $<TARGET_FILE:TestInternalVariableEvolutionPar>)
         add_test(NAME TestNonlinearClampedPar_np${np}
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                          $<TARGET_FILE:TestNonlinearClampedPar>)
@@ -484,6 +489,10 @@ gtest_discover_tests(TestInternalVariableLaw)
 add_executable(TestNonlinearClampedHistory TestNonlinearClampedHistory.cpp)
 target_link_libraries(TestNonlinearClampedHistory PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearClampedHistory)
+
+add_executable(TestInternalVariableEvolution TestInternalVariableEvolution.cpp)
+target_link_libraries(TestInternalVariableEvolution PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestInternalVariableEvolution)
 
 add_executable(TestNonlinearClamped TestNonlinearClamped.cpp)
 target_link_libraries(TestNonlinearClamped PRIVATE Calidore gtest_main)

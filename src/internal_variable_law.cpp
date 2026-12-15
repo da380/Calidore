@@ -118,6 +118,14 @@ void StageLaw::RecordTo(QuadratureFunction* record) {
   record_ = record;
 }
 
+void StageLaw::RecordRateTo(QuadratureFunction* record) {
+  MFEM_VERIFY(!record || (start_ && record->GetSpace() == start_->GetSpace() &&
+                          record->GetVDim() == law_->NumInternal()),
+              "StageLaw: the record is a field on the start's space, with a "
+              "component for each internal variable.");
+  record_rate_ = record;
+}
+
 void StageLaw::SetStart(const QuadratureFunction& start) {
   MFEM_VERIFY(start.GetVDim() == law_->NumInternal(),
               "StageLaw: the start has a component for each of the law's "
@@ -158,6 +166,12 @@ real_t StageLaw::Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
     auto at_point = Vector();
     record_->GetValues(T.ElementNo, ip.index, at_point);
     at_point = alpha_;
+  }
+  if (record_rate_) {
+    auto at_point = Vector();
+    law_->Rate(T, ip, e, alpha_, rate_, nullptr, nullptr);
+    record_rate_->GetValues(T.ElementNo, ip.index, at_point);
+    at_point = rate_;
   }
   const auto energy = law_->Energy(T, ip, e, alpha_, S, tangent,
                                    tangent ? &dS_dalpha_ : nullptr, nullptr);

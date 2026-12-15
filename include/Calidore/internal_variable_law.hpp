@@ -246,6 +246,12 @@ class StageLaw : public MaterialLaw {
    * start's space.
    */
   void RecordTo(mfem::QuadratureFunction* record);
+  /** @brief Likewise for the law's rate at the stage's internal
+   * variables, @f$\mathcal A(\mathbf E, \alpha)@f$. */
+  void RecordRateTo(mfem::QuadratureFunction* record);
+
+  /** @brief The law the stage is of. */
+  InternalVariableLaw& Law() { return *law_; }
 
   /** @brief The stage's internal variables at a point of the rule and a
    * strain there. */
@@ -265,11 +271,12 @@ class StageLaw : public MaterialLaw {
   InternalVariableLaw* law_;
   const mfem::QuadratureFunction* start_;
   mfem::QuadratureFunction* record_ = nullptr;
+  mfem::QuadratureFunction* record_rate_ = nullptr;
   std::unique_ptr<MaterialLaw> reference_;
   mfem::real_t h_;
   StageOptions options_;
   bool closed_form_ = true;
-  mfem::Vector a_, alpha_;
+  mfem::Vector a_, alpha_, rate_;
   mfem::DenseMatrix dalpha_de_, dS_dalpha_, product_;
 };
 
