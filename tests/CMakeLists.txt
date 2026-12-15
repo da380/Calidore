@@ -11,6 +11,18 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 
 
+# The tests of a gtest executable, with those that take a minute or more
+# labelled "slow": ctest -LE slow leaves them out and ctest -L slow runs
+# them alone. SLOW lists them by gtest's own names, as --gtest_filter
+# takes them (a parameterised test by its index, or all of them by *).
+function(calidore_discover_tests target)
+    cmake_parse_arguments(arg "" "" "SLOW" ${ARGN})
+    list(JOIN arg_SLOW ":" slow)
+    gtest_discover_tests(${target} TEST_FILTER "-${slow}")
+    gtest_discover_tests(${target} TEST_FILTER "${slow}"
+                         PROPERTIES LABELS "slow")
+endfunction()
+
 add_executable(TestDomainLFDeformationGradientIntegrator TestDomainLFDeformationGradientIntegrator.cpp)
 target_link_libraries(TestDomainLFDeformationGradientIntegrator PRIVATE  Calidore gtest_main)
 gtest_discover_tests(TestDomainLFDeformationGradientIntegrator)
@@ -411,6 +423,10 @@ if(USE_MPI)
             TestMixedProblemFluidPar_np${np}
             TestEquilibriumFiguresPar_np${np}
             TestFreeRotationPar_np${np}
+            TestStageDerivativesPar_np${np}
+            TestNonlinearProfileFluidPar_np${np}
+            TestMatrixFreeAdjointPar_np${np}
+            TestInnerCoreStatePar_np${np}
             PROPERTIES LABELS "slow")
     endforeach()
 endif()
@@ -467,7 +483,8 @@ gtest_discover_tests(TestNonlinearClamped)
 
 add_executable(TestNonlinearSelfGravitating TestNonlinearSelfGravitating.cpp)
 target_link_libraries(TestNonlinearSelfGravitating PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestNonlinearSelfGravitating)
+calidore_discover_tests(TestNonlinearSelfGravitating SLOW
+    NonlinearSelfGravitatingRelabelled.SameBodyThroughAnotherMapping)
 
 add_executable(TestPMultigrid TestPMultigrid.cpp)
 target_link_libraries(TestPMultigrid PRIVATE Calidore gtest_main)
@@ -503,11 +520,15 @@ gtest_discover_tests(TestAdjoint)
 
 add_executable(TestAdjointFingerprint TestAdjointFingerprint.cpp)
 target_link_libraries(TestAdjointFingerprint PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestAdjointFingerprint)
+calidore_discover_tests(TestAdjointFingerprint SLOW
+    AdjointFingerprint.PlaybackKernels
+    AdjointFingerprint.IceKernels)
 
 add_executable(TestAdjointLove TestAdjointLove.cpp)
 target_link_libraries(TestAdjointLove PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestAdjointLove)
+calidore_discover_tests(TestAdjointLove SLOW
+    Adjoint.LoveNumberClosedForm
+    Adjoint.LoveNumberRadialProfile)
 
 add_executable(TestShorelineRefinement TestShorelineRefinement.cpp)
 target_link_libraries(TestShorelineRefinement PRIVATE Calidore gtest_main)
@@ -566,7 +587,11 @@ add_executable(TestManufacturedFluid TestManufacturedFluid.cpp)
 target_link_libraries(TestManufacturedFluid PRIVATE Calidore gtest_main)
 target_include_directories(TestManufacturedFluid PRIVATE
     "${CMAKE_SOURCE_DIR}/benchmarks/elastic/manufactured")
-gtest_discover_tests(TestManufacturedFluid)
+calidore_discover_tests(TestManufacturedFluid SLOW
+    ManufacturedFluid.ConvergesWithOrder32Levels
+    ManufacturedFluid.ConvergesWithOrder16Levels
+    ManufacturedFluid.ProjectedLevels
+    ManufacturedFluid.ExactHessian)
 
 add_executable(TestMixedProblemFluid TestMixedProblemFluid.cpp)
 target_link_libraries(TestMixedProblemFluid PRIVATE Calidore gtest_main)
@@ -590,7 +615,8 @@ gtest_discover_tests(TestSeaLevelCoupling)
 
 add_executable(TestSeaLevelReferential TestSeaLevelReferential.cpp)
 target_link_libraries(TestSeaLevelReferential PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestSeaLevelReferential)
+calidore_discover_tests(TestSeaLevelReferential SLOW
+    SeaLevelReferential.LevelBorderWaterMatchesMixed)
 
 add_executable(TestGeneralisedRotation TestGeneralisedRotation.cpp)
 target_link_libraries(TestGeneralisedRotation PRIVATE Calidore gtest_main)
@@ -636,15 +662,19 @@ gtest_discover_tests(TestFixedInventory)
 
 add_executable(TestHydrostaticFigure TestHydrostaticFigure.cpp)
 target_link_libraries(TestHydrostaticFigure PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestHydrostaticFigure)
+calidore_discover_tests(TestHydrostaticFigure SLOW
+    HydrostaticFigure.AUniformRotatingBallIsMaclaurinsSpheroid)
 
 add_executable(TestNonlinearProfileFluid TestNonlinearProfileFluid.cpp)
 target_link_libraries(TestNonlinearProfileFluid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestNonlinearProfileFluid)
+calidore_discover_tests(TestNonlinearProfileFluid SLOW
+    ThinOcean.TheWaterIsALoadAndItsMassIsKept
+    Dims/RadialBenchmark.AUniformLoadAgainstTheIndependentCalculation/*)
 
 add_executable(TestStaticLoveNumbers TestStaticLoveNumbers.cpp)
 target_link_libraries(TestStaticLoveNumbers PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestStaticLoveNumbers)
+calidore_discover_tests(TestStaticLoveNumbers SLOW
+    Orders/StaticLoveNumbers.AgainstTheRadialCalculation/1)
 
 add_executable(TestFluidEquationOfState TestFluidEquationOfState.cpp)
 target_link_libraries(TestFluidEquationOfState PRIVATE Calidore gtest_main)
@@ -652,23 +682,39 @@ gtest_discover_tests(TestFluidEquationOfState)
 
 add_executable(TestNonlinearStratifiedFluid TestNonlinearStratifiedFluid.cpp)
 target_link_libraries(TestNonlinearStratifiedFluid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestNonlinearStratifiedFluid)
+calidore_discover_tests(TestNonlinearStratifiedFluid SLOW
+    Cases/StratifiedRadialBenchmark.AUniformLoadAgainstTheIndependentCalculation/2
+    LayeredRadialBenchmark.ConvergesUnderRefinement)
 
 add_executable(TestNonlinearInnerCore TestNonlinearInnerCore.cpp)
 target_link_libraries(TestNonlinearInnerCore PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestNonlinearInnerCore)
+calidore_discover_tests(TestNonlinearInnerCore SLOW
+    Dimensions/InnerCoreRadialBenchmark.AUniformLoadAgainstTheIndependentCalculation/*
+    NonlinearInnerCore.AnAsymmetricLoadAndTheGaugeOfTheRotation)
 
 add_executable(TestMappedProfileFluid TestMappedProfileFluid.cpp)
 target_link_libraries(TestMappedProfileFluid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestMappedProfileFluid)
+calidore_discover_tests(TestMappedProfileFluid SLOW
+    FreeRotation.TheStateConservesTheAngularMomentum
+    FreeRotation.AnOceanAndIceWithTheRateFree
+    FreeRotation.ResidualAndTangentByDifferences
+    FreeRotation.WithAThinOceanByDifferences
+    MappedInnerCore.BothClassesAgreeWithTheShapeInTheNodes
+    Dims/MappedProfileFluid.BothClassesAgreeWhenTheBodyRotates/1
+    Dims/MappedProfileFluid.TheNonlinearClassAgreesWithTheShapeInTheNodes/1)
 
 add_executable(TestRotatingProfileFluid TestRotatingProfileFluid.cpp)
 target_link_libraries(TestRotatingProfileFluid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestRotatingProfileFluid)
+calidore_discover_tests(TestRotatingProfileFluid SLOW
+    RotatingOcean.TheWaterIsALoadInTheTurningFrame
+    Dims/RotatingDim.ResidualAndTangentByDifferences/1
+    RotatingProfileFluid.AUniformLoadAgainstTheIndependentCalculation)
 
 add_executable(TestFreeRotationSolid TestFreeRotationSolid.cpp)
 target_link_libraries(TestFreeRotationSolid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestFreeRotationSolid)
+calidore_discover_tests(TestFreeRotationSolid SLOW
+    FreeRotationSolid.AgainstTheGeneralisedDoor
+    FreeRotationSolid.TheUsualTheoryWithTheWaterLoad)
 
 add_executable(TestMappedReferenceState TestMappedReferenceState.cpp)
 target_link_libraries(TestMappedReferenceState PRIVATE Calidore gtest_main)
@@ -688,7 +734,11 @@ gtest_discover_tests(TestFluidForms)
 
 add_executable(TestReferentialProfileFluid TestReferentialProfileFluid.cpp)
 target_link_libraries(TestReferentialProfileFluid PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestReferentialProfileFluid)
+calidore_discover_tests(TestReferentialProfileFluid SLOW
+    ReferentialProfileFluid.StratifiedAgreesWithTheLevelBorder
+    ReferentialProfileFluid.ContinuationAndComputedStress
+    ReferentialProfileFluid.TheWaterLoadAgreesWithTheLevelBorder
+    ReferentialProfileFluid.AgreesWithTheLevelBorder)
 
 add_executable(TestReferenceEquilibriumStress TestReferenceEquilibriumStress.cpp)
 target_link_libraries(TestReferenceEquilibriumStress PRIVATE Calidore gtest_main)
@@ -708,7 +758,8 @@ gtest_discover_tests(TestBackground)
 
 add_executable(TestEquilibriumFigures TestEquilibriumFigures.cpp)
 target_link_libraries(TestEquilibriumFigures PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestEquilibriumFigures)
+calidore_discover_tests(TestEquilibriumFigures SLOW
+    EquilibriumFigures.WholeBodyDerivativeAndEulerIdentity)
 
 add_executable(TestRiesz TestRiesz.cpp)
 target_link_libraries(TestRiesz PRIVATE Calidore gtest_main)
@@ -720,7 +771,8 @@ gtest_discover_tests(TestDescent)
 
 add_executable(TestReferentialProblem TestReferentialProblem.cpp)
 target_link_libraries(TestReferentialProblem PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestReferentialProblem)
+calidore_discover_tests(TestReferentialProblem SLOW
+    ReferentialProblem.FluidCoreLevelBorder3D)
 
 add_executable(TestGeneralisedStiffness TestGeneralisedStiffness.cpp)
 target_link_libraries(TestGeneralisedStiffness PRIVATE Calidore gtest_main)
@@ -732,7 +784,8 @@ gtest_discover_tests(TestSlidingInterface)
 
 add_executable(TestMixedProblemGauged TestMixedProblemGauged.cpp)
 target_link_libraries(TestMixedProblemGauged PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestMixedProblemGauged)
+calidore_discover_tests(TestMixedProblemGauged SLOW
+    MixedProblemGauged.Degree0MatchesDahlenWithLevelBorder3DOrder2)
 
 add_executable(TestLevelBorderSources TestLevelBorderSources.cpp)
 target_link_libraries(TestLevelBorderSources PRIVATE Calidore gtest_main)
