@@ -157,6 +157,18 @@ MappedMaterialLaw::MappedMaterialLaw(MaterialLaw& law,
                                      Diffeomorphism& equilibrium)
     : MaterialLaw(law.SpaceDim()), law_(&law), equilibrium_(&equilibrium) {}
 
+MaterialLaw& MappedMaterialLaw::ReferenceLaw() {
+  auto& inner = law_->ReferenceLaw();
+  if (&inner == law_) {
+    return *this;
+  }
+  if (!reference_ || reference_of_ != &inner) {
+    reference_ = std::make_unique<MappedMaterialLaw>(inner, *equilibrium_);
+    reference_of_ = &inner;
+  }
+  return *reference_;
+}
+
 real_t MappedMaterialLaw::Evaluate(ElementTransformation& T,
                                    const IntegrationPoint& ip, const Vector& e,
                                    Vector* S, DenseMatrix* tangent) {
@@ -230,7 +242,8 @@ real_t StrainEnergyDensityCoefficient::Eval(ElementTransformation& T,
                                             const IntegrationPoint& ip) {
   auto energy = EvaluateAt(*law_, *map_, T, ip, F_, e_, nullptr, nullptr);
   if (reference_) {
-    ReferenceStress(*law_, *reference_, T, ip, e_, s_, S_, F0_, P0_);
+    ReferenceStress(law_->ReferenceLaw(), *reference_, T, ip, e_, s_, S_, F0_,
+                    P0_);
     const auto dim = law_->SpaceDim();
     for (auto i = 0; i < dim; i++) {
       for (auto j = 0; j < dim; j++) {
@@ -268,7 +281,8 @@ void FirstPiolaKirchhoffStressCoefficient::Eval(DenseMatrix& P,
   P.SetSize(dim);
   Mult(F_, S_, P);
   if (reference_) {
-    ReferenceStress(*law_, *reference_, T, ip, e_, s_, S_, F0_, P0_);
+    ReferenceStress(law_->ReferenceLaw(), *reference_, T, ip, e_, s_, S_, F0_,
+                    P0_);
     P -= P0_;
   }
 }

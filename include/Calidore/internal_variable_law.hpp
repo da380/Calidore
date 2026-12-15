@@ -51,6 +51,7 @@
 
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "Calidore/material_law.hpp"
@@ -195,10 +196,19 @@ int SolveStage(InternalVariableLaw& law, mfem::ElementTransformation& T,
  * QuadratureFunction of @f$n@f$ components on the space of the rule the
  * problem integrates with: the law is then evaluated at those points
  * and at no others, and an evaluation elsewhere is refused. The weight
- * is one number.
+ * is one number. That space is the problem's to give
+ * (NonlinearQuasiStaticProblem::LawSpace()), and the problem takes its
+ * law when it is made: so a stage is made without a start, given to the
+ * problem, and given its start before the first evaluation.
  *
  * What Evaluate() returns as the energy is the law's at the stage's
  * internal variables, which is no potential of the stage's stress.
+ *
+ * The stage's stress holds the history, and at the reference
+ * configuration it is not the reference's stress. ReferenceLaw() is the
+ * law at the reference state's internal variables, with no step: its
+ * stress there is the equilibrium stress, which is what an incremental
+ * residual takes off.
  */
 class StageLaw : public MaterialLaw {
  public:
@@ -210,6 +220,10 @@ class StageLaw : public MaterialLaw {
    */
   StageLaw(InternalVariableLaw& law, const mfem::QuadratureFunction& start,
            mfem::real_t h);
+  /** @brief A stage without its start, which SetStart() gives before
+   * the first evaluation; the weight zero until SetWeight(). */
+  explicit StageLaw(InternalVariableLaw& law);
+  ~StageLaw() override;
 
   /** @brief The weight @f$h@f$ of the stage. */
   void SetWeight(mfem::real_t h) { h_ = h; }
@@ -222,6 +236,16 @@ class StageLaw : public MaterialLaw {
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
   bool SymmetricTangent() const override { return law_->SymmetricStage(); }
+  MaterialLaw& ReferenceLaw() override { return *reference_; }
+
+  /**
+   * @brief A field that takes the stage's internal variables at each
+   * point where the law is evaluated from now on, or null to stop. One
+   * evaluation of a problem's residual at a state then leaves in it the
+   * internal variables of the stage at that state. Not owned; on the
+   * start's space.
+   */
+  void RecordTo(mfem::QuadratureFunction* record);
 
   /** @brief The stage's internal variables at a point of the rule and a
    * strain there. */
@@ -240,6 +264,8 @@ class StageLaw : public MaterialLaw {
 
   InternalVariableLaw* law_;
   const mfem::QuadratureFunction* start_;
+  mfem::QuadratureFunction* record_ = nullptr;
+  std::unique_ptr<MaterialLaw> reference_;
   mfem::real_t h_;
   StageOptions options_;
   bool closed_form_ = true;

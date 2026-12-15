@@ -70,10 +70,52 @@ int SolveStage(InternalVariableLaw& law, ElementTransformation& T,
 // ---------------------------------------------------------------------------
 // StageLaw
 
+namespace {
+
+// A law with internal variables at those of its reference state: a law
+// in the strain alone, with no history.
+class ReferenceStateLaw : public MaterialLaw {
+ public:
+  explicit ReferenceStateLaw(InternalVariableLaw& law)
+      : MaterialLaw(law.SpaceDim()), law_(&law) {}
+  real_t Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
+                  const Vector& e, Vector* S, DenseMatrix* tangent) override {
+    law_->ReferenceState(T, ip, alpha_);
+    return law_->Energy(T, ip, e, alpha_, S, tangent, nullptr, nullptr);
+  }
+
+ private:
+  InternalVariableLaw* law_;
+  Vector alpha_;
+};
+
+}  // namespace
+
 StageLaw::StageLaw(InternalVariableLaw& law, const QuadratureFunction& start,
                    real_t h)
-    : MaterialLaw(law.SpaceDim()), law_(&law), start_(nullptr), h_(h) {
+    : MaterialLaw(law.SpaceDim()),
+      law_(&law),
+      start_(nullptr),
+      reference_(std::make_unique<ReferenceStateLaw>(law)),
+      h_(h) {
   SetStart(start);
+}
+
+StageLaw::StageLaw(InternalVariableLaw& law)
+    : MaterialLaw(law.SpaceDim()),
+      law_(&law),
+      start_(nullptr),
+      reference_(std::make_unique<ReferenceStateLaw>(law)),
+      h_(0.0) {}
+
+StageLaw::~StageLaw() = default;
+
+void StageLaw::RecordTo(QuadratureFunction* record) {
+  MFEM_VERIFY(!record || (start_ && record->GetSpace() == start_->GetSpace() &&
+                          record->GetVDim() == law_->NumInternal()),
+              "StageLaw: the record is a field on the start's space, with a "
+              "component for each internal variable.");
+  record_ = record;
 }
 
 void StageLaw::SetStart(const QuadratureFunction& start) {
@@ -84,6 +126,7 @@ void StageLaw::SetStart(const QuadratureFunction& start) {
 }
 
 void StageLaw::Start(ElementTransformation& T, const IntegrationPoint& ip) {
+  MFEM_VERIFY(start_, "StageLaw: evaluated before its start was set.");
   const auto* space = start_->GetSpace();
   MFEM_VERIFY(T.ElementType == ElementTransformation::ELEMENT &&
                   T.mesh == space->GetMesh(),
@@ -111,6 +154,11 @@ real_t StageLaw::Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
                  tangent ? &dalpha_de_ : nullptr, options_, closed_form_);
   MFEM_VERIFY(iterations >= 0,
               "StageLaw: the stage's solve at a point did not converge.");
+  if (record_) {
+    auto at_point = Vector();
+    record_->GetValues(T.ElementNo, ip.index, at_point);
+    at_point = alpha_;
+  }
   const auto energy = law_->Energy(T, ip, e, alpha_, S, tangent,
                                    tangent ? &dS_dalpha_ : nullptr, nullptr);
   if (tangent) {

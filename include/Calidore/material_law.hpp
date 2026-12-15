@@ -81,6 +81,15 @@ class MaterialLaw {
    */
   virtual bool SymmetricTangent() const { return true; }
 
+  /**
+   * @brief The law of the reference state: the one whose stress at the
+   * reference configuration is the equilibrium stress there, which an
+   * incremental residual takes off. The law itself, unless its stress
+   * holds more than the reference's (a stage of a law with internal
+   * variables holds a history: StageLaw).
+   */
+  virtual MaterialLaw& ReferenceLaw() { return *this; }
+
  private:
   int dim_, size_;
 };
@@ -199,10 +208,14 @@ class MappedMaterialLaw : public MaterialLaw {
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
   bool SymmetricTangent() const override { return law_->SymmetricTangent(); }
+  /** @brief The inner law's reference law about the same equilibrium. */
+  MaterialLaw& ReferenceLaw() override;
 
  private:
   MaterialLaw* law_;
   Diffeomorphism* equilibrium_;
+  std::unique_ptr<MappedMaterialLaw> reference_;
+  MaterialLaw* reference_of_ = nullptr;
   mfem::DenseMatrix G_, GtG_, Q_, D_, QtD_, s1_, s2_, s3_;
   mfem::Vector e0_, e_, s_;
 };
@@ -214,7 +227,8 @@ class MappedMaterialLaw : public MaterialLaw {
  * @f$\mathbf F_0@f$, the term linear in the displacement from it,
  * @f$\mathbf P(\mathbf F_0) : (\mathbf F - \mathbf F_0)@f$, is taken
  * off, which gives the energy whose first variation is the incremental
- * residual.
+ * residual. The stress taken off is that of the law's reference law
+ * (MaterialLaw::ReferenceLaw()).
  */
 class StrainEnergyDensityCoefficient : public mfem::Coefficient {
  public:
@@ -256,8 +270,8 @@ class SecondPiolaKirchhoffStressCoefficient : public mfem::MatrixCoefficient {
  * normal A: the coefficient of the elastic residual
  * @f$\int \mathbf P : \nabla\mathbf v@f$
  * (DomainLFDeformationGradientIntegrator). With a @p reference mapping
- * its value at that mapping is taken off, which gives the incremental
- * residual.
+ * the stress of the law's reference law (MaterialLaw::ReferenceLaw()) at
+ * that mapping is taken off, which gives the incremental residual.
  */
 class FirstPiolaKirchhoffStressCoefficient : public mfem::MatrixCoefficient {
  public:

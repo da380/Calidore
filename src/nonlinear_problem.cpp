@@ -149,6 +149,42 @@ bool NonlinearClampedProblem::IsParallel() const {
   return detail::IsParallel(*fes_);
 }
 
+void NonlinearClampedProblem::SetTime(real_t t) {
+  traction_->SetTime(t);
+  if (dirichlet_) {
+    dirichlet_->SetTime(t);
+  }
+  if (body_force_) {
+    body_force_->SetTime(t);
+  }
+  if (stress_load_) {
+    stress_load_->SetTime(t);
+  }
+  time_ = t;
+  load_assembled_ = false;
+}
+
+QuadratureSpace& NonlinearClampedProblem::LawSpace() {
+  if (!law_space_) {
+    auto* mesh = fes_->GetMesh();
+    const auto generator = mesh->MeshGenerator();
+    MFEM_VERIFY(mesh->GetNE() == 0 || generator == 1 || generator == 2,
+                "NonlinearClampedProblem::LawSpace: a mesh of one kind of "
+                "element, so that one rule serves the residual and the "
+                "tangent.");
+    // The rule of the residual, the energy and the tangent.
+    auto order = 0;
+    if (mesh->GetNE() > 0) {
+      order = QuadratureOrder(*fes_->GetFE(0),
+                              *mesh->GetElementTransformation(0));
+    }
+    law_space_ = std::make_unique<QuadratureSpace>(mesh, order);
+  }
+  return *law_space_;
+}
+
+void NonlinearClampedProblem::EvaluateLaw() { internal_->Assemble(); }
+
 int NonlinearClampedProblem::TangentAssemblies() const {
   return tangent_->NumAssemblies();
 }
@@ -238,7 +274,9 @@ bool NonlinearClampedProblem::Solve() {
     if (refresh) {
       tangent_->MarkOperatorDirty();
     }
-    tangent_->AssembleForce(0.0);
+    // At the loads' time: the tangent sets it on the prescribed
+    // displacement, which it reads for what the state lacks of it.
+    tangent_->AssembleForce(time_);
     tangent_->AddForce(residual);
     if (!tangent_->Solve()) {
       if (print) {
@@ -357,6 +395,9 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
               "NonlinearSelfGravitatingProblem: vector spaces of the mesh's "
               "dimension for the displacement and its extension, a scalar "
               "one for the potential, and a law of that dimension.");
+  MFEM_VERIFY(&law_->ReferenceLaw() == law_,
+              "NonlinearSelfGravitatingProblem: not built for a law that "
+              "holds a history (a StageLaw).");
   identity_ = std::make_unique<IdentityDiffeomorphism>(dim);
   auto& base = equilibrium ? *equilibrium : *identity_;
   auto* about_mesh = law_;

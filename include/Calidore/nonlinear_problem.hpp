@@ -67,6 +67,40 @@ struct NewtonOptions {
 };
 
 /**
+ * @brief What an evolution in time asks of a static problem at finite
+ * strain whose law holds a history (a StageLaw): the solve from the
+ * state, the loads at a time, and the law's points.
+ *
+ * The internal variables of a law are at the points of the one rule the
+ * problem evaluates its law on. LawSpace() is the quadrature space of
+ * that rule, on which their fields are made, and EvaluateLaw() one
+ * evaluation of the law at every point of it, at the state: with
+ * StageLaw::RecordTo() that reads off the internal variables of a stage
+ * after its solve.
+ */
+class NonlinearQuasiStaticProblem {
+ public:
+  virtual ~NonlinearQuasiStaticProblem() = default;
+
+  /** @brief Solve from the state. Returns false if the iteration did not
+   * meet its tolerance or a linear solve failed. */
+  virtual bool Solve() = 0;
+  /** @brief The loads and the prescribed displacement at the time @p t:
+   * the time is set on their coefficients, and they are read again at
+   * the next evaluation. */
+  virtual void SetTime(mfem::real_t t) = 0;
+  /** @brief The quadrature space of the rule the law is evaluated on. */
+  virtual mfem::QuadratureSpace& LawSpace() = 0;
+  /** @brief One evaluation of the law at every point of LawSpace(), at
+   * the state. */
+  virtual void EvaluateLaw() = 0;
+
+  virtual bool IsParallel() const = 0;
+  virtual mfem::FiniteElementSpace& DisplacementSpace() = 0;
+  virtual mfem::GridFunction& Displacement() = 0;
+};
+
+/**
  * @brief The static deformation at finite strain of a body without
  * gravity, clamped on part of its boundary, under dead loads.
  *
@@ -119,9 +153,16 @@ struct NewtonOptions {
  * which this class does not have, and the tangent without it can lose
  * definiteness.
  *
+ * A law that holds a history (a StageLaw) has its internal variables at
+ * the points of the rule the law is evaluated on, which needs a mesh of
+ * one kind of element (LawSpace()). The residual takes off the stress of
+ * the law's reference law at the reference configuration
+ * (MaterialLaw::ReferenceLaw()), so that the history's stress stays in
+ * it as a load.
+ *
  * Serial or parallel by the space.
  */
-class NonlinearClampedProblem {
+class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
  public:
   /**
    * @param fes Displacement space; serial or parallel; not owned.
@@ -160,15 +201,26 @@ class NonlinearClampedProblem {
   const NewtonOptions& Options() const { return options_; }
 
   /** @brief True if the displacement space is a ParFiniteElementSpace. */
-  bool IsParallel() const;
+  bool IsParallel() const override;
 
-  mfem::FiniteElementSpace& DisplacementSpace() { return *fes_; }
+  mfem::FiniteElementSpace& DisplacementSpace() override { return *fes_; }
 
   /** @brief The displacement: the solution after Solve(), and the state
    * at which Energy(), Residual() and Tangent() are evaluated. Writing
    * to it sets that state, and Solve() starts from it. */
-  mfem::GridFunction& Displacement() { return *u_; }
+  mfem::GridFunction& Displacement() override { return *u_; }
   const mfem::GridFunction& Displacement() const { return *u_; }
+
+  /** @brief The traction, the forces and the prescribed displacement at
+   * the time @p t: the time is set on their coefficients, and the load
+   * is assembled again at the next evaluation. */
+  void SetTime(mfem::real_t t) override;
+  /** @brief The quadrature space of the rule of the residual, the
+   * energy and the tangent. On a mesh of one kind of element. */
+  mfem::QuadratureSpace& LawSpace() override;
+  /** @brief One evaluation of the law at every point of that rule, at
+   * the current displacement (an assembly of the internal force). */
+  void EvaluateLaw() override;
 
   /** @brief The functional @f$\Pi@f$ at the current displacement. */
   mfem::real_t Energy();
@@ -185,7 +237,7 @@ class NonlinearClampedProblem {
 
   /** @brief Solve from the current displacement. Returns false if the
    * iteration did not meet its tolerance or a linear solve failed. */
-  bool Solve();
+  bool Solve() override;
 
   /** @brief Corrections taken by the last Solve(). */
   int Iterations() const { return static_cast<int>(corrections_.size()); }
@@ -225,6 +277,8 @@ class NonlinearClampedProblem {
   std::unique_ptr<LinearQuasiStaticClampedProblem> tangent_;
   std::unique_ptr<mfem::LinearForm> internal_, load_;
   bool load_assembled_ = false;
+  mfem::real_t time_ = 0.0;  // SetTime()
+  std::unique_ptr<mfem::QuadratureSpace> law_space_;
   std::vector<mfem::real_t> corrections_, steps_;
   // The norm of a residual on the true dofs that are free.
   mfem::real_t FreeNorm(const mfem::Vector& residual);

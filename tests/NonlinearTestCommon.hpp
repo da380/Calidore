@@ -102,6 +102,143 @@ class SkewedLaw : public MaterialLaw {
   Vector a_, b_;
 };
 
+// The Maxwell law of the tests: coefficients that vary over the body, a
+// branch with a full tensor and a branch in shear, about a hydrostatic
+// equilibrium stress.
+struct Maxwell {
+  FunctionCoefficient lambda{[](const Vector& x) { return 1.0 + 0.3 * x[0]; }};
+  FunctionCoefficient mu{[](const Vector& x) { return 0.8 + 0.2 * x[1]; }};
+  FunctionCoefficient lambda1{[](const Vector& x) { return 0.4 + 0.1 * x[1]; }};
+  FunctionCoefficient mu1{[](const Vector& x) { return 0.5 - 0.1 * x[0]; }};
+  FunctionCoefficient tau1{[](const Vector& x) { return 0.7 + 0.5 * x[0]; }};
+  FunctionCoefficient mu2{[](const Vector& x) { return 0.3 + 0.2 * x[0]; }};
+  FunctionCoefficient tau2{[](const Vector& x) { return 2.0 - 0.6 * x[1]; }};
+  IsotropicElasticTensorCoefficient C, C1;
+  MatrixFunctionCoefficient T0;
+  MaxwellLaw law;
+
+  explicit Maxwell(int dim)
+      : C(dim, lambda, mu),
+        C1(dim, lambda1, mu1),
+        T0(dim,
+           [dim](const Vector& x, DenseMatrix& S) {
+             S.SetSize(dim);
+             S = 0.0;
+             for (auto j = 0; j < dim; j++) {
+               S(j, j) = -Pressure(x);
+             }
+           }),
+        law(dim, C, &T0) {
+    law.AddBranch(C1, tau1);
+    law.AddShearBranch(mu2, tau2);
+  }
+};
+
+// A law for the tests: one tensor of internal variables,
+//   W = e.C0 e / 2 + (e - a).C1 (e - a) / 2,
+//   A = (1 + g e.e + q a.a) (e - a) / tau,
+// whose rate is not linear and derives from no potential.
+class SteeredLaw : public InternalVariableLaw {
+ public:
+  explicit SteeredLaw(int dim)
+      : InternalVariableLaw(dim, SymmetricTensorBasis::Size(dim)) {
+    Isotropic(dim, 1.1, 0.9, C0_);
+    Isotropic(dim, 0.5, 0.6, C1_);
+  }
+  void ReferenceState(ElementTransformation&, const IntegrationPoint&,
+                      Vector& alpha) override {
+    alpha.SetSize(NumInternal());
+    alpha = 0.0;
+  }
+  real_t Energy(ElementTransformation&, const IntegrationPoint&,
+                const Vector& e, const Vector& alpha, Vector* S,
+                DenseMatrix* dS_de, DenseMatrix* dS_dalpha,
+                Vector* dW_dalpha) override {
+    const auto n = NumInternal();
+    auto s0 = Vector(n), s1 = Vector(n), d = Vector(n);
+    subtract(e, alpha, d);
+    C0_.Mult(e, s0);
+    C1_.Mult(d, s1);
+    if (S) {
+      *S = s0;
+      *S += s1;
+    }
+    if (dS_de) {
+      *dS_de = C0_;
+      *dS_de += C1_;
+    }
+    if (dS_dalpha) {
+      *dS_dalpha = C1_;
+      *dS_dalpha *= -1.0;
+    }
+    if (dW_dalpha) {
+      *dW_dalpha = s1;
+      *dW_dalpha *= -1.0;
+    }
+    return 0.5 * (s0 * e) + 0.5 * (s1 * d);
+  }
+  void Rate(ElementTransformation&, const IntegrationPoint&, const Vector& e,
+            const Vector& alpha, Vector& rate, DenseMatrix* drate_de,
+            DenseMatrix* drate_dalpha) override {
+    const auto n = NumInternal();
+    const auto factor = 1.0 + kG * (e * e) + kQ * (alpha * alpha);
+    rate.SetSize(n);
+    subtract(e, alpha, rate);
+    for (auto i = 0; i < n; i++) {
+      for (auto j = 0; j < n; j++) {
+        const auto unit = i == j ? 1.0 : 0.0;
+        if (drate_de) {
+          drate_de->SetSize(n);
+          (*drate_de)(i, j) = (factor * unit + 2.0 * kG * rate[i] * e[j]) / kTau;
+        }
+        if (drate_dalpha) {
+          drate_dalpha->SetSize(n);
+          (*drate_dalpha)(i, j) =
+              (-factor * unit + 2.0 * kQ * rate[i] * alpha[j]) / kTau;
+        }
+      }
+    }
+    rate *= factor / kTau;
+  }
+
+ private:
+  // lambda 1 1^T + 2 mu on Mandel vectors: the unit less the deviator's
+  // projection is 1 1^T / d.
+  static void Isotropic(int dim, real_t lambda, real_t mu, DenseMatrix& C) {
+    SymmetricTensorBasis::DeviatoricProjector(dim, C);
+    C *= -lambda * dim;
+    for (auto i = 0; i < C.Height(); i++) {
+      C(i, i) += lambda * dim + 2.0 * mu;
+    }
+  }
+  static constexpr real_t kG = 30.0, kQ = 20.0, kTau = 0.8;
+  DenseMatrix C0_, C1_;
+};
+
+// A field of internal variables at the points of a quadrature space, by
+// a function of the place alone (the point's image in the mesh), so that
+// it is the same field however the mesh is divided among ranks:
+// component c is amplitude * sin(phase + 1.3 c + 2 x_0 + 3 x_1 (+ 5 x_2)).
+inline void FillByPlace(QuadratureFunction& field, real_t amplitude,
+                        real_t phase) {
+  auto* space = field.GetSpace();
+  auto* mesh = space->GetMesh();
+  auto x = Vector(), values = Vector();
+  for (auto e = 0; e < mesh->GetNE(); e++) {
+    auto* T = mesh->GetElementTransformation(e);
+    const auto& rule = space->GetIntRule(e);
+    for (auto q = 0; q < rule.GetNPoints(); q++) {
+      T->Transform(rule.IntPoint(q), x);
+      const auto at =
+          2.0 * x[0] + 3.0 * x[1] + (x.Size() > 2 ? 5.0 * x[2] : 0.0);
+      field.GetValues(e, q, values);
+      for (auto c = 0; c < values.Size(); c++) {
+        values[c] = amplitude * std::sin(phase + 1.3 * c + at);
+      }
+    }
+  }
+}
+
 // A smooth displacement of amplitude `a`, not zero anywhere in
 // particular.
 inline void SmoothField(const Vector& x, Vector& u, real_t a, real_t phase) {

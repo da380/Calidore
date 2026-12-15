@@ -481,6 +481,10 @@ add_executable(TestInternalVariableLaw TestInternalVariableLaw.cpp)
 target_link_libraries(TestInternalVariableLaw PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestInternalVariableLaw)
 
+add_executable(TestNonlinearClampedHistory TestNonlinearClampedHistory.cpp)
+target_link_libraries(TestNonlinearClampedHistory PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestNonlinearClampedHistory)
+
 add_executable(TestNonlinearClamped TestNonlinearClamped.cpp)
 target_link_libraries(TestNonlinearClamped PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearClamped)

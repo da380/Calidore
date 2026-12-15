@@ -244,6 +244,129 @@ void RunSkewed(int dim, int order, int type, const std::string& label) {
         label + " flexible GMRES's iterations against conjugate gradients'");
 }
 
+// A law that holds a history (a StageLaw), its start a field at the
+// points of the problem's rule given by the place, so that it is one
+// field on any ranks: the solve and the internal variables read off
+// after it against the serial problem's, and the tangent against
+// differences of the residual. With the Maxwell law, or with the law
+// whose stage is not symmetric.
+void RunHistory(int dim, int order, int type, bool steered,
+                const std::string& label) {
+  auto smesh = MakeBody(dim, type, dim == 2 ? 4 : 2);
+  auto bottom = Marker(smesh, 1);
+  auto top = Marker(smesh, TopAttribute(dim));
+  auto fec = H1_FECollection(order, dim);
+  auto maxwell = Maxwell(dim);
+  auto other = SteeredLaw(dim);
+  InternalVariableLaw& law =
+      steered ? static_cast<InternalVariableLaw&>(other) : maxwell.law;
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  const auto h = 0.9;
+
+  // The solve, and the sum over the points of the weighted square of the
+  // internal variables read off after it.
+  struct Found {
+    bool solved = false;
+    double u = 0.0, internal = 0.0;
+    int iterations = 0;
+  };
+  auto solve = [&](FiniteElementSpace& fes, StageLaw& stage,
+                   NonlinearClampedProblem& problem,
+                   QuadratureFunction& start) {
+    Found found;
+    FillByPlace(start, 0.03, 0.4);
+    stage.SetStart(start);
+    stage.SetWeight(h);
+    found.solved = problem.Solve();
+    found.u = L2Norm(problem.Displacement());
+    found.iterations = problem.Iterations();
+    auto record = QuadratureFunction(start.GetSpace(), law.NumInternal());
+    record = 0.0;
+    stage.RecordTo(&record);
+    problem.EvaluateLaw();
+    stage.RecordTo(nullptr);
+    auto* mesh = fes.GetMesh();
+    auto values = Vector();
+    auto sum = 0.0;
+    for (auto e = 0; e < mesh->GetNE(); e++) {
+      auto* T = mesh->GetElementTransformation(e);
+      const auto& rule = start.GetSpace()->GetIntRule(e);
+      for (auto q = 0; q < rule.GetNPoints(); q++) {
+        const auto& ip = rule.IntPoint(q);
+        T->SetIntPoint(&ip);
+        record.GetValues(e, q, values);
+        sum += ip.weight * T->Weight() * (values * values);
+      }
+    }
+    found.internal = sum;
+    return found;
+  };
+
+  auto sfes = FiniteElementSpace(&smesh, &fec, dim);
+  auto serial_stage = StageLaw(law);
+  auto serial = NonlinearClampedProblem(&sfes, serial_stage, bottom, traction,
+                                        top);
+  auto serial_start = QuadratureFunction(&serial.LawSpace(), law.NumInternal());
+  const auto reference = solve(sfes, serial_stage, serial, serial_start);
+
+  auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
+  auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
+  auto stage = StageLaw(law);
+  auto problem = NonlinearClampedProblem(&fes, stage, bottom, traction, top);
+  auto start = QuadratureFunction(&problem.LawSpace(), law.NumInternal());
+  auto found = solve(fes, stage, problem, start);
+  MPI_Allreduce(MPI_IN_PLACE, &found.internal, 1, MPI_DOUBLE, MPI_SUM,
+                MPI_COMM_WORLD);
+  Check(reference.solved && found.solved ? 0.0 : 1.0, 0.0, label + " solves");
+  Check(RelErr(found.u, reference.u), 1e-8, label + " |u|");
+  Check(RelErr(found.internal, reference.internal), 1e-8,
+        label + " the internal variables read off");
+  Check(found.iterations == reference.iterations ? 0.0 : 1.0, 0.0,
+        label + " iterations");
+  Check(reference.u > 1e-3 ? 0.0 : 1.0, 0.0, label + " a displacement");
+
+  // The tangent with the history present.
+  auto zero_vector = Vector(dim);
+  zero_vector = 0.0;
+  auto zero = VectorConstantCoefficient(zero_vector);
+  auto state = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.04, 0.3); });
+  auto v_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  auto w_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  auto u0 = ParGridFunction(&fes), v = ParGridFunction(&fes),
+       w = ParGridFunction(&fes);
+  u0.ProjectCoefficient(state);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  v.ProjectBdrCoefficient(zero, bottom);
+  w.ProjectBdrCoefficient(zero, bottom);
+  auto& u = problem.Displacement();
+  const auto step = 1e-4;
+  auto derivative = [&] {
+    auto at = [&](double length) {
+      u = u0;
+      u.Add(length, w);
+      auto r = Vector();
+      problem.Residual(r);
+      return Pair(fes, r, v);
+    };
+    return (8.0 * (at(step) - at(-step)) - (at(2.0 * step) - at(-2.0 * step))) /
+           (12.0 * step);
+  };
+  u = u0;
+  const auto& K = *problem.Tangent().SystemMatrix().As<HypreParMatrix>();
+  auto v_true = Vector(fes.GetTrueVSize()), w_true = Vector(fes.GetTrueVSize());
+  v.GetTrueDofs(v_true);
+  w.GetTrueDofs(w_true);
+  auto Kw = Vector(fes.GetTrueVSize());
+  K.Mult(w_true, Kw);
+  const auto vKw = InnerProduct(fes.GetComm(), v_true, Kw);
+  Check(RelErr(derivative(), vKw), 1e-7,
+        label + " tangent is the residual's variation");
+}
+
 // Backtracking (NewtonOptions::backtracking) under a traction that
 // whole corrections do not reach: the lengths taken and the state, and
 // the serial problem's.
@@ -395,6 +518,10 @@ int main(int argc, char* argv[]) {
   RunCase(2, 1, 1, "2d-o1-quad");
   RunCase(3, 1, 1, "3d-o1-hex");
   RunCase(3, 2, 0, "3d-o2-tet");
+  RunHistory(2, 2, 0, false, "2d-o2-tri Maxwell history");
+  RunHistory(3, 1, 1, false, "3d-o1-hex Maxwell history");
+  RunHistory(2, 2, 0, true, "2d-o2-tri history, a stage without symmetry");
+  RunHistory(3, 2, 0, true, "3d-o2-tet history, a stage without symmetry");
   RunBacktracking("2d-o2-tri backtracking");
   RunSkewed(2, 2, 0, "2d-o2-tri no energy");
   RunSkewed(3, 2, 0, "3d-o2-tet no energy");
