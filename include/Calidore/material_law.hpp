@@ -72,6 +72,15 @@ class MaterialLaw {
                                 const mfem::Vector& e, mfem::Vector* S,
                                 mfem::DenseMatrix* tangent) = 0;
 
+  /**
+   * @brief Whether the tangent of Evaluate() is a symmetric matrix, as
+   * the derivative of a stress that is the derivative of an energy is.
+   * A law whose stress has no energy says no here: the problems that
+   * take it then solve their linear systems by a method that needs no
+   * symmetry, and what Evaluate() returns as the energy is not one.
+   */
+  virtual bool SymmetricTangent() const { return true; }
+
  private:
   int dim_, size_;
 };
@@ -189,6 +198,7 @@ class MappedMaterialLaw : public MaterialLaw {
                         const mfem::IntegrationPoint& ip,
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
+  bool SymmetricTangent() const override { return law_->SymmetricTangent(); }
 
  private:
   MaterialLaw* law_;

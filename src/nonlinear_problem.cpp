@@ -87,7 +87,7 @@ NonlinearClampedProblem::NonlinearClampedProblem(
   tangent_c_ =
       std::make_unique<MaterialTangentCoefficient>(*about_mesh, *map_);
   rheology_ = std::make_unique<ReferentialElasticRheology>(
-      dim, *tangent_c_, *tangent_stress_c_, *map_);
+      dim, *tangent_c_, *tangent_stress_c_, *map_, law.SymmetricTangent());
   auto none = Vector(dim);
   none = 0.0;
   zero_ = std::make_unique<VectorConstantCoefficient>(none);
@@ -200,8 +200,30 @@ LinearQuasiStaticClampedProblem& NonlinearClampedProblem::Tangent() {
   return *tangent_;
 }
 
+real_t NonlinearClampedProblem::FreeNorm(const Vector& residual) {
+  if (!clamped_tdofs_made_) {
+    fes_->GetEssentialTrueDofs(ess_bdr_, clamped_tdofs_);
+    clamped_tdofs_made_ = true;
+  }
+  auto on_true = Vector();
+  if (const auto* P = fes_->GetProlongationMatrix()) {
+    on_true.SetSize(P->Width());
+    P->MultTranspose(residual, on_true);
+  } else {
+    on_true = residual;
+  }
+  on_true.SetSubVector(clamped_tdofs_, 0.0);
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_)) {
+    return std::sqrt(InnerProduct(pfes->GetComm(), on_true, on_true));
+  }
+#endif
+  return on_true.Norml2();
+}
+
 bool NonlinearClampedProblem::Solve() {
   corrections_.clear();
+  steps_.clear();
   tangent_->SetRelTol(options_.linear_rel_tol);
   const auto print = options_.print && Root(*fes_);
   auto residual = Vector();
@@ -240,15 +262,42 @@ bool NonlinearClampedProblem::Solve() {
       refresh = true;
       continue;
     }
-    *u_ += correction;
+    auto step = real_t{1};
+    if (options_.backtracking > 0 &&
+        size > std::max(options_.rel_tol * Norm(*u_), options_.abs_tol)) {
+      // The first of the lengths 1, 1/2, ... at which the residual's
+      // norm falls; the whole correction where none does.
+      const auto before = FreeNorm(residual);
+      const auto start = Vector(*u_);
+      auto trial = Vector();
+      auto found = false;
+      for (auto k = 0; k <= options_.backtracking && !found; k++) {
+        step = std::ldexp(real_t{1}, -k);
+        *u_ = start;
+        u_->Add(step, correction);
+        Residual(trial);
+        found = FreeNorm(trial) <= (1.0 - 1e-4 * step) * before;
+      }
+      if (!found) {
+        step = 1.0;
+        *u_ = start;
+        *u_ += correction;
+      }
+    } else {
+      *u_ += correction;
+    }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);
+    steps_.push_back(step);
     if (print) {
       std::cout << "  Newton " << std::setw(2) << it + 1 << ": correction "
                 << std::scientific << std::setprecision(3) << size
                 << ", displacement " << scale
-                << (refresh ? ", tangent assembled" : "") << "\n"
-                << std::defaultfloat;
+                << (refresh ? ", tangent assembled" : "") << std::defaultfloat;
+      if (step < 1.0) {
+        std::cout << ", taken by " << step;
+      }
+      std::cout << "\n";
     }
     if (size <= std::max(options_.rel_tol * scale, options_.abs_tol)) {
       return true;
@@ -352,7 +401,7 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   tangent_c_ =
       std::make_unique<MaterialTangentCoefficient>(*about_mesh, *map_);
   rheology_ = std::make_unique<ReferentialElasticRheology>(
-      dim, *tangent_c_, *tangent_stress_c_, *map_);
+      dim, *tangent_c_, *tangent_stress_c_, *map_, law_->SymmetricTangent());
   zeta_c_ = std::make_unique<GridFunctionCoefficient>(zeta_.get());
   auto none = Vector(dim);
   none = 0.0;
@@ -1927,6 +1976,7 @@ NonlinearSelfGravitatingProblem::Tangent() {
 bool NonlinearSelfGravitatingProblem::Solve() {
   EnsureReference();
   corrections_.clear();
+  steps_.clear();
   const auto print = options_.print && Root(*fes_u_);
   auto r_u = Vector(), r_zeta = Vector(), r_gamma = Vector();
   auto r_omega = Vector();
@@ -1962,11 +2012,49 @@ bool NonlinearSelfGravitatingProblem::Solve() {
       zeta0_->ComputeGradError(zero_.get()) / std::sqrt(ball_measure);
   ConstantCoefficient no_potential(0.0);
   auto potential_change = detail::MakeGridFunction(fes_zeta_);
+  // The residual's norm for NewtonOptions::backtracking: each kind of
+  // row weighted by the size of its unknown.
+  const auto rate = spin_ ? spin_reference_->AngularVelocity().Norml2()
+                          : real_t{0};
+  const auto residual_norm = [&](const Vector& a_u, const Vector& a_zeta,
+                                 const Vector& a_gamma, const Vector& a_omega) {
+    const auto level = gravity * radius;
+    auto sum = radius * radius * Dot(a_u, a_u) + level * level * Dot(a_zeta, a_zeta);
+    if (with_fluid) {
+      sum += level * level * (a_gamma * a_gamma);
+    }
+    if (ocean_) {
+      sum += level * level * sea_residual_ * sea_residual_;
+    }
+    if (spin_) {
+      for (auto k = 0; k < a_omega.Size(); k++) {
+        const auto weight = k < 3 ? rate : radius;
+        sum += weight * weight * a_omega(k) * a_omega(k);
+      }
+    }
+    return std::sqrt(sum);
+  };
+  // The residual of a length that a search accepted, with the linear
+  // problem it was read from: the next iteration's.
+  std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> carried;
+  auto c_u = Vector(), c_zeta = Vector(), c_gamma = Vector(),
+       c_omega = Vector();
   for (auto it = 0; it < options_.max_iterations; it++) {
     const auto started = std::chrono::steady_clock::now();
     SyncFields();
-    auto at = NewLinear(false);
-    StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
+    auto at = std::move(carried);
+    if (at) {
+      r_u = c_u;
+      r_zeta = c_zeta;
+      r_gamma = c_gamma;
+      r_omega = c_omega;
+    } else {
+      at = NewLinear(false);
+      StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
+    }
+    const auto before = options_.backtracking > 0
+                            ? residual_norm(r_u, r_zeta, r_gamma, r_omega)
+                            : real_t{0};
     const auto assembled = std::chrono::steady_clock::now();
     if (refresh) {
       // With fluids the tangent is a problem of its own, with their
@@ -2028,22 +2116,63 @@ bool NonlinearSelfGravitatingProblem::Solve() {
       refresh = true;
       continue;
     }
-    *u_ += correction;
-    *zeta_ += tangent_->Potential();
-    if (with_fluid) {
-      gamma_ += tangent_->ProfileFluidShifts();
-    }
-    if (ocean_) {
-      gamma_w_ += tangent_->UniformPotentialTerm();
-    }
-    if (spin_) {
-      Omega_ += tangent_->SpinChange();
-      if (free_centre_) {
-        centre_ += tangent_->SpinCentreChange();
+    // The part `length` of the correction added to the state.
+    const auto take = [&](real_t length) {
+      u_->Add(length, correction);
+      zeta_->Add(length, tangent_->Potential());
+      if (with_fluid) {
+        gamma_.Add(length, tangent_->ProfileFluidShifts());
       }
+      if (ocean_) {
+        gamma_w_ += length * tangent_->UniformPotentialTerm();
+      }
+      if (spin_) {
+        Omega_.Add(length, tangent_->SpinChange());
+        if (free_centre_) {
+          centre_.Add(length, tangent_->SpinCentreChange());
+        }
+      }
+    };
+    auto step = real_t{1};
+    if (options_.backtracking > 0 &&
+        size > std::max(options_.rel_tol * Norm(*u_), options_.abs_tol)) {
+      // The first of the lengths 1, 1/2, ... at which the residual's
+      // norm falls; the whole correction where none does.
+      const auto start_u = Vector(*u_), start_zeta = Vector(*zeta_);
+      const auto start_gamma = Vector(gamma_), start_omega = Vector(Omega_),
+                 start_centre = Vector(centre_);
+      const auto start_sea = gamma_w_;
+      const auto back = [&] {
+        *u_ = start_u;
+        *zeta_ = start_zeta;
+        gamma_ = start_gamma;
+        gamma_w_ = start_sea;
+        Omega_ = start_omega;
+        centre_ = start_centre;
+      };
+      auto found = false;
+      for (auto k = 0; k <= options_.backtracking && !found; k++) {
+        step = std::ldexp(real_t{1}, -k);
+        back();
+        take(step);
+        SyncFields();
+        carried = NewLinear(false);
+        StateResidual(*carried, c_u, c_zeta, nullptr, &c_gamma, &c_omega);
+        found = residual_norm(c_u, c_zeta, c_gamma, c_omega) <=
+                (1.0 - 1e-4 * step) * before;
+      }
+      if (!found) {
+        step = 1.0;
+        back();
+        take(step);
+        carried.reset();
+      }
+    } else {
+      take(step);
     }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);
+    steps_.push_back(step);
     // The other unknowns: each one's correction against its own change
     // from the reference, or, where it has not moved, against what the
     // displacement's tolerance comes to in its units: a length for the
@@ -2093,8 +2222,11 @@ bool NonlinearSelfGravitatingProblem::Solve() {
                 << (size <= allowed && !others
                         ? "; another unknown is not yet within the tolerance"
                         : "")
-                << "\n"
                 << std::defaultfloat;
+      if (step < 1.0) {
+        std::cout << "; the correction taken by " << step;
+      }
+      std::cout << "\n";
     }
     if (size <= allowed && others) {
       SyncFields();

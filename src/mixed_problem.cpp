@@ -1771,6 +1771,9 @@ LinearQuasiStaticMixedSelfGravitatingProblem::MakeMatrixFreeStiffness() {
 }
 
 void LinearQuasiStaticMixedSelfGravitatingProblem::SetupSolver(OperatorHandle& A) {
+  MFEM_VERIFY(rheology_->SymmetricStiffness(),
+              "LinearQuasiStaticMixedSelfGravitatingProblem: not built for a "
+              "stiffness that is not symmetric.");
   if ((MatrixFree() && potential_matrix_free_) !=
       potential_prec_matrix_free_) {
     SetupPotentialPreconditioner();

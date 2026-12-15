@@ -350,12 +350,17 @@ ParSlipGravityInterfaceBlocks NewSlipGravityInterfaceMatrix(
  * All inputs are non-owning and must outlive the rheology. Remember the
  * moduli convention: @f$\hat C@f$ is the *bare* tensor
  * (BareElasticTensorCoefficient converts seismological moduli).
+ *
+ * The tensor may be given without its major symmetry (@p symmetric
+ * false), as the tangent of a law whose stress has no energy is: the
+ * stiffness is then assembled as it is, rows the test function's, and
+ * SymmetricStiffness() says so to the problem that solves with it.
  */
 class ReferentialElasticRheology : public Rheology {
  public:
   ReferentialElasticRheology(int dim, mfem::MatrixCoefficient& C,
                              mfem::MatrixCoefficient& S_e,
-                             Diffeomorphism& phi_e);
+                             Diffeomorphism& phi_e, bool symmetric = true);
 
   int SpaceDim() const override { return dim_; }
   int NumBranches() const override { return 0; }
@@ -377,12 +382,14 @@ class ReferentialElasticRheology : public Rheology {
   /** @brief Never null here: the rheology always carries a mapping
    * (identity for a natural reference state). */
   Diffeomorphism* EquilibriumMapping() const override { return map_; }
+  bool SymmetricStiffness() const override { return symmetric_; }
 
  private:
   int dim_;
   mfem::MatrixCoefficient* C_;
   mfem::MatrixCoefficient* S_;
   Diffeomorphism* map_;
+  bool symmetric_;
 };
 
 /**
@@ -456,7 +463,10 @@ class ReferentialElasticRheology : public Rheology {
  * **Solver**: FGMRES on the symmetric block system by default (block
  * MINRES with SetBlockGMRES(false)), with the projected block-diagonal
  * preconditioner (AMG/GS on the displacement block and on the shifted
- * mapped Laplacian). Serial and parallel in one class, as throughout.
+ * mapped Laplacian). With a rheology whose stiffness is not symmetric
+ * (ReferentialElasticRheology) the displacement's block is not, the
+ * rest as before: FGMRES solves it as it is, and MINRES is refused.
+ * Serial and parallel in one class, as throughout.
  */
 class LinearQuasiStaticReferentialSelfGravitatingProblem
     : public LinearQuasiStaticProblemBase {

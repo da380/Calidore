@@ -1486,8 +1486,9 @@ std::unique_ptr<mfem::HypreParMatrix> NewRadialContinuation(
 ReferentialElasticRheology::ReferentialElasticRheology(int dim,
                                                        MatrixCoefficient& C,
                                                        MatrixCoefficient& S_e,
-                                                       Diffeomorphism& phi_e)
-    : dim_(dim), C_(&C), S_(&S_e), map_(&phi_e) {
+                                                       Diffeomorphism& phi_e,
+                                                       bool symmetric)
+    : dim_(dim), C_(&C), S_(&S_e), map_(&phi_e), symmetric_(symmetric) {
   MFEM_VERIFY(dim == 2 || dim == 3,
               "ReferentialElasticRheology: dim must be 2 or 3.");
   const int ns = SymmetricTensorBasis::Size(dim);
@@ -2124,17 +2125,23 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AddSoftRegionMotions(
 namespace {
 
 // M^-1 + W E^-1 W^T: a preconditioner corrected on the span of a few
-// vectors, E = W^T K W given by its Cholesky factor.
+// vectors, E = W^T K W given by its Cholesky factor or, where K is not
+// symmetric, by its inverse.
 class CoarseCorrectedSolver : public Solver {
  public:
   CoarseCorrectedSolver(Solver& base, std::vector<Vector> W,
                         const DenseMatrix& cholesky,
-                        std::function<real_t(const Vector&, const Vector&)> dot)
+                        std::function<real_t(const Vector&, const Vector&)> dot,
+                        const DenseMatrix* inverse = nullptr)
       : Solver(base.Height(), false),
         base_(&base),
         W_(std::move(W)),
         L_(cholesky),
-        dot_(std::move(dot)) {}
+        dot_(std::move(dot)) {
+    if (inverse) {
+      inverse_ = *inverse;
+    }
+  }
   void SetOperator(const Operator&) override {}
   void Mult(const Vector& r, Vector& y) const override {
     base_->Mult(r, y);
@@ -2143,18 +2150,24 @@ class CoarseCorrectedSolver : public Solver {
     for (int k = 0; k < m; k++) {
       c(k) = dot_(W_[k], r);
     }
-    // L L^T d = c.
-    for (int i = 0; i < m; i++) {
-      for (int j = 0; j < i; j++) {
-        c(i) -= L_(i, j) * c(j);
+    if (inverse_.Height() == m) {
+      Vector d(m);
+      inverse_.Mult(c, d);
+      c = d;
+    } else {
+      // L L^T d = c.
+      for (int i = 0; i < m; i++) {
+        for (int j = 0; j < i; j++) {
+          c(i) -= L_(i, j) * c(j);
+        }
+        c(i) /= L_(i, i);
       }
-      c(i) /= L_(i, i);
-    }
-    for (int i = m - 1; i >= 0; i--) {
-      for (int j = i + 1; j < m; j++) {
-        c(i) -= L_(j, i) * c(j);
+      for (int i = m - 1; i >= 0; i--) {
+        for (int j = i + 1; j < m; j++) {
+          c(i) -= L_(j, i) * c(j);
+        }
+        c(i) /= L_(i, i);
       }
-      c(i) /= L_(i, i);
     }
     for (int k = 0; k < m; k++) {
       y.Add(c(k), W_[k]);
@@ -2164,7 +2177,7 @@ class CoarseCorrectedSolver : public Solver {
  private:
   Solver* base_;
   std::vector<Vector> W_;
-  DenseMatrix L_;
+  DenseMatrix L_, inverse_;
   std::function<real_t(const Vector&, const Vector&)> dot_;
 };
 
@@ -2263,8 +2276,17 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::BuildSoftModeCorrection
     }
     return;
   }
-  soft_prec_ = std::make_unique<CoarseCorrectedSolver>(base, std::move(W), L,
-                                                       block_dot);
+  // The test above is of the symmetric part: the region stably held.
+  // Where the stiffness is not symmetric the correction is by W^T K W
+  // as it is.
+  DenseMatrix inverse;
+  if (!rheology_->SymmetricStiffness()) {
+    inverse = soft_E_;
+    inverse.Invert();
+  }
+  soft_prec_ = std::make_unique<CoarseCorrectedSolver>(
+      base, std::move(W), L, block_dot,
+      inverse.Height() > 0 ? &inverse : nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -5078,6 +5100,10 @@ LinearQuasiStaticReferentialSelfGravitatingProblem::PotentialChangeOfVariables()
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHandle& A) {
+  MFEM_VERIFY(block_gmres_ || rheology_->SymmetricStiffness(),
+              "LinearQuasiStaticReferentialSelfGravitatingProblem: MINRES "
+              "(SetBlockGMRES(false)) is for a symmetric system, and the "
+              "rheology's stiffness is not symmetric.");
   // A fluid region without the potential glue would silently drop the
   // fluid's response: refuse.
   MFEM_VERIFY(fluids_.empty() || glue_set_,
@@ -7458,6 +7484,10 @@ void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::AssembleSlipBlocksP
 #endif
 
 void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::SetupSolver(OperatorHandle& A) {
+  MFEM_VERIFY(rheology_->SymmetricStiffness(),
+              "LinearQuasiStaticReferentialSelfGravitatingSlipProblem: not "
+              "built for a stiffness that is not symmetric (its solves are "
+              "by MINRES).");
   if (broken_zeta_) {
     SetupSolverBroken(A);
     return;

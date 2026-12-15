@@ -1111,7 +1111,10 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
 
   /** @brief A fresh CG in cg_ on @p op preconditioned by @p prec, with the
    * problem's tolerance and print level, in iterative mode. The operator is
-   * set before the preconditioner so that the latter is not reset onto it. */
+   * set before the preconditioner so that the latter is not reset onto it.
+   * Where the rheology's stiffness is not symmetric
+   * (Rheology::SymmetricStiffness()) the solver is flexible GMRES(200)
+   * in CG's place. */
   void SetupCG(const mfem::Operator& op, mfem::Solver& prec);
 
   /** @brief Record a solve's iteration count against the preconditioner's
@@ -1133,6 +1136,16 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   bool WarmStartZeroLoad() const { return warm_start_zero_load_; }
   bool SetWarmStartTolerance(mfem::IterativeSolver& solver, mfem::Solver& prec,
                              const mfem::Vector& B) const;
+  /** @brief The tolerance of a solve by a method that measures the
+   * residual itself (flexible GMRES): rel_tol times the load's norm, as
+   * an absolute tolerance, so that a warm start comes to the same
+   * target as a cold one. Returns false when B vanishes. */
+  bool SetTrueResidualTolerance(mfem::IterativeSolver& solver,
+                                const mfem::Vector& B) const;
+  /** @brief The tolerance of a solve by the solver of SetupCG(): the
+   * warm start's for CG, the true residual's for flexible GMRES. */
+  bool SetKrylovTolerance(mfem::IterativeSolver& solver, mfem::Solver& prec,
+                          const mfem::Vector& B) const;
 
   /** @brief Inner product, global in parallel. */
   mfem::real_t Dot(const mfem::Vector& x, const mfem::Vector& y) const;
@@ -1290,7 +1303,9 @@ class LinearQuasiStaticProblemBase : public LinearQuasiStaticProblem {
   int n_rheology_domain_ = 0, n_rheology_boundary_ = 0;
   /// True if a derived class has added integrators beyond the rheology's.
   bool HasNonElasticIntegrators();
-  std::unique_ptr<mfem::CGSolver> cg_;
+  /// CG; flexible GMRES where the rheology's stiffness is not symmetric.
+  std::unique_ptr<mfem::IterativeSolver> cg_;
+  const mfem::Operator* cg_operator_ = nullptr;  ///< what cg_ solves with
   // Preconditioner reuse: the form and matrix the preconditioner was built
   // on are kept alive while it is reused.
   mfem::real_t prec_reuse_ = 2.0;

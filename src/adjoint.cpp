@@ -471,7 +471,11 @@ void SeaLevelLoadKernel::Finalize() {
 
 AdjointSolver::AdjointSolver(LinearQuasiStaticProblem& adjoint_problem,
                              const GridFunction& forward_displacement)
-    : problem_(&adjoint_problem), u_forward_(&forward_displacement) {}
+    : problem_(&adjoint_problem), u_forward_(&forward_displacement) {
+  MFEM_VERIFY(adjoint_problem.Rheology().SymmetricStiffness(),
+              "AdjointSolver: the adjoint problem is the forward one, which "
+              "asks a symmetric stiffness.");
+}
 
 AdjointSolver::AdjointSolver(ViscoelasticOperator& adjoint_op,
                              ForwardTrajectory& forward)

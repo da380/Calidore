@@ -133,10 +133,12 @@ struct CoreBody {
     surface[body.bdr_attributes.Max() - 1] = 1;
   }
 
+  // With `other`, that law in the mantle in place of the body's.
   std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
-      Coefficient* sigma = nullptr) {
+      Coefficient* sigma = nullptr, MaterialLaw* other = nullptr) {
     auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
-        &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim));
+        &fes_u, &fes_zeta, &fes_c, *E, other ? *other : law, rho, kG,
+        DtNDegree(dim));
     p->SetProfileFluid({{core, &profile}}, potential->Potential());
     if (sigma) {
       p->SetSurfaceLoad(*sigma, surface);
@@ -341,6 +343,245 @@ TEST_P(FluidDerivatives, ResidualAndTangentByDifferences) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Orders, FluidDerivatives, testing::Values(1, 2));
+
+// A mantle whose law has a part with no energy (SkewedLaw): the
+// displacement's block of the tangent is not symmetric, the potential's,
+// the coupling and the fluid's border as they were. The tangent with its
+// border is the derivative of the residual either way round; the solve
+// comes to a state whose residual vanishes and that keeps the fluid's
+// mass, the same with the fields eliminated and with the border.
+TEST(NonlinearProfileFluid, ALawWithoutAnEnergy) {
+  const int dim = 2;
+  CoreBody b(dim, 2);
+  nonlinear_test::SkewedLaw law(b.law, 1.5);
+  FunctionCoefficient sigma([](const Vector& x) {
+    return 0.03 * (1.0 + 0.5 * Degree2Load(x));
+  });
+  auto p = b.Problem(&sigma, &law);
+
+  VectorFunctionCoefficient u_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+  VectorFunctionCoefficient v_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  VectorFunctionCoefficient w_c(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  FunctionCoefficient z_c([](const Vector& x) {
+    return 0.05 * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2);
+  });
+  FunctionCoefficient chi_c([](const Vector& x) {
+    return std::cos(1.3 * x[0] - 0.6) * std::sin(0.9 * x[1] + 0.5);
+  });
+  FunctionCoefficient psi_c(
+      [](const Vector& x) { return std::sin(0.8 * x[0] + 1.9 * x[1]); });
+  GridFunction u0(&b.fes_u), v(&b.fes_u), w(&b.fes_u);
+  GridFunction z0(&b.fes_zeta), chi(&b.fes_zeta), psi(&b.fes_zeta);
+  u0.ProjectCoefficient(u_c);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  z0.ProjectCoefficient(z_c);
+  z0 += p->ReferencePotential();
+  chi.ProjectCoefficient(chi_c);
+  psi.ProjectCoefficient(psi_c);
+  const real_t gamma0 = 0.03, v_gamma = 0.7, w_gamma = -1.3;
+  auto set = [&](real_t step, const GridFunction& du, const GridFunction& dz,
+                 real_t dgamma) {
+    p->Displacement() = u0;
+    p->Displacement().Add(step, du);
+    p->Potential() = z0;
+    p->Potential().Add(step, dz);
+    p->LevelShifts()(0) = gamma0 + step * dgamma;
+  };
+  const real_t h = 1e-4;
+  // The derivative, along one direction, of the residual paired with
+  // another.
+  auto derivative = [&](const GridFunction& du, const GridFunction& dz,
+                        real_t dgamma, const GridFunction& with_u,
+                        const GridFunction& with_z, real_t with_gamma) {
+    auto at = [&](real_t step) {
+      set(step, du, dz, dgamma);
+      Vector a_u, a_zeta, a_gamma;
+      p->Residual(a_u, a_zeta, a_gamma);
+      return a_u * with_u + a_zeta * with_z + a_gamma(0) * with_gamma;
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  set(0.0, v, chi, v_gamma);
+  auto& tangent = p->Tangent();
+  // (first) K (second), with the border.
+  auto form = [&](const GridFunction& first_u, const GridFunction& first_z,
+                  real_t first_gamma, const GridFunction& second_u,
+                  const GridFunction& second_z, real_t second_gamma) {
+    Vector k_u, k_zeta;
+    tangent.ApplyBlockOperator(second_u, second_z, k_u, k_zeta);
+    k_u.Add(second_gamma, tangent.ProfileFluidColumnU(0));
+    k_zeta.Add(second_gamma, tangent.ProfileFluidColumnZeta(0));
+    const real_t k_gamma = tangent.ProfileFluidColumnU(0) * second_u +
+                           tangent.ProfileFluidColumnZeta(0) * second_z +
+                           tangent.ProfileFluidBlock()(0, 0) * second_gamma;
+    return k_u * first_u + k_zeta * first_z + k_gamma * first_gamma;
+  };
+  const real_t vKw = form(v, chi, v_gamma, w, psi, w_gamma);
+  const real_t wKv = form(w, psi, w_gamma, v, chi, v_gamma);
+  const real_t dr = derivative(w, psi, w_gamma, v, chi, v_gamma);
+  const real_t dr_transposed = derivative(v, chi, v_gamma, w, psi, w_gamma);
+  std::cout << "a law without an energy: v K w " << vKw << " against " << dr
+            << ", w K v " << wKv << " against " << dr_transposed << "\n";
+  EXPECT_NEAR(dr, vKw, 1e-6 * std::abs(vKw));
+  EXPECT_NEAR(dr_transposed, wKv, 1e-6 * std::abs(wKv));
+  // The displacement's block is where the symmetry is lost.
+  GridFunction no_z(&b.fes_zeta);
+  no_z = 0.0;
+  const real_t block = form(v, no_z, 0.0, w, no_z, 0.0);
+  const real_t block_transposed = form(w, no_z, 0.0, v, no_z, 0.0);
+  EXPECT_GT(std::abs(block_transposed - block), 1e-3 * std::abs(block));
+  EXPECT_NEAR(wKv - vKw, block_transposed - block,
+              1e-9 * std::abs(block));
+  // And the differences see it.
+  EXPECT_NEAR(dr_transposed - dr, wKv - vKw, 1e-2 * std::abs(wKv - vKw));
+
+  // The solve, by both eliminations. The residual's rows of the
+  // displacement are measured against the tangent on the state found,
+  // and off the rigid motions: the linear solves remove those from the
+  // load, and what the state's residual has along them (the net force
+  // and torque the discrete body is left with) no iteration reduces.
+  Vector load_u, load_zeta, load_gamma;
+  b.Problem(&sigma, &law)->Residual(load_u, load_zeta, load_gamma);
+  std::vector<Vector> rigid;
+  for (int k = 0; k < 3; k++) {
+    VectorFunctionCoefficient motion(dim, [k](const Vector& x, Vector& m) {
+      m(0) = k == 0 ? 1.0 : (k == 1 ? 0.0 : -x(1));
+      m(1) = k == 0 ? 0.0 : (k == 1 ? 1.0 : x(0));
+    });
+    GridFunction field(&b.fes_u);
+    field.ProjectCoefficient(motion);
+    Vector n(field);
+    for (const auto& before : rigid) {
+      n.Add(-(before * n), before);
+    }
+    n /= n.Norml2();
+    rigid.push_back(n);
+  }
+  auto off_rigid = [&](const Vector& r) {
+    Vector left(r);
+    for (const auto& n : rigid) {
+      left.Add(-(n * r), n);
+    }
+    return left.Normlinf();
+  };
+  real_t shifts[2];
+  Vector states[2];
+  for (const bool border : {false, true}) {
+    auto q = b.Problem(&sigma, &law);
+    q->Options().refresh_contraction = 0.0;
+    q->Options().eliminate_fluid_border = border;
+    ASSERT_TRUE(q->Solve());
+    Vector r_u, r_zeta, r_gamma;
+    q->Residual(r_u, r_zeta, r_gamma);
+    Vector size_u, size_zeta;
+    q->Tangent().ApplyBlockOperator(q->Displacement(), no_z, size_u, size_zeta);
+    std::cout << (border ? "  the border eliminated: " : "  the fields: ")
+              << q->Iterations() << " iterations; the residual left, u "
+              << r_u.Normlinf() / size_u.Normlinf() << " (off the rigid motions "
+              << off_rigid(r_u) / size_u.Normlinf() << "), zeta "
+              << r_zeta.Normlinf() / load_zeta.Normlinf()
+              << ", the mass over the mass "
+              << r_gamma(0) / q->FluidMasses()(0) << "\n";
+    EXPECT_LT(off_rigid(r_u), 1e-8 * size_u.Normlinf());
+    EXPECT_LT(r_zeta.Normlinf(), 1e-8 * load_zeta.Normlinf());
+    EXPECT_LT(std::abs(r_gamma(0)), 1e-10 * q->FluidMasses()(0));
+    states[border] = q->Displacement();
+    shifts[border] = q->LevelShifts()(0);
+  }
+  EXPECT_LT(RelDiff(states[1], states[0]), 1e-8);
+  EXPECT_NEAR(shifts[1] / shifts[0], 1.0, 1e-8);
+  // The part without an energy is seen.
+  auto with_energy = b.Problem(&sigma);
+  with_energy->Options().refresh_contraction = 0.0;
+  ASSERT_TRUE(with_energy->Solve());
+  {
+    Vector r_u, r_zeta, r_gamma, size_u, size_zeta;
+    with_energy->Residual(r_u, r_zeta, r_gamma);
+    with_energy->Tangent().ApplyBlockOperator(with_energy->Displacement(),
+                                              no_z, size_u, size_zeta);
+    std::cout << "  the law with an energy: " << with_energy->Iterations()
+              << " iterations; the residual left, u "
+              << r_u.Normlinf() / size_u.Normlinf() << " (off the rigid motions "
+              << off_rigid(r_u) / size_u.Normlinf() << ")\n";
+  }
+  EXPECT_GT(RelDiff(states[0], with_energy->Displacement()), 1e-2);
+}
+
+// Backtracking (NewtonOptions::backtracking), on the norm of the
+// residual with each kind of row weighted by the size of its unknown.
+// A surface taken off the body, ten times the other tests' load: the
+// whole first correction from the reference goes to where the next
+// linear solve fails; half of it does not, and the iteration converges
+// with the rest of its corrections whole. At the other tests' load the
+// option changes nothing, and the residual a search read serves the next
+// iteration.
+TEST(NonlinearProfileFluid, BacktrackingReachesALoadWholeStepsDoNot) {
+  const int dim = 2;
+  CoreBody b(dim, 2);
+  auto solve = [&](real_t amplitude, int halvings) {
+    FunctionCoefficient sigma([amplitude](const Vector& x) {
+      return amplitude * (1.0 + 0.5 * Degree2Load(x));
+    });
+    auto p = b.Problem(&sigma);
+    p->Options().refresh_contraction = 0.0;
+    p->Options().backtracking = halvings;
+    const bool solved = p->Solve();
+    return std::make_pair(std::move(p), solved);
+  };
+  auto [whole, whole_solved] = solve(-0.2, 0);
+  auto [searched, solved] = solve(-0.2, 8);
+  EXPECT_FALSE(whole_solved);
+  ASSERT_TRUE(solved);
+  const auto& lengths = searched->StepLengths();
+  ASSERT_EQ(lengths.size(), searched->Corrections().size());
+  EXPECT_LT(lengths.front(), 1.0);
+  EXPECT_EQ(lengths.back(), 1.0);
+  Vector r_u, r_zeta, r_gamma;
+  searched->Residual(r_u, r_zeta, r_gamma);
+  std::cout << "backtracking: " << searched->Iterations()
+            << " iterations, the first correction taken by " << lengths.front()
+            << "; the largest displacement "
+            << searched->Displacement().Normlinf() << ", the shift "
+            << searched->LevelShifts()(0) << "; the mass's row over the mass "
+            << r_gamma(0) / searched->FluidMasses()(0)
+            << "; whole corrections: " << whole->Iterations()
+            << " taken before the solve failed\n";
+  EXPECT_LT(std::abs(r_gamma(0)), 1e-10 * searched->FluidMasses()(0));
+  EXPECT_LE(searched->Iterations(), 10);
+
+  auto [plain, plain_solved] = solve(0.02, 0);
+  auto [same, same_solved] = solve(0.02, 8);
+  ASSERT_TRUE(plain_solved && same_solved);
+  for (const auto length : same->StepLengths()) {
+    EXPECT_EQ(length, 1.0);
+  }
+  EXPECT_EQ(same->Iterations(), plain->Iterations());
+  EXPECT_LT(RelDiff(same->Displacement(), plain->Displacement()), 1e-9);
+  EXPECT_NEAR(same->LevelShifts()(0) / plain->LevelShifts()(0), 1.0, 1e-9);
+}
+
+// MINRES is for a symmetric system: with a stiffness that is not, the
+// linear class refuses it.
+TEST(NonlinearProfileFluidDeathTest, MinresIsRefusedWithoutSymmetry) {
+  const int dim = 2;
+  CoreBody b(dim, 2);
+  IdentityDiffeomorphism identity(dim);
+  ReferentialElasticRheology rheology(dim, b.Xi, b.T0, identity, false);
+  GridFunctionCoefficient zeta0(&b.potential->Potential());
+  ConstantCoefficient sigma(1e-3);
+  LinearQuasiStaticReferentialSelfGravitatingProblem linear(
+      &b.fes_u, &b.fes_zeta, rheology, b.rho, kG, DtNDegree(dim), &zeta0);
+  linear.SetProfileFluid(b.fes_c, *b.E, {ProfileRegion{b.core, &b.profile}});
+  linear.SetSurfaceLoad(sigma, b.surface);
+  linear.SetBlockGMRES(false);
+  linear.AssembleForce(0.0);
+  EXPECT_DEATH(linear.Solve(), "MINRES");
+}
 
 // G5: one step of Newton's method from the reference is the linear
 // class with the profile fluid.

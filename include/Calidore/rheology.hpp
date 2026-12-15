@@ -216,6 +216,11 @@ class Rheology {
    * for everything else that depends on it (rigid modes of the mapped
    * positions, boundary-area factors). */
   virtual Diffeomorphism* EquilibriumMapping() const { return nullptr; }
+
+  /** @brief Whether the stiffness of MakeStiffness() is a symmetric
+   * form. Where it is not, a problem solves by a Krylov method that
+   * needs no symmetry, and refuses the routes that are built on it. */
+  virtual bool SymmetricStiffness() const { return true; }
 };
 
 // ---------------------------------------------------------------------------

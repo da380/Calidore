@@ -1504,11 +1504,23 @@ bool LinearQuasiStaticProblemBase::SetBlockKrylovTolerance(
   if (!block_gmres_) {
     return SetWarmStartTolerance(solver, prec, B);
   }
+  return SetTrueResidualTolerance(solver, B);
+}
+
+bool LinearQuasiStaticProblemBase::SetTrueResidualTolerance(
+    IterativeSolver& solver, const Vector& B) const {
   const real_t nb = std::sqrt(Dot(B, B));
   solver.SetRelTol(0.0);
   solver.SetAbsTol(rel_tol_ * nb);
   warm_start_zero_load_ = true;  // no preconditioner involved: false = zero load
   return nb > 0.0;
+}
+
+bool LinearQuasiStaticProblemBase::SetKrylovTolerance(
+    IterativeSolver& solver, Solver& prec, const Vector& B) const {
+  return rheology_->SymmetricStiffness()
+             ? SetWarmStartTolerance(solver, prec, B)
+             : SetTrueResidualTolerance(solver, B);
 }
 
 void LinearQuasiStaticProblemBase::SetupDefaultCG(OperatorHandle& A) {
@@ -1518,6 +1530,10 @@ void LinearQuasiStaticProblemBase::SetupDefaultCG(OperatorHandle& A) {
 
 void LinearQuasiStaticProblemBase::SetupDefaultPreconditioner(
     OperatorHandle& A) {
+  MFEM_VERIFY(!prec_pmg_ || rheology_->SymmetricStiffness(),
+              "LinearQuasiStaticProblem: the p-multigrid preconditioner is "
+              "not built for a stiffness that is not symmetric (its "
+              "smoothers are those of a symmetric operator).");
   const bool rebuild = !prec_ || prec_stale_ || prec_reuse_ <= 1.0;
   if (matrix_free_) {
     if (rebuild) {
@@ -1601,6 +1617,21 @@ void LinearQuasiStaticProblemBase::SetupDefaultPreconditioner(
 }
 
 void LinearQuasiStaticProblemBase::SetupCG(const Operator& op, Solver& prec) {
+  if (!rheology_->SymmetricStiffness()) {
+    // A stiffness that is not symmetric: flexible GMRES, whose residual
+    // is the true one.
+    std::unique_ptr<FGMRESSolver> gmres;
+#ifdef MFEM_USE_MPI
+    if (pfes_) {
+      gmres = std::make_unique<FGMRESSolver>(pfes_->GetComm());
+    } else
+#endif
+    {
+      gmres = std::make_unique<FGMRESSolver>();
+    }
+    gmres->SetKDim(200);
+    cg_ = std::move(gmres);
+  } else
 #ifdef MFEM_USE_MPI
   if (pfes_) {
     cg_ = std::make_unique<CGSolver>(pfes_->GetComm());
@@ -1611,6 +1642,7 @@ void LinearQuasiStaticProblemBase::SetupCG(const Operator& op, Solver& prec) {
   }
   // Operator before preconditioner: SetOperator would otherwise reset the
   // (reused) preconditioner onto the new operator.
+  cg_operator_ = &op;
   cg_->SetOperator(op);
   cg_->SetPreconditioner(prec);
   cg_->SetRelTol(rel_tol_);
@@ -1629,9 +1661,22 @@ void LinearQuasiStaticProblemBase::SetupSolver(OperatorHandle& A) {
 
 bool LinearQuasiStaticProblemBase::SolveLinearSystem(const Vector& B,
                                                      Vector& X) {
-  if (!SetWarmStartTolerance(*cg_, *prec_, B)) {
+  if (!SetKrylovTolerance(*cg_, *prec_, B)) {
     X = 0.0;
     return WarmStartZeroLoad();
+  }
+  if (!rheology_->SymmetricStiffness()) {
+    // Flexible GMRES measures the residual itself, and cannot bring it
+    // down from a start by more than rounding allows. A start whose
+    // residual is larger than the load's (the last correction of a
+    // Newton iteration, against the next) is worse than none: it is
+    // dropped, the prescribed values kept.
+    Vector r(B.Size());
+    cg_operator_->Mult(X, r);
+    subtract(B, r, r);
+    if (Dot(r, r) > Dot(B, B)) {
+      X.SetSubVectorComplement(ess_tdof_list_, 0.0);
+    }
   }
   cg_->Mult(B, X);
   NoteIterations(cg_->GetNumIterations());
@@ -2452,6 +2497,9 @@ std::vector<real_t> LinearQuasiStaticTractionProblem::RigidPairResiduals() {
 }
 
 void LinearQuasiStaticTractionProblem::SetupSolver(OperatorHandle& A) {
+  MFEM_VERIFY(rheology_->SymmetricStiffness(),
+              "LinearQuasiStaticTractionProblem: not built for a stiffness "
+              "that is not symmetric.");
   const auto& P = RigidModes();
   SetupDefaultPreconditioner(A);
   // CG on P A P with the preconditioner P M P: an unprojected preconditioner

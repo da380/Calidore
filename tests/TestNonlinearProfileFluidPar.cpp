@@ -36,6 +36,7 @@
 #include "Calidore.hpp"
 #include "EquilibriumPotentialTestCommon.hpp"
 #include "MixedProblemTestCommon.hpp"
+#include "NonlinearTestCommon.hpp"
 #include "RadialNonlinearReference.hpp"
 #include "mfem.hpp"
 
@@ -104,6 +105,13 @@ struct Model {
                                  S(0, 0) = S(1, 1) = -p;
                                }};
   QuadraticMaterialLaw law{kDim, Xi, &T0};
+  // The law with a part that has no energy, its tangent not symmetric
+  // (taken with `skewed`).
+  nonlinear_test::SkewedLaw without_energy{law, 1.5};
+  bool skewed = false;
+  MaterialLaw& Law() {
+    return skewed ? static_cast<MaterialLaw&>(without_energy) : law;
+  }
   PWConstCoefficient rho{MantleDensity()};
   Array<int> core{1};
   int degree = 0;
@@ -189,6 +197,7 @@ struct InnerCoreModel {
       [](double r) { return r < kInner || r > kOuterWall ? 5.0 : 0.0; }, kG,
       1.0};
   QuadraticMaterialLaw law{kDim, bg.ElasticTensor(), &bg.EquilibriumStress()};
+  MaterialLaw& Law() { return law; }
   PWConstCoefficient rho{SolidDensity()};
   TabulatedProfile profile{Profile(bg, outer)};
   Array<int> core{2}, body_attr{1, 3}, complement_attr{2, 4}, inner{1};
@@ -235,7 +244,7 @@ Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
 
   if (checks) {
     NonlinearSelfGravitatingProblem at_rest(&fes_u, &fes_zeta, &fes_c, *E,
-                                            m.law, m.rho, kG, DtNDegree(kDim));
+                                            m.Law(), m.rho, kG, DtNDegree(kDim));
     at_rest.SetProfileFluid({m.Region()}, potential.Potential());
     if (m.inner.Size() > 0) {
       at_rest.AddRegionRotations(m.inner);
@@ -248,8 +257,8 @@ Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
           label + " the reference's residual, the mass");
   }
 
-  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E, m.law,
-                                          m.rho, kG, DtNDegree(kDim));
+  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
+                                          m.Law(), m.rho, kG, DtNDegree(kDim));
   problem.SetProfileFluid({m.Region()}, potential.Potential());
   if (m.inner.Size() > 0) {
     problem.AddRegionRotations(m.inner);
@@ -351,10 +360,88 @@ void RunModel(M& m, int order, const std::string& label, bool buffer_rank,
   }
 }
 
+// Backtracking (NewtonOptions::backtracking) under a load taken off the
+// body that whole corrections do not reach from the reference: the
+// lengths taken and the state, against the serial problem's.
+void RunBacktracking(const std::string& label) {
+  Model m;
+  Mesh smesh(m.MeshFile().c_str(), 1, 1);
+  H1_FECollection fec(2, kDim);
+  FunctionCoefficient sigma([](const Vector& x) { return -10.0 * Load(x); });
+  struct Found {
+    bool solved = false;
+    double u = 0.0, shift = 0.0;
+    std::vector<real_t> lengths;
+  };
+  auto solve = [&](auto& fes_u, auto& fes_zeta, auto& fes_c) {
+    Found found;
+    EquilibriumPotential potential(fes_zeta, m.rho, {{m.core, &m.profile}}, kG,
+                                   DtNDegree(kDim));
+    Vector start(1);
+    start = m.start;
+    potential.SetStartFromDensities(start);
+    if (!potential.Solve()) {
+      return found;
+    }
+    auto E = NewRadialContinuation(fes_u, fes_c, m.core, m.wall, kR, m.outer);
+    Mesh& body = *fes_u.GetMesh();
+    Array<int> surface(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
+                                            m.law, m.rho, kG, DtNDegree(kDim));
+    problem.SetProfileFluid({m.Region()}, potential.Potential());
+    problem.SetSurfaceLoad(sigma, surface);
+    problem.Options().refresh_contraction = 0.0;
+    problem.Options().backtracking = 8;
+    found.solved = problem.Solve();
+    found.u = L2Norm(problem.Displacement());
+    found.shift = problem.LevelShifts()(0);
+    found.lengths = problem.StepLengths();
+    return found;
+  };
+  Found serial, par;
+  {
+    SubMesh body(SubMesh::CreateFromDomain(smesh, m.body_attr));
+    SubMesh complement(SubMesh::CreateFromDomain(smesh, m.complement_attr));
+    FiniteElementSpace fes_u(&body, &fec, kDim), fes_zeta(&smesh, &fec);
+    FiniteElementSpace fes_c(&complement, &fec, kDim);
+    serial = solve(fes_u, fes_zeta, fes_c);
+  }
+  {
+    ParMesh pmesh(MPI_COMM_WORLD, smesh);
+    ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, m.body_attr));
+    ParSubMesh complement(
+        ParSubMesh::CreateFromDomain(pmesh, m.complement_attr));
+    ParFiniteElementSpace fes_u(&body, &fec, kDim), fes_zeta(&pmesh, &fec);
+    ParFiniteElementSpace fes_c(&complement, &fec, kDim);
+    par = solve(fes_u, fes_zeta, fes_c);
+  }
+  Check(serial.solved && par.solved ? 0.0 : 1.0, 0.0, label + " solves");
+  Check(RelErr(par.u, serial.u), 1e-7, label + " |u|");
+  Check(RelErr(par.shift, serial.shift), 1e-7, label + " the level shift");
+  Check(par.lengths.size() == serial.lengths.size() ? 0.0 : 1.0, 0.0,
+        label + " iterations");
+  for (auto k = 0u; k < par.lengths.size() && k < serial.lengths.size(); k++) {
+    Check(std::abs(par.lengths[k] - serial.lengths[k]), 0.0,
+          label + " the length of correction " + std::to_string(k + 1));
+  }
+  Check(!par.lengths.empty() && par.lengths.front() < 1.0 ? 0.0 : 1.0, 0.0,
+        label + " the first correction is shortened");
+  if (Mpi::Root()) {
+    std::cout << label << ": |u| " << par.u << " (serial " << serial.u
+              << "), shift " << par.shift << " (" << serial.shift << "), "
+              << par.lengths.size() << " iterations, the first correction "
+              << "taken by " << (par.lengths.empty() ? 0.0 : par.lengths[0])
+              << "\n";
+  }
+}
+
 void RunCase(int order, const std::string& label, bool buffer_rank = false,
              real_t excess = 0.0, int degree = 0,
-             bool eliminate_border = false) {
+             bool eliminate_border = false, bool skewed = false) {
   Model m(excess, degree);
+  m.skewed = skewed;
   RunModel(m, order, label, buffer_rank, eliminate_border);
 }
 
@@ -381,6 +468,13 @@ int main(int argc, char* argv[]) {
     RunCase(2, "order 2, a stratified core, a rank with the buffer alone", true,
             0.3, 3);
   }
+  RunCase(2, "order 2, a law whose tangent is not symmetric", false, 0.0, 0,
+          false, true);
+  RunCase(2,
+          "order 2, a law whose tangent is not symmetric, the border "
+          "eliminated",
+          false, 0.0, 0, true, true);
+  RunBacktracking("order 2, backtracking");
   RunInnerCore("an inner core");
   RunInnerCore("an inner core, the border eliminated", false, true);
   if (Mpi::WorldSize() > 1) {

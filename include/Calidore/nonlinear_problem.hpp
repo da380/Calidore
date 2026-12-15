@@ -46,6 +46,22 @@ struct NewtonOptions {
   /// (LinearQuasiStaticReferentialSelfGravitatingProblem::
   /// SetProfileFluidCondensation()). The solution is the same.
   bool eliminate_fluid_border = false;
+  /// The most halvings of a correction; zero takes every correction
+  /// whole. With it a correction is taken at the first of the lengths
+  /// 1, 1/2, 1/4, ... at which the residual's norm falls, by the part
+  /// 1e-4 of the length at least. Where none of them does (at the floor
+  /// of rounding, or with a tangent that is kept) the correction is
+  /// taken whole, as without the option; and a correction already within
+  /// the tolerance is not searched. The norm is of the rows that are
+  /// free; with unknowns beside the displacement each kind of row is
+  /// weighted by the size of its unknown (the body's radius R for the
+  /// displacement and the centre, g R with g the reference's gravity
+  /// for the potential, a fluid's levels and the sea surface's, the
+  /// reference's rate for the rate), which makes every term an energy.
+  /// The weights are fixed numbers, and the balance of the fields' rows
+  /// against the scalars' changes with the mesh. A search costs one
+  /// evaluation of the residual for each length tried beyond the first.
+  int backtracking = 0;
   /// Print one line for each iteration, on the root rank.
   bool print = false;
 };
@@ -88,6 +104,11 @@ struct NewtonOptions {
  * kept while the corrections contract as fast as
  * NewtonOptions::refresh_contraction asks; after that it is assembled at
  * every iteration.
+ *
+ * A law whose tangent is not symmetric (MaterialLaw::SymmetricTangent())
+ * is taken as it is: the linear solves are then by flexible GMRES in
+ * conjugate gradients' place, and Energy() is no potential of the
+ * residual.
  *
  * The tangent must be positive definite on displacements that vanish on
  * the clamped part; the linear solver does not detect that it is not.
@@ -171,6 +192,9 @@ class NonlinearClampedProblem {
   /** @brief The L2 norms of the corrections taken by the last Solve(), in
    * order. */
   const std::vector<mfem::real_t>& Corrections() const { return corrections_; }
+  /** @brief The part of each of those corrections that was taken: one,
+   * unless NewtonOptions::backtracking shortened it. */
+  const std::vector<mfem::real_t>& StepLengths() const { return steps_; }
   /** @brief Assemblies of the tangent so far. */
   int TangentAssemblies() const;
 
@@ -201,7 +225,11 @@ class NonlinearClampedProblem {
   std::unique_ptr<LinearQuasiStaticClampedProblem> tangent_;
   std::unique_ptr<mfem::LinearForm> internal_, load_;
   bool load_assembled_ = false;
-  std::vector<mfem::real_t> corrections_;
+  std::vector<mfem::real_t> corrections_, steps_;
+  // The norm of a residual on the true dofs that are free.
+  mfem::real_t FreeNorm(const mfem::Vector& residual);
+  mfem::Array<int> clamped_tdofs_;
+  bool clamped_tdofs_made_ = false;
 };
 
 /**
@@ -293,6 +321,12 @@ class NonlinearClampedProblem {
  * and stratified (ProfileRegion::breaks): the change of the Bernoulli
  * function is then one constant on a neutral layer and a polynomial on
  * a stratified one, continuous across them.
+ *
+ * A law whose tangent is not symmetric (MaterialLaw::SymmetricTangent())
+ * is taken as it is. The displacement's block of the tangent is then not
+ * symmetric, the potential's, the coupling and the borders as before;
+ * the linear solves are by flexible GMRES, as they are for any law, and
+ * Energy() is no potential of the residual.
  *
  * Serial or parallel by the spaces.
  */
@@ -686,6 +720,9 @@ class NonlinearSelfGravitatingProblem {
   /** @brief The L2 norms of the displacement corrections taken by the
    * last Solve(), in order. */
   const std::vector<mfem::real_t>& Corrections() const { return corrections_; }
+  /** @brief The part of each of those corrections that was taken: one,
+   * unless NewtonOptions::backtracking shortened it. */
+  const std::vector<mfem::real_t>& StepLengths() const { return steps_; }
   /** @brief Tangents used by Solve() so far. */
   int TangentAssemblies() const { return tangents_; }
 
@@ -816,7 +853,7 @@ class NonlinearSelfGravitatingProblem {
 
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> tangent_;
   int tangents_ = 0;
-  std::vector<mfem::real_t> corrections_;
+  std::vector<mfem::real_t> corrections_, steps_;
 };
 
 }  // namespace Calidore

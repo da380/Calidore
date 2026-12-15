@@ -132,6 +132,134 @@ TEST_P(NonlinearClampedTest, ResidualAndTangentAreDerivatives) {
   EXPECT_NEAR(w * Kv, vKw, 1e-11 * std::abs(vKw));
 }
 
+// A law whose tangent is not symmetric (SkewedLaw): the tangent is the
+// derivative of the residual all the same, and is not symmetric; the
+// energy is no potential of the residual; the solve, by flexible GMRES
+// in conjugate gradients' place, comes to a state whose residual
+// vanishes, by Newton's method proper and with the tangent kept.
+TEST_P(NonlinearClampedTest, ALawWithoutAnEnergy) {
+  const auto [dim, order, type] = GetParam();
+  auto body = Body(dim, order, type, dim == 2 ? 4 : 2);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.05));
+  auto law = SkewedLaw(body.material.cubic, 0.5);
+  ASSERT_FALSE(law.SymmetricTangent());
+  auto problem =
+      NonlinearClampedProblem(&body.fes, law, body.bottom, traction, body.top);
+
+  auto state = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.04, 0.3); });
+  auto zero_vector = Vector(dim);
+  zero_vector = 0.0;
+  auto zero = VectorConstantCoefficient(zero_vector);
+  auto u0 = GridFunction(&body.fes);
+  u0.ProjectCoefficient(state);
+  auto v = GridFunction(&body.fes), w = GridFunction(&body.fes);
+  auto v_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  auto w_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  v.ProjectBdrCoefficient(zero, body.bottom);
+  w.ProjectBdrCoefficient(zero, body.bottom);
+
+  auto& u = problem.Displacement();
+  const auto h = 1e-4;
+  auto derivative = [&](const GridFunction& direction, auto&& value) {
+    auto at = [&](real_t step) {
+      u = u0;
+      u.Add(step, direction);
+      return value();
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  auto pairing = [&](const GridFunction& with) {
+    auto at = Vector();
+    problem.Residual(at);
+    return at * with;
+  };
+
+  u = u0;
+  const auto& K = *problem.Tangent().SystemMatrix().As<SparseMatrix>();
+  auto Kw = Vector(w.Size()), Kv = Vector(v.Size());
+  K.Mult(w, Kw);
+  K.Mult(v, Kv);
+  const auto vKw = v * Kw, wKv = w * Kv;
+  const auto dr = derivative(w, [&] { return pairing(v); });
+  EXPECT_NEAR(dr, vKw, 1e-8 * std::abs(vKw));
+  EXPECT_GT(std::abs(wKv - vKw), 1e-2 * std::abs(vKw));
+  const auto dr_transposed = derivative(v, [&] { return pairing(w); });
+  EXPECT_NEAR(dr_transposed, wKv, 1e-8 * std::abs(wKv));
+  // The energy the law returns is no potential of the residual.
+  u = u0;
+  const auto rv = pairing(v);
+  const auto dE = derivative(v, [&] { return problem.Energy(); });
+  EXPECT_GT(std::abs(dE - rv), 1e-3 * std::abs(rv));
+
+  // The solve, and the residual at its state on the dofs that are free.
+  auto clamped = Array<int>();
+  body.fes.GetEssentialVDofs(body.bottom, clamped);
+  auto unloaded = NonlinearClampedProblem(&body.fes, law, body.bottom,
+                                          traction, body.top);
+  auto size = Vector();
+  unloaded.Residual(size);
+  real_t states[2];
+  for (const auto proper : {true, false}) {
+    auto solve = NonlinearClampedProblem(&body.fes, law, body.bottom,
+                                         traction, body.top);
+    if (proper) {
+      solve.Options().refresh_contraction = 0.0;
+    }
+    ASSERT_TRUE(solve.Solve());
+    auto r = Vector();
+    solve.Residual(r);
+    auto left = real_t{0};
+    for (auto i = 0; i < r.Size(); i++) {
+      if (!clamped[i]) {
+        left = std::max(left, std::abs(r[i]));
+      }
+    }
+    EXPECT_LT(left, 1e-9 * size.Normlinf());
+    EXPECT_GT(L2Norm(solve.Displacement()), 1e-3);
+    states[proper ? 0 : 1] = L2Norm(solve.Displacement());
+    if (Verbose()) {
+      std::cout << "a law without an energy, " << dim << "-D order " << order
+                << (proper ? ", Newton proper: " : ", the tangent kept: ")
+                << solve.Iterations() << " iterations, the residual left "
+                << left / size.Normlinf() << "; v K w " << vKw << ", w K v "
+                << wKv << "\n";
+    }
+  }
+  EXPECT_NEAR(states[1], states[0], 1e-8 * states[0]);
+
+  // What the other method costs by itself: the law with an energy,
+  // solved by conjugate gradients, and the same law declared without
+  // symmetry, by flexible GMRES. The same state, and linear iterations
+  // of the same order (a start from the last correction, which is far
+  // from the next, is dropped: flexible GMRES cannot come down from it
+  // as conjugate gradients' recurrence does).
+  auto declared = SkewedLaw(body.material.cubic, 0.0);
+  auto by_cg = NonlinearClampedProblem(&body.fes, body.material.cubic,
+                                       body.bottom, traction, body.top);
+  auto by_gmres = NonlinearClampedProblem(&body.fes, declared, body.bottom,
+                                          traction, body.top);
+  by_cg.Options().refresh_contraction = 0.0;
+  by_gmres.Options().refresh_contraction = 0.0;
+  ASSERT_TRUE(by_cg.Solve());
+  ASSERT_TRUE(by_gmres.Solve());
+  const auto cg = by_cg.Tangent().TotalIterations();
+  const auto gmres = by_gmres.Tangent().TotalIterations();
+  if (Verbose()) {
+    std::cout << "  the law itself: " << cg << " iterations of conjugate "
+              << "gradients, " << gmres << " of flexible GMRES\n";
+  }
+  EXPECT_NEAR(L2Norm(by_gmres.Displacement()), L2Norm(by_cg.Displacement()),
+              1e-9 * L2Norm(by_cg.Displacement()));
+  EXPECT_EQ(by_gmres.Iterations(), by_cg.Iterations());
+  EXPECT_LT(gmres, 1.2 * cg);
+}
+
 TEST_P(NonlinearClampedTest, AffinePatch) {
   const auto [dim, order, type] = GetParam();
   auto body = Body(dim, order, type, dim == 2 ? 4 : 2);
@@ -433,6 +561,121 @@ TEST(NonlinearClampedRelabelled, SameBodyThroughAnotherMapping) {
         << "dim " << dim << ": " << differences[0] << ", " << differences[1];
     EXPECT_LT(differences[1], dim == 2 ? 2e-4 : 2e-3);
   }
+}
+
+// Backtracking (NewtonOptions::backtracking). Under a traction that
+// stretches the body by four tenths of its height, whole corrections
+// from the reference do not come to a state in forty iterations; with
+// the first correction shortened to where the residual's norm falls the
+// iteration converges in a few, the rest of its corrections whole. And
+// at a small load the option changes nothing: every correction is taken
+// whole, to the same state in the same iterations.
+TEST(NonlinearClampedBacktracking, ReachesALoadWholeStepsDoNot) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 8);
+  auto clamped = Array<int>();
+  body.fes.GetEssentialVDofs(body.bottom, clamped);
+  auto solve = [&](real_t load, int halvings, auto&& check) {
+    auto traction = VectorConstantCoefficient(TopTraction(dim, load));
+    auto problem = NonlinearClampedProblem(&body.fes, body.material.cubic,
+                                           body.bottom, traction, body.top);
+    problem.Options().refresh_contraction = 0.0;
+    problem.Options().max_iterations = 40;
+    problem.Options().backtracking = halvings;
+    const auto solved = problem.Solve();
+    check(problem, solved);
+  };
+  solve(0.4, 0, [](NonlinearClampedProblem& problem, bool solved) {
+    EXPECT_FALSE(solved);
+    EXPECT_EQ(problem.Iterations(), 40);
+  });
+  solve(0.4, 8, [&](NonlinearClampedProblem& problem, bool solved) {
+    ASSERT_TRUE(solved);
+    const auto& lengths = problem.StepLengths();
+    ASSERT_EQ(lengths.size(), problem.Corrections().size());
+    EXPECT_LT(lengths.front(), 1.0);
+    EXPECT_EQ(lengths.back(), 1.0);
+    EXPECT_LE(problem.Iterations(), 10);
+    // A state: the residual vanishes on the dofs that are free.
+    auto unloaded = GridFunction(problem.Displacement());
+    auto r = Vector(), size = Vector();
+    problem.Residual(r);
+    problem.Displacement() = 0.0;
+    problem.Residual(size);
+    problem.Displacement() = unloaded;
+    auto left = real_t{0};
+    for (auto i = 0; i < r.Size(); i++) {
+      if (!clamped[i]) {
+        left = std::max(left, std::abs(r[i]));
+      }
+    }
+    EXPECT_LT(left, 1e-9 * size.Normlinf());
+    if (Verbose()) {
+      std::cout << "backtracking: " << problem.Iterations()
+                << " iterations, the first correction taken by "
+                << lengths.front() << ", the residual left "
+                << left / size.Normlinf() << ", the largest displacement "
+                << problem.Displacement().Normlinf() << "\n";
+    }
+  });
+  int iterations[2];
+  real_t states[2];
+  for (const auto halvings : {0, 8}) {
+    solve(0.01, halvings, [&](NonlinearClampedProblem& problem, bool solved) {
+      ASSERT_TRUE(solved);
+      for (const auto length : problem.StepLengths()) {
+        EXPECT_EQ(length, 1.0);
+      }
+      iterations[halvings ? 1 : 0] = problem.Iterations();
+      states[halvings ? 1 : 0] = L2Norm(problem.Displacement());
+    });
+  }
+  EXPECT_EQ(iterations[1], iterations[0]);
+  EXPECT_NEAR(states[1], states[0], 1e-10 * states[0]);
+}
+
+// What is not built for a stiffness that is not symmetric is refused:
+// the linear layer in time and the adjoint that is the forward problem,
+// the body free on all its boundary, the p-multigrid preconditioner.
+TEST(NonlinearClampedDeathTest, WhatIsNotBuiltWithoutSymmetryIsRefused) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto identity = IdentityDiffeomorphism(dim);
+  auto rheology = ReferentialElasticRheology(
+      dim, body.material.Xi, body.material.T0, identity, false);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.05));
+  EXPECT_DEATH(
+      {
+        auto problem = LinearQuasiStaticClampedProblem(
+            &body.fes, rheology, body.bottom, traction, body.top);
+        auto in_time = ViscoelasticOperator(problem);
+      },
+      "symmetric");
+  EXPECT_DEATH(
+      {
+        auto problem = LinearQuasiStaticClampedProblem(
+            &body.fes, rheology, body.bottom, traction, body.top);
+        auto forward = GridFunction(&body.fes);
+        auto adjoint = AdjointSolver(problem, forward);
+      },
+      "symmetric");
+  EXPECT_DEATH(
+      {
+        auto problem = LinearQuasiStaticTractionProblem(&body.fes, rheology,
+                                                        traction, body.top);
+        problem.AssembleForce(0.0);
+        problem.Solve();
+      },
+      "not symmetric");
+  EXPECT_DEATH(
+      {
+        auto problem = LinearQuasiStaticClampedProblem(
+            &body.fes, rheology, body.bottom, traction, body.top);
+        problem.SetPreconditionerPMultigrid(true);
+        problem.AssembleForce(0.0);
+        problem.Solve();
+      },
+      "p-multigrid");
 }
 
 INSTANTIATE_TEST_SUITE_P(

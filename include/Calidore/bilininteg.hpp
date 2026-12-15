@@ -1266,7 +1266,9 @@ class GeometricStiffnessIntegrator : public mfem::BilinearFormIntegrator {
  * @f]
  * with @f$\hat C@f$ the second elastic tensor at equilibrium
  * (@f$n_s \times n_s@f$ Mandel, classical symmetries) and
- * @f$\mathrm{sym}(F_e^T Du)@f$ the linearised Green strain. There is no
+ * @f$\mathrm{sym}(F_e^T Du)@f$ the linearised Green strain. A tensor
+ * without the major symmetry is assembled as it is, on the strain of
+ * the trial function @f$u@f$. There is no
  * Jacobian factor: the strain energy is per referential volume. With the
  * identity mapping this is ElasticTensorIntegrator.
  *

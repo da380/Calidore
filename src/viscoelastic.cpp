@@ -221,6 +221,9 @@ ViscoelasticOperator::ViscoelasticOperator(LinearQuasiStaticProblem& problem,
   const auto& rh = problem_.Rheology();
   MFEM_VERIFY(rh.SpaceDim() == dim,
               "ViscoelasticOperator: rheology/mesh dimension mismatch.");
+  MFEM_VERIFY(rh.SymmetricStiffness(),
+              "ViscoelasticOperator: for a rheology whose stiffness is "
+              "symmetric.");
   // The operator assumes the problem carries the UNRELAXED modulus. A
   // previous operator may have left its effective modulus assembled in
   // the problem's stiffness; restore the assumption here (a no-op on a

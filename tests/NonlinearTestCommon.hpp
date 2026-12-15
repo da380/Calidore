@@ -61,6 +61,47 @@ struct Material {
         cubic(quadratic, nu1, nu2, nu3) {}
 };
 
+// A law whose stress is no derivative of an energy: a law's stress with
+// a term A e added, A a matrix on Mandel vectors that is antisymmetric,
+// of the given size. The tangent loses its major symmetry and keeps its
+// symmetric part, so the tangent stays positive where the law's is. What
+// it returns as the energy is the law's own, no potential of its stress.
+class SkewedLaw : public MaterialLaw {
+ public:
+  SkewedLaw(MaterialLaw& law, real_t size)
+      : MaterialLaw(law.SpaceDim()),
+        law_(&law),
+        a_(StrainSize()),
+        b_(StrainSize()) {
+    for (auto i = 0; i < StrainSize(); i++) {
+      a_[i] = size * std::sin(1.0 + 1.7 * i);
+      b_[i] = std::cos(0.3 + 2.3 * i);
+    }
+  }
+  real_t Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
+                  const Vector& e, Vector* S, DenseMatrix* tangent) override {
+    const auto W = law_->Evaluate(T, ip, e, S, tangent);
+    if (S) {
+      const auto ae = a_ * e, be = b_ * e;
+      S->Add(be, a_);
+      S->Add(-ae, b_);
+    }
+    if (tangent) {
+      for (auto i = 0; i < StrainSize(); i++) {
+        for (auto j = 0; j < StrainSize(); j++) {
+          (*tangent)(i, j) += a_[i] * b_[j] - b_[i] * a_[j];
+        }
+      }
+    }
+    return W;
+  }
+  bool SymmetricTangent() const override { return false; }
+
+ private:
+  MaterialLaw* law_;
+  Vector a_, b_;
+};
+
 // A smooth displacement of amplitude `a`, not zero anywhere in
 // particular.
 inline void SmoothField(const Vector& x, Vector& u, real_t a, real_t phase) {

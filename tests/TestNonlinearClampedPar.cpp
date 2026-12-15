@@ -153,6 +153,137 @@ void RunCase(int dim, int order, int type, const std::string& label) {
   Check(RelErr(dr, vKw), 1e-8, label + " tangent is the residual's variation");
 }
 
+// A law whose tangent is not symmetric (SkewedLaw): the solve, by
+// flexible GMRES, against the serial problem's, and the tangent against
+// differences of the residual, either way round.
+void RunSkewed(int dim, int order, int type, const std::string& label) {
+  auto smesh = MakeBody(dim, type, dim == 2 ? 4 : 2);
+  auto bottom = Marker(smesh, 1);
+  auto top = Marker(smesh, TopAttribute(dim));
+  auto fec = H1_FECollection(order, dim);
+  auto material = Material(dim);
+  auto law = SkewedLaw(material.cubic, 0.5);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.04));
+
+  auto sfes = FiniteElementSpace(&smesh, &fec, dim);
+  auto serial = NonlinearClampedProblem(&sfes, law, bottom, traction, top);
+  Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
+  const auto u_ref = L2Norm(serial.Displacement());
+
+  auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
+  auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
+  auto problem = NonlinearClampedProblem(&fes, law, bottom, traction, top);
+  Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
+  Check(RelErr(L2Norm(problem.Displacement()), u_ref), 1e-8, label + " |u|");
+  Check(problem.Iterations() == serial.Iterations() ? 0.0 : 1.0, 0.0,
+        label + " iterations");
+
+  auto zero_vector = Vector(dim);
+  zero_vector = 0.0;
+  auto zero = VectorConstantCoefficient(zero_vector);
+  auto state = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.04, 0.3); });
+  auto v_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 1.1); });
+  auto w_c = VectorFunctionCoefficient(
+      dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+  auto u0 = ParGridFunction(&fes), v = ParGridFunction(&fes),
+       w = ParGridFunction(&fes);
+  u0.ProjectCoefficient(state);
+  v.ProjectCoefficient(v_c);
+  w.ProjectCoefficient(w_c);
+  v.ProjectBdrCoefficient(zero, bottom);
+  w.ProjectBdrCoefficient(zero, bottom);
+
+  auto& u = problem.Displacement();
+  const auto h = 1e-4;
+  auto derivative = [&](const ParGridFunction& direction,
+                        const ParGridFunction& with) {
+    auto at = [&](double step) {
+      u = u0;
+      u.Add(step, direction);
+      auto r = Vector();
+      problem.Residual(r);
+      return Pair(fes, r, with);
+    };
+    return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
+           (12.0 * h);
+  };
+  u = u0;
+  const auto& K = *problem.Tangent().SystemMatrix().As<HypreParMatrix>();
+  auto v_true = Vector(fes.GetTrueVSize()), w_true = Vector(fes.GetTrueVSize());
+  v.GetTrueDofs(v_true);
+  w.GetTrueDofs(w_true);
+  auto Kw = Vector(fes.GetTrueVSize()), Kv = Vector(fes.GetTrueVSize());
+  K.Mult(w_true, Kw);
+  K.Mult(v_true, Kv);
+  const auto vKw = InnerProduct(fes.GetComm(), v_true, Kw);
+  const auto wKv = InnerProduct(fes.GetComm(), w_true, Kv);
+  Check(RelErr(derivative(w, v), vKw), 1e-8,
+        label + " tangent is the residual's variation");
+  Check(RelErr(derivative(v, w), wKv), 1e-8,
+        label + " and its transpose the other way round");
+  Check(std::abs(wKv - vKw) > 1e-2 * std::abs(vKw) ? 0.0 : 1.0, 0.0,
+        label + " the tangent is not symmetric");
+
+  // The law with an energy by conjugate gradients, and the same law
+  // declared without symmetry by flexible GMRES: the same state, in
+  // linear iterations of the same order.
+  auto declared = SkewedLaw(material.cubic, 0.0);
+  auto by_cg =
+      NonlinearClampedProblem(&fes, material.cubic, bottom, traction, top);
+  auto by_gmres = NonlinearClampedProblem(&fes, declared, bottom, traction, top);
+  by_cg.Options().refresh_contraction = 0.0;
+  by_gmres.Options().refresh_contraction = 0.0;
+  Check(by_cg.Solve() && by_gmres.Solve() ? 0.0 : 1.0, 0.0,
+        label + " the law itself, both methods: solves");
+  Check(RelErr(L2Norm(by_gmres.Displacement()), L2Norm(by_cg.Displacement())),
+        1e-9, label + " the law itself: one state by both methods");
+  Check(static_cast<double>(by_gmres.Tangent().TotalIterations()),
+        1.2 * by_cg.Tangent().TotalIterations(),
+        label + " flexible GMRES's iterations against conjugate gradients'");
+}
+
+// Backtracking (NewtonOptions::backtracking) under a traction that
+// whole corrections do not reach: the lengths taken and the state, and
+// the serial problem's.
+void RunBacktracking(const std::string& label) {
+  const auto dim = 2;
+  auto smesh = MakeBody(dim, 0, 8);
+  auto bottom = Marker(smesh, 1);
+  auto top = Marker(smesh, TopAttribute(dim));
+  auto fec = H1_FECollection(2, dim);
+  auto material = Material(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.4));
+
+  auto sfes = FiniteElementSpace(&smesh, &fec, dim);
+  auto serial =
+      NonlinearClampedProblem(&sfes, material.cubic, bottom, traction, top);
+  serial.Options().refresh_contraction = 0.0;
+  serial.Options().backtracking = 8;
+  Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
+
+  auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
+  auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
+  auto problem =
+      NonlinearClampedProblem(&fes, material.cubic, bottom, traction, top);
+  problem.Options().refresh_contraction = 0.0;
+  problem.Options().backtracking = 8;
+  Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
+  Check(RelErr(L2Norm(problem.Displacement()), L2Norm(serial.Displacement())),
+        1e-8, label + " |u|");
+  const auto& lengths = problem.StepLengths();
+  const auto& lengths_ref = serial.StepLengths();
+  Check(lengths.size() == lengths_ref.size() ? 0.0 : 1.0, 0.0,
+        label + " iterations");
+  for (auto k = 0u; k < lengths.size() && k < lengths_ref.size(); k++) {
+    Check(std::abs(lengths[k] - lengths_ref[k]), 0.0,
+          label + " the length of correction " + std::to_string(k + 1));
+  }
+  Check(!lengths.empty() && lengths.front() < 1.0 ? 0.0 : 1.0, 0.0,
+        label + " the first correction is shortened");
+}
+
 // With an affine displacement prescribed on the whole boundary of a
 // homogeneous body, the solution is that displacement.
 void RunAffinePatch(int dim, int order, int type, const std::string& label) {
@@ -264,6 +395,9 @@ int main(int argc, char* argv[]) {
   RunCase(2, 1, 1, "2d-o1-quad");
   RunCase(3, 1, 1, "3d-o1-hex");
   RunCase(3, 2, 0, "3d-o2-tet");
+  RunBacktracking("2d-o2-tri backtracking");
+  RunSkewed(2, 2, 0, "2d-o2-tri no energy");
+  RunSkewed(3, 2, 0, "3d-o2-tet no energy");
   RunAffinePatch(2, 2, 1, "2d-o2-quad patch");
   RunAffinePatch(3, 1, 0, "3d-o1-tet patch");
   RunNoLoad(2, 2, 0, "2d-o2-tri no load");

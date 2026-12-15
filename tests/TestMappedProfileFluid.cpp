@@ -456,10 +456,11 @@ Response Linear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
 
 // The nonlinear class's state under the load. With `soft` the rigid
 // motions of the spec's inner core are soft modes of every linear
-// solve.
+// solve. With `skew` the law has a part of that size with no energy
+// (SkewedLaw), and its tangent is not symmetric.
 Response Nonlinear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
                    const Spec& spec, bool eliminate_border = false,
-                   bool soft = false) {
+                   bool soft = false, real_t skew = 0.0) {
   State s(b, E, map, spec);
   // The law about the image of the mesh: its stress that of the point's
   // image.
@@ -469,7 +470,10 @@ Response Nonlinear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
     pushed = std::make_unique<PushedStress>(b.dim, *s.stress, *map);
     T0 = pushed.get();
   }
-  QuadraticMaterialLaw law(b.dim, s.Xi, T0);
+  QuadraticMaterialLaw quadratic(b.dim, s.Xi, T0);
+  nonlinear_test::SkewedLaw skewed(quadratic, skew);
+  MaterialLaw& law =
+      skew != 0.0 ? static_cast<MaterialLaw&>(skewed) : quadratic;
   NonlinearSelfGravitatingProblem problem(&b.fes_u, &b.fes_zeta, &b.fes_c, E,
                                           law, *s.rho, kG, DtNDegree(b.dim),
                                           map);
@@ -647,6 +651,22 @@ TEST(MappedInnerCore, BothClassesAgreeWithTheShapeInTheNodes) {
             << soft_nonlinear.iterations << " iterations\n";
   EXPECT_LT(RelDiff(soft_nonlinear.u, mapped_nonlinear.u), 1e-6);
   EXPECT_LE(soft_nonlinear.iterations, mapped_nonlinear.iterations);
+
+  // And with a law whose tangent is not symmetric: the soft modes'
+  // correction is then by their stiffness as it is, and the state is
+  // the one found without them.
+  const Response skewed =
+      Nonlinear(p.sphere, *p.E, &p.map, p.spec, false, false, 3.0);
+  const Response skewed_soft =
+      Nonlinear(p.sphere, *p.E, &p.map, p.spec, false, true, 3.0);
+  std::cout << "a law whose tangent is not symmetric, with the soft modes: u "
+               "against the solve without "
+            << RelDiff(skewed_soft.u, skewed.u) << "; against the law with "
+            << "an energy " << RelDiff(skewed.u, mapped_nonlinear.u) << "; "
+            << skewed_soft.iterations << " and " << skewed.iterations
+            << " iterations\n";
+  EXPECT_LT(RelDiff(skewed_soft.u, skewed.u), 1e-6);
+  EXPECT_GT(RelDiff(skewed.u, mapped_nonlinear.u), 1e-2);
 }
 
 // ---------------------------------------------------------------------------
