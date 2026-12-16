@@ -1631,6 +1631,105 @@ TEST(FreeRotation, AnOceanAndIceWithTheRateFree) {
 // beside I Omega whatever the axis (the bulge is small), so it is
 // measured against the spread of the principal moments: turned from the
 // figure's axis by three degrees, the reference is refused.
+// The body turning freely with a mantle that holds a history: the
+// Maxwell law whose unrelaxed tensor is the elastic problem's, on the
+// mapped body. At the reference state of the internal variables the
+// state under the load is the elastic problem's; and at every step of
+// backward Euler the state found turns about its own axis of greatest
+// moment with the reference's angular momentum, by the inertia tensor
+// integrated here, while the rate moves on as the mantle relaxes. The
+// rate's rows are of the inertia, which the law does not enter; here
+// that is run.
+namespace {
+
+struct SpinningWithHistory {
+  ConstantCoefficient mu1, tau1{0.8}, lambda_long, mu_long;
+  IsotropicElasticTensorCoefficient C_long;
+  MaxwellLaw law;
+  StageLaw stage;
+  FunctionCoefficient sigma;
+  QuasiStaticSelfGravitatingProblem problem;
+
+  // `plain` gives the reference: its stress, density and profile.
+  SpinningWithHistory(TwoBodies& p, Spinning& plain, real_t branch)
+      : mu1(branch),
+        lambda_long(p.spec.lambda + 2.0 * branch / 3.0),
+        mu_long(p.spec.mu - branch),
+        C_long(3, lambda_long, mu_long),
+        law(3, C_long, &plain.pushed),
+        stage((law.AddShearBranch(mu1, tau1), law)),
+        sigma(TiltingLoad),
+        problem(&p.sphere.fes_u, &p.sphere.fes_zeta, &p.sphere.fes_c, *p.E,
+                stage, *plain.s.rho, kG, DtNDegree(3), &p.map) {
+    problem.SetRotation(p.spec.AngularVelocity(3));
+    problem.SetProfileFluid({{p.sphere.core, &plain.s.profile}},
+                            plain.s.potential->Potential());
+    problem.SetSurfaceLoad(sigma, p.sphere.surface);
+  }
+};
+
+}  // namespace
+
+TEST(FreeRotation, WithAHistoryTheAngularMomentumIsKeptAtEveryStep) {
+  TwoBodies p(3, OblateSpec());
+  // The elastic problem, at a tolerance that the comparison of the
+  // rates below does not need tighter; the two take the same iterations.
+  Spinning plain(p, true);
+  plain.problem.Options().refresh_contraction = 0.0;
+  plain.problem.Options().rel_tol = 1e-8;
+  ASSERT_TRUE(plain.problem.Solve());
+
+  SpinningWithHistory with(p, plain, 0.4 * p.spec.mu);
+  auto& problem = with.problem;
+  problem.Options().refresh_contraction = 0.0;
+  problem.Options().rel_tol = 1e-8;
+  InternalVariableEvolution evolution(problem, with.stage);
+  Vector alpha;
+  evolution.ReferenceState(alpha);
+  ASSERT_TRUE(evolution.SolveAt(alpha));
+  const real_t unrelaxed_u =
+      RelDiff(problem.Displacement(), plain.problem.Displacement());
+  const real_t unrelaxed_rate =
+      RelDiff(problem.AngularVelocity(), plain.problem.AngularVelocity());
+  std::cout << "at the reference state against the elastic problem: u "
+            << unrelaxed_u << ", the rate " << unrelaxed_rate << "\n";
+  EXPECT_LT(unrelaxed_u, 1e-9);
+  EXPECT_LT(unrelaxed_rate, 1e-10);
+
+  const SurfaceMass load = [&](ElementTransformation& T,
+                               const IntegrationPoint& ip, const Vector&) {
+    return with.sigma.Eval(T, ip);
+  };
+  const real_t h = problem.AngularMomentum();
+  BackwardEulerSolver solver;
+  solver.Init(evolution);
+  real_t t = 0.0;
+  Vector last(problem.AngularVelocity());
+  for (int k = 0; k < 2; k++) {
+    real_t dt = 1.0;
+    solver.Step(alpha, t, dt);
+    ASSERT_EQ(evolution.SolveFailures(), 0);
+    const Vector omega = problem.AngularVelocity();
+    const Measured at_state = Measure(
+        p, plain, problem.Displacement(), problem.Potential(),
+        problem.LevelShifts()(0), omega, problem.RotationCentre(), load);
+    Vector difference(3), along(omega);
+    at_state.inertia.Mult(omega, difference);
+    along *= h / omega.Norml2();
+    difference -= along;
+    Vector moved(omega);
+    moved -= last;
+    std::cout << "t " << t << ": I Omega against h n "
+              << difference.Norml2() / h << ", the rate moved on by "
+              << moved.Norml2() / omega.Norml2() << ", " << problem.Iterations()
+              << " iterations\n";
+    EXPECT_LT(difference.Norml2() / h, 1e-5);
+    // The relaxation is seen by the rotation.
+    EXPECT_GT(moved.Norml2() / omega.Norml2(), 1e-3);
+    last = omega;
+  }
+}
+
 TEST(FreeRotationDeathTest, AReferenceThatIsNotSteadyIsRefused) {
   TwoBodies p(3, OblateSpec());
   State s(p.sphere, *p.E, &p.map, p.spec);

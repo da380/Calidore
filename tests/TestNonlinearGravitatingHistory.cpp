@@ -26,6 +26,9 @@
     fluid's shift with them.
   - The same limits on a body at rest in a turning frame, the
     centrifugal potential applied.
+  - Under a held load the functional at the state falls at every step
+    of backward Euler, with the fluid core, and on a body at rest in a
+    turning frame.
   - Loads in time: after SetTime() the surface load is read again, the
     solve that of a problem made with the load of that time.
   - Orders in time under a load that varies smoothly, against a fine
@@ -277,6 +280,45 @@ TEST(GravitatingHistory, TheTwoElasticLimitsOfATurningBody) {
   EXPECT_LT(last, 1e-6);
   EXPECT_GT(rotation, 1e-3);
   EXPECT_EQ(evolution.SolveFailures(), 0);
+}
+
+// The functional at the state is the stored energy at the stage's
+// internal variables with the potential's, the fluid's and the load's
+// parts, stationary in the potential and the fluid's shift at a solved
+// state. Under a load that is held the steps of backward Euler take it
+// down, from the unrelaxed state on, by less each time.
+TEST(GravitatingHistory, TheFunctionalFallsUnderAHeldLoad) {
+  const int dim = 2;
+  for (const real_t omega2 : {0.0, 0.05}) {
+    HistoryBody b(dim, 2, 0, omega2);
+    FunctionCoefficient sigma([](const Vector& x) { return Load(x, 0.02); });
+    StageLaw stage(b.maxwell);
+    auto p = b.Problem(stage, &sigma);
+    InternalVariableEvolution evolution(*p, stage);
+    Vector alpha;
+    evolution.ReferenceState(alpha);
+    ASSERT_TRUE(evolution.SolveAt(alpha));
+    real_t last = p->Energy(), fall = 0.0;
+    BackwardEulerSolver solver;
+    solver.Init(evolution);
+    real_t t = 0.0;
+    for (int k = 0; k < 4; k++) {
+      real_t dt = 0.5;
+      solver.Step(alpha, t, dt);
+      ASSERT_EQ(evolution.SolveFailures(), 0);
+      const real_t now = p->Energy();
+      std::cout << "omega^2 " << omega2 << ", t " << t
+                << ": the functional changes by " << now - last << "\n";
+      EXPECT_LT(now, last);
+      // Well above the rounding of the functional's value.
+      EXPECT_GT(last - now, 1e-9 * std::abs(now));
+      if (k > 0) {
+        EXPECT_LT(last - now, fall);
+      }
+      fall = last - now;
+      last = now;
+    }
+  }
 }
 
 TEST(GravitatingHistory, LoadsInTime) {

@@ -17,7 +17,9 @@
   is the ocean's lost: the sea level, the ocean's area and the fields
   against the serial problem's; and the same in a frame that turns at a
   given rate, where the water's forms have their parts on the
-  displacement.
+  displacement. And the material Maxwell law in time at a small load:
+  against the serial problem, and against the linear layer in time on
+  the mixed class in parallel.
 */
 
 #include <mpi.h>
@@ -496,6 +498,129 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   }
 }
 
+// The Maxwell law in time on the disc, at a small load, in parallel:
+// against the serial problem, and against the linear layer in time on
+// the mixed class in parallel (see TestRelaxationAgainstLinearLayer.cpp,
+// whose body and moduli these are): two steps of backward Euler under a
+// held load of degrees zero and two.
+void RunRelaxation(const std::string& label) {
+  const double G = 0.3, size = 1e-6, dt = 0.5;
+  const int order = 2, steps = 2;
+  auto pressure = [G](const Vector& x) {
+    return std::max(0.0, std::numbers::pi * G * (1.0 - x * x));
+  };
+  Mesh smesh("../data/disc_buffer_2d.msh", 1, 1);
+  Array<int> body_attr({1}), buffer_attr({2});
+  Vector lo, hi;
+  smesh.GetBoundingBox(lo, hi);
+  const double r_out = hi.Normlinf();
+  H1_FECollection fec(order, 2);
+  ConstantCoefficient rho(1.0), kappa(3.0), mu_long(0.4), mu1(0.6), tau1(1.0);
+  FunctionCoefficient sigma([size](const Vector& x) {
+    const double c = x[1] / x.Norml2();
+    return size * (1.0 + 3.0 * c * c);
+  });
+  FunctionCoefficient p0(pressure);
+  auto C_seismological =
+      IsotropicElasticTensorCoefficient::FromBulkModulus(2, kappa, mu_long);
+  BareElasticTensorCoefficient C_long(2, C_seismological, p0);
+  MatrixFunctionCoefficient T0(2, [pressure](const Vector& x, DenseMatrix& S) {
+    S.SetSize(2);
+    S = 0.0;
+    S(0, 0) = S(1, 1) = -pressure(x);
+  });
+  MaxwellLaw law(2, C_long, &T0);
+  law.AddShearBranch(mu1, tau1);
+
+  // The general class with the law, on spaces of either kind: the size
+  // of the displacement after the steps, the problem left at that state.
+  auto march = [&](QuasiStaticSelfGravitatingProblem& problem,
+                   StageLaw& stage) {
+    problem.Options().refresh_contraction = 0.0;
+    problem.Options().rel_tol = 1e-8;
+    InternalVariableEvolution evolution(problem, stage);
+    Vector alpha;
+    evolution.ReferenceState(alpha);
+    BackwardEulerSolver solver;
+    solver.Init(evolution);
+    double t = 0.0;
+    for (int k = 0; k < steps; k++) {
+      double step = dt;
+      solver.Step(alpha, t, step);
+    }
+    Check(evolution.SolveFailures(), 0.0, label + " solves in time");
+    return L2Norm(problem.Displacement());
+  };
+
+  // Serial reference on every rank.
+  double u_ref = 0.0;
+  {
+    SubMesh body(SubMesh::CreateFromDomain(smesh, body_attr));
+    SubMesh buffer(SubMesh::CreateFromDomain(smesh, buffer_attr));
+    FiniteElementSpace fes_u(&body, &fec, 2), fes_zeta(&smesh, &fec);
+    FiniteElementSpace fes_buffer(&buffer, &fec, 2);
+    auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+    Array<int> surface(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+    StageLaw stage(law);
+    QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                             stage, rho, G, kDtNDegree);
+    serial.SetSurfaceLoad(sigma, surface);
+    u_ref = march(serial, stage);
+  }
+
+  // The general class in parallel.
+  ParMesh pmesh(MPI_COMM_WORLD, smesh);
+  ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, body_attr));
+  ParSubMesh buffer(ParSubMesh::CreateFromDomain(pmesh, buffer_attr));
+  ParFiniteElementSpace fes_u(&body, &fec, 2), fes_zeta(&pmesh, &fec);
+  ParFiniteElementSpace fes_buffer(&buffer, &fec, 2);
+  auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+  Array<int> surface(body.bdr_attributes.Max());
+  surface = 0;
+  surface[body.bdr_attributes.Max() - 1] = 1;
+  StageLaw stage(law);
+  QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                            stage, rho, G, kDtNDegree);
+  problem.SetSurfaceLoad(sigma, surface);
+  Check(problem.IsParallel() ? 0.0 : 1.0, 0.0, label + " parallel spaces");
+  Check(RelErr(march(problem, stage), u_ref), 1e-6, label + " |u| after steps");
+
+  // The linear layer in parallel, on a second copy of the mesh with the
+  // same partition.
+  Mesh smesh2("../data/disc_buffer_2d.msh", 1, 1);
+  ParMesh pmesh2(MPI_COMM_WORLD, smesh2);
+  ParSubMesh body2(ParSubMesh::CreateFromDomain(pmesh2, body_attr));
+  ParFiniteElementSpace fes_u2(&body2, &fec, 2), fes_phi(&pmesh2, &fec);
+  auto rheology = IsotropicMaxwellRheology(
+      2, kappa, mu_long, std::vector<MaxwellBranch>{{&mu1, &tau1}});
+  LinearQuasiStaticMixedSelfGravitatingProblem linear(
+      &fes_u2, &fes_phi, rheology, rho, G, kDtNDegree);
+  linear.SetSurfaceLoad(sigma, surface);
+  linear.SetRelTol(1e-12);
+  ViscoelasticOperator visco(linear);
+  BackwardEulerSolver solver;
+  solver.Init(visco);
+  Vector m(visco.Height());
+  m = 0.0;
+  double t = 0.0;
+  for (int k = 0; k < steps; k++) {
+    double step = dt;
+    solver.Step(m, t, step);
+  }
+  Check(visco.SolveElastic(m, t) ? 0.0 : 1.0, 0.0,
+        label + " the linear layer's solve");
+  ParGridFunction difference(
+      static_cast<ParGridFunction&>(problem.Displacement()));
+  difference -= linear.Displacement();
+  const double apart = L2Norm(difference) / L2Norm(linear.Displacement());
+  if (Mpi::Root()) {
+    std::cout << label << ": the displacements differ by " << apart << "\n";
+  }
+  Check(apart, 5e-4, label + " against the linear layer");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -515,6 +640,8 @@ int main(int argc, char* argv[]) {
     RunOcean("a thin ocean in a turning frame, a rank with the buffer alone",
              true, true);
   }
+
+  RunRelaxation("relaxation against the linear layer");
 
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks

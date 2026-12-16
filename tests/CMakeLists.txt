@@ -504,6 +504,11 @@ target_link_libraries(TestRadialRelaxation PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRadialRelaxation SLOW
     Dims/RadialRelaxation.AHeldLoadStepByStep/*)
 
+add_executable(TestRelaxationAgainstLinearLayer TestRelaxationAgainstLinearLayer.cpp)
+target_link_libraries(TestRelaxationAgainstLinearLayer PRIVATE Calidore gtest_main)
+calidore_discover_tests(TestRelaxationAgainstLinearLayer SLOW
+    RelaxationAgainstTheLinearLayer.TheDifferenceFallsWithTheOrderIn3D)
+
 add_executable(TestNonlinearClamped TestNonlinearClamped.cpp)
 target_link_libraries(TestNonlinearClamped PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearClamped)
@@ -726,6 +731,7 @@ calidore_discover_tests(TestMappedProfileFluid SLOW
     FreeRotation.AnOceanAndIceWithTheRateFree
     FreeRotation.ResidualAndTangentByDifferences
     FreeRotation.WithAThinOceanByDifferences
+    FreeRotation.WithAHistoryTheAngularMomentumIsKeptAtEveryStep
     MappedInnerCore.BothClassesAgreeWithTheShapeInTheNodes
     Dims/MappedProfileFluid.BothClassesAgreeWhenTheBodyRotates/1
     Dims/MappedProfileFluid.TheNonlinearClassAgreesWithTheShapeInTheNodes/1)
