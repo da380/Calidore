@@ -589,6 +589,27 @@ void PowerLawMaxwellLaw::SetPowerLaw(int k, Coefficient& gamma, Coefficient& n,
   power_laws_[k] = {&gamma, &n, &mu0};
 }
 
+namespace {
+
+// The deviator of a d x d matrix in place, its diagonal by differences
+// of the diagonal's entries: exact for a multiple of the identity, where
+// the entries less their mean are not in three dimensions.
+void Deviator(DenseMatrix& M) {
+  const auto dim = M.Height();
+  if (dim == 2) {
+    const auto half = 0.5 * (M(0, 0) - M(1, 1));
+    M(0, 0) = half;
+    M(1, 1) = -half;
+    return;
+  }
+  const auto a = M(0, 0), b = M(1, 1), c = M(2, 2);
+  M(0, 0) = ((a - b) + (a - c)) / 3.0;
+  M(1, 1) = ((b - a) + (b - c)) / 3.0;
+  M(2, 2) = ((c - a) + (c - b)) / 3.0;
+}
+
+}  // namespace
+
 real_t PowerLawMaxwellLaw::SquaredStressNorm(ElementTransformation& T,
                                              const IntegrationPoint& ip,
                                              const Vector& e,
@@ -597,49 +618,71 @@ real_t PowerLawMaxwellLaw::SquaredStressNorm(ElementTransformation& T,
                                              Vector* in_internal) {
   const auto dim = SpaceDim(), ns = StrainSize(), n = NumInternal();
   const auto derivatives = in_strain || in_internal;
-  Energy(T, ip, e, alpha, &s_, derivatives ? &dS_de_ : nullptr,
-         derivatives ? &dS_dalpha_ : nullptr, nullptr);
-  if (!equilibrium_in_norm_ && T0_) {
-    // (Energy() has left the equilibrium stress in t0_.)
-    s_ -= t0_;
+  // The stress less the equilibrium's, which is kept apart from it:
+  // under an equilibrium stress that is large against the rest, their
+  // sum has lost the rest to rounding, and the deviator of the sum the
+  // more. (s^2 as tr(SCSC) - tr(SC)^2 / d from the sum is a difference
+  // of two numbers of the pressure's square.)
+  SamplePoint(T, ip, true, false);
+  s_.SetSize(ns);
+  if (derivatives) {
+    dS_de_.SetSize(ns);
+    dS_dalpha_.SetSize(ns, n);
   }
-  // S and C = 1 + 2 E as matrices.
-  auto S = DenseMatrix(), C = DenseMatrix(), SC = DenseMatrix(dim);
+  detail::maxwell_point::Energy(
+      ns, NumBranches(), C_q_.GetData(), nullptr, point_c_.GetData(),
+      e.GetData(), alpha.GetData(), s_.GetData(),
+      derivatives ? dS_de_.GetData() : nullptr,
+      derivatives ? dS_dalpha_.GetData() : nullptr, nullptr);
+  const auto with_equilibrium = equilibrium_in_norm_ && T0_ != nullptr;
+  // S - T0, E and C = 1 + 2 E as matrices.
+  auto S = DenseMatrix(), E = DenseMatrix(), C = DenseMatrix();
   MandelToMatrix(dim, s_, S);
-  MandelToMatrix(dim, e, C);
+  MandelToMatrix(dim, e, E);
+  C = E;
   C *= 2.0;
   for (auto i = 0; i < dim; i++) {
     C(i, i) += 1.0;
   }
-  Mult(S, C, SC);
-  auto a = real_t{0}, b = real_t{0};
+  // N, the deviator of S C, with S the whole stress in the norm: of
+  // (S - T0) C, and with the equilibrium stress of T0 and of 2 T0 E,
+  // none of them a small difference of large terms.
+  auto N = DenseMatrix(dim);
+  Mult(S, C, N);
+  Deviator(N);
+  if (with_equilibrium) {
+    // (SamplePoint() has left the equilibrium stress in T0_q_.)
+    auto part = DenseMatrix(T0_q_);
+    Deviator(part);
+    N += part;
+    part.SetSize(dim);
+    Mult(T0_q_, E, part);
+    Deviator(part);
+    N.Add(2.0, part);
+    S += T0_q_;
+  }
+  auto q = real_t{0};
   for (auto i = 0; i < dim; i++) {
-    b += SC(i, i);
     for (auto j = 0; j < dim; j++) {
-      a += SC(i, j) * SC(j, i);
+      q += N(i, j) * N(j, i);
     }
   }
   const auto det = C.Det();
-  const auto q = a - b * b / dim;
   if (!derivatives) {
     return q / det;
   }
-  // The gradients of s^2 = q / det C in S at fixed C, and in E at fixed
-  // S (through C, with dC = 2 dE):
-  //   (2 C S C - (2 b / d) C) / det C,
-  //   2 (2 S C S - (2 b / d) S - q C^-1) / det C.
-  auto CSC = DenseMatrix(dim), SCS = DenseMatrix(dim), inverse = DenseMatrix(C);
-  Mult(C, SC, CSC);
-  Mult(SC, S, SCS);
+  // The gradients of s^2 = q / det C, q = tr(N N), in S at fixed C and
+  // in E at fixed S (through C, with dC = 2 dE):
+  //   2 C N / det C,    2 (2 N S - q C^-1) / det C.
+  auto CN = DenseMatrix(dim), NS = DenseMatrix(dim), inverse = DenseMatrix(C);
+  Mult(C, N, CN);
+  Mult(N, S, NS);
   inverse.Invert();
   auto in_S = DenseMatrix(dim), in_E = DenseMatrix(dim);
   for (auto i = 0; i < dim; i++) {
     for (auto j = 0; j < dim; j++) {
-      in_S(i, j) = (2.0 * CSC(i, j) - 2.0 * b / dim * C(i, j)) / det;
-      in_E(i, j) = 2.0 *
-                   (2.0 * SCS(i, j) - 2.0 * b / dim * S(i, j) -
-                    q * inverse(i, j)) /
-                   det;
+      in_S(i, j) = 2.0 * CN(i, j) / det;
+      in_E(i, j) = 2.0 * (2.0 * NS(i, j) - q * inverse(i, j)) / det;
     }
   }
   MatrixToMandel(in_S, g_s_);

@@ -32,6 +32,11 @@
     Euler: first order against the closed form for the Maxwell law, and
     against a fine integration for the other.
   - The Maxwell law dissipates.
+  - A stage's solve stops at a floor of rounding in the rate, shown by
+    a law with a noise put in; and the power law under an equilibrium
+    stress has no such floor: its stage meets its tolerance at every
+    pressure, and its norm is linear in a small strain down to 1e-10 of
+    the pressure.
   - A law at every point at once (MaterialLaw::EvaluateAtPoints(),
     InternalVariableLaw::StageAtPoints(), RateAtPoints(),
     ReferenceStateAtPoints()): the fields are the values at each point,
@@ -1062,7 +1067,104 @@ TEST(InternalVariableLawAtPoints, AStageThatFailsIsCounted) {
             expected);
 }
 
+namespace {
+
+// A law whose rate carries a noise that does not fall, of one size and
+// a sign that turns at each evaluation: the solution of its stage is
+// known to the noise and no better, and the corrections of Newton's
+// method go on at the noise's size. One internal variable, following
+// the strain's first component.
+class NoisyLaw : public InternalVariableLaw {
+ public:
+  NoisyLaw(int dim, real_t noise)
+      : InternalVariableLaw(dim, 1), noise_(noise) {}
+  void ReferenceState(ElementTransformation&, const IntegrationPoint&,
+                      Vector& alpha) override {
+    alpha.SetSize(1);
+    alpha = 0.0;
+  }
+  real_t Energy(ElementTransformation&, const IntegrationPoint&,
+                const Vector& e, const Vector&, Vector* S, DenseMatrix* dS_de,
+                DenseMatrix* dS_dalpha, Vector* dW_dalpha) override {
+    const auto ns = StrainSize();
+    if (S) {
+      *S = e;
+    }
+    if (dS_de) {
+      dS_de->SetSize(ns);
+      *dS_de = 0.0;
+      for (auto i = 0; i < ns; i++) {
+        (*dS_de)(i, i) = 1.0;
+      }
+    }
+    if (dS_dalpha) {
+      dS_dalpha->SetSize(ns, 1);
+      *dS_dalpha = 0.0;
+    }
+    if (dW_dalpha) {
+      dW_dalpha->SetSize(1);
+      *dW_dalpha = 0.0;
+    }
+    return 0.5 * (e * e);
+  }
+  void Rate(ElementTransformation&, const IntegrationPoint&, const Vector& e,
+            const Vector& alpha, Vector& rate, DenseMatrix* drate_de,
+            DenseMatrix* drate_dalpha) override {
+    const auto tau = 0.8;
+    rate.SetSize(1);
+    rate[0] = (e[0] - alpha[0]) / tau + (calls_++ % 2 ? noise_ : -noise_);
+    if (drate_de) {
+      drate_de->SetSize(1, StrainSize());
+      *drate_de = 0.0;
+      (*drate_de)(0, 0) = 1.0 / tau;
+    }
+    if (drate_dalpha) {
+      drate_dalpha->SetSize(1);
+      (*drate_dalpha)(0, 0) = -1.0 / tau;
+    }
+  }
+
+ private:
+  real_t noise_;
+  int calls_ = 0;
+};
+
+}  // namespace
+
+// The floor of rounding in a stage's solve (StageOptions::floor_tol): a
+// rate with a noise above the tolerance and below the floor's rule
+// stops the solve as converged, at the solution to the noise; without
+// the rule the solve runs out its iterations.
 TEST(InternalVariableLawFloor, AStageStopsAtTheFloorOfRounding) {
+  const auto dim = 2;
+  auto points = Points(dim);
+  auto at = points.Point(0, 0);
+  auto law = NoisyLaw(dim, 5e-14);
+  const auto e = Tensor(dim, 1e-3, 0.4);
+  auto start = Vector(1);
+  start = 0.0;
+  const auto h = 0.25;
+  auto alpha = Vector();
+  const auto iterations = SolveStage(law, *at.T, at.ip, e, start, h, alpha);
+  ASSERT_GE(iterations, 0);
+  EXPECT_LE(iterations, 6);
+  // The stage without the noise: alpha = (h / tau) e / (1 + h / tau).
+  const auto exact = (h / 0.8) * e[0] / (1.0 + h / 0.8);
+  EXPECT_NEAR(alpha[0], exact, 1e-9 * std::abs(exact));
+  EXPECT_GT(std::abs(alpha[0] - exact), 1e-12 * std::abs(exact));
+  auto strict = StageOptions();
+  strict.floor_tol = 0.0;
+  EXPECT_LT(SolveStage(law, *at.T, at.ip, e, start, h, alpha, nullptr, strict),
+            0);
+}
+
+// The power law under an equilibrium stress, at pressures up to half
+// the shear modulus: the stage's solve meets its tolerance at every
+// one, with the floor's rule off. (The norm of the stress is formed
+// with the equilibrium stress apart from the rest; formed from their
+// sum it lost digits by the pressure's square, and the solve stalled
+// at some pressures.)
+TEST(InternalVariableLawPreStress, AStageMeetsItsToleranceAtEveryPressure) {
   const auto dim = 2;
   auto points = Points(dim);
   auto at = points.Point(0, 0);
@@ -1093,8 +1195,7 @@ TEST(InternalVariableLawFloor, AStageStopsAtTheFloorOfRounding) {
     auto left = Vector(alpha);
     left -= start;
     left.Add(-h, rate);
-    EXPECT_LT(left.Normlinf(), 1e-11 * alpha.Normlinf());
-    // With the floor's rule off the tolerance alone is not always met.
+    EXPECT_LT(left.Normlinf(), 1e-13 * alpha.Normlinf());
     auto strict = StageOptions();
     strict.floor_tol = 0.0;
     if (SolveStage(law, *at.T, at.ip, e, start, h, alpha, nullptr, strict) <
@@ -1102,7 +1203,56 @@ TEST(InternalVariableLawFloor, AStageStopsAtTheFloorOfRounding) {
       beyond_tolerance++;
     }
   }
-  EXPECT_GT(beyond_tolerance, 0);
+  EXPECT_EQ(beyond_tolerance, 0);
+}
+
+// The norm of the power law at strains small against the equilibrium
+// stress: it is linear in the strain to first order, with the modulus
+// of small motions where the equilibrium stress is in the norm (the
+// bare shear modulus less the pressure) and the bare one where it is
+// not, and it stays so down to strains of 1e-10 of the pressure.
+TEST_P(InternalVariableLawTest, ThePowerLawsNormAtSmallStrains) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto at = points.Point(0, 0);
+  const auto pressure = 4.0, shear = 8.0, branch = 4.0;
+  auto lambda = ConstantCoefficient(16.0), mu = ConstantCoefficient(shear);
+  auto mu1 = ConstantCoefficient(branch), tau = ConstantCoefficient(0.8);
+  auto gamma = ConstantCoefficient(1.0), n = ConstantCoefficient(3.0);
+  auto mu0 = ConstantCoefficient(0.1);
+  auto C = IsotropicElasticTensorCoefficient(dim, lambda, mu);
+  auto stress = DenseMatrix(dim);
+  stress = 0.0;
+  for (auto i = 0; i < dim; i++) {
+    stress(i, i) = -pressure;
+  }
+  auto T0 = MatrixConstantCoefficient(stress);
+  auto law = PowerLawMaxwellLaw(dim, C, &T0);
+  law.AddShearBranch(mu1, tau);
+  law.SetPowerLaw(0, gamma, n, mu0);
+  const auto ns = law.StrainSize();
+  const auto direction = Tensor(dim, 1.0, 0.4);
+  auto alpha = Vector(ns);
+  alpha = 0.0;
+  // The size of the direction's deviator, as a tensor.
+  auto P = DenseMatrix();
+  SymmetricTensorBasis::DeviatoricProjector(dim, P);
+  auto deviator = Vector(ns);
+  P.Mult(direction, deviator);
+  const auto size = deviator.Norml2();
+  for (const auto in_norm : {true, false}) {
+    law.SetEquilibriumStressInNorm(in_norm);
+    const auto modulus =
+        2.0 * (shear + branch - (in_norm ? pressure : 0.0)) * size;
+    for (const auto scale : {1e-4, 1e-6, 1e-8, 1e-10}) {
+      auto e = Vector(direction);
+      e *= scale;
+      const auto s = law.StressNorm(*at.T, at.ip, e, alpha);
+      // To first order, the next being of the order of the strain.
+      EXPECT_NEAR(s / scale, modulus, 50.0 * scale * modulus + 1e-9 * modulus)
+          << "at a strain of " << scale << (in_norm ? ", in the norm" : "");
+    }
+  }
 }
 
 namespace {

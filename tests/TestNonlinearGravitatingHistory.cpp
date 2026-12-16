@@ -35,6 +35,8 @@
     and internal variables; at the points the law is asked once a point
     at a state; a stage that does not converge at a point fails the
     solve.
+  - The power law at loads of GIA's size on the body under its own
+    pressure: steps in time go through.
   - Loads in time: after SetTime() the surface load is read again, the
     solve that of a problem made with the load of that time.
   - Orders in time under a load that varies smoothly, against a fine
@@ -506,6 +508,36 @@ TEST(GravitatingLawAtPoints, AStageThatFailsFailsTheSolve) {
   p->Potential() = p->ReferencePotential();
   p->LevelShifts() = 0.0;
   EXPECT_TRUE(p->Solve());
+}
+
+// The power law at loads of the size of GIA's, on the body under its
+// own pressure: steps in time go through, the relaxation times set by a
+// stress of the load's size. (With the stress's norm formed from the
+// whole stress the stage's solve stalled at such loads.)
+TEST(GravitatingHistory, ThePowerLawAtSmallLoads) {
+  const int dim = 2;
+  for (const real_t size : {1e-4, 1e-6}) {
+    HistoryBody b(dim, 2);
+    b.mu0.constant = 5.0 * size;
+    FunctionCoefficient sigma(
+        [size](const Vector& x) { return Load(x, size); });
+    StageLaw stage(b.with_power);
+    auto p = b.Problem(stage, &sigma);
+    // (Above the floor of rounding of Newton's method at these loads.)
+    p->Options().rel_tol = 1e-8;
+    InternalVariableEvolution evolution(*p, stage);
+    evolution.SetAbortOnSolveFailure(false);
+    Vector alpha;
+    evolution.ReferenceState(alpha);
+    BackwardEulerSolver solver;
+    solver.Init(evolution);
+    real_t t = 0.0, dt = 0.5;
+    solver.Step(alpha, t, dt);
+    EXPECT_EQ(evolution.SolveFailures(), 0) << "at a load of " << size;
+    // The internal variables have moved, by the load's order.
+    EXPECT_GT(alpha.Normlinf(), 0.05 * size);
+    EXPECT_LT(alpha.Normlinf(), 5.0 * size);
+  }
 }
 
 TEST(GravitatingHistory, LoadsInTime) {
