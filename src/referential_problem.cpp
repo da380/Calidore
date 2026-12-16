@@ -1960,26 +1960,29 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupRigidModes() {
   }
   auto gf = detail::MakeGridFunction(fes_);
   Vector t;
-  auto add = [&](VectorCoefficient& c) {
+  rigid_motions_.clear();
+  auto add = [&](VectorCoefficient& c, int kind, int axis) {
     gf->ProjectCoefficient(c);
     gf->GetTrueDofs(t);
-    projector_u_->Add(t);
+    if (projector_u_->Add(t)) {
+      rigid_motions_.push_back({t, kind, axis});
+    }
   };
   for (int c = 0; c < dim_; c++) {
     Vector e(dim_);
     e = 0.0;
     e[c] = 1.0;
     VectorConstantCoefficient tc(e);
-    add(tc);
+    add(tc, 0, c);
   }
   auto& map = *ref_rheology_->EquilibriumMapping();
   if (dim_ == 2) {
     MappedRotation rot(map, 2);
-    add(rot);
+    add(rot, 1, 2);
   } else {
     for (int c = 0; c < 3; c++) {
       MappedRotation rot(map, c);
-      add(rot);
+      add(rot, 1, c);
     }
   }
 
@@ -1998,17 +2001,44 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupRigidModes() {
   offsets_[1] = fes_->GetTrueVSize();
   offsets_[2] = fes_zeta_->GetTrueVSize();
   offsets_.PartialSum();
+  ResetBlockProjector(false);
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::ResetBlockProjector(
+    bool pairs) {
+  projector_block_->Clear();
   BlockVector n(offsets_);
-  for (int i = 0; i < projector_u_->Size(); i++) {
-    n.GetBlock(0) = projector_u_->Basis(i);
-    n.GetBlock(1) = 0.0;
-    projector_block_->Add(n);
+  if (pairs) {
+    // The potential's constant of two dimensions first, so that it
+    // stays a vector with no displacement: the pairs are made
+    // orthogonal to it, and the rule for the representative
+    // (ProjectedSolver::SetGauge, on the vectors with a displacement)
+    // then has the pairs alone, as many as the rigid motions.
+    if (dim_ == 2) {
+      n.GetBlock(0) = 0.0;
+      n.GetBlock(1) = ones_;
+      projector_block_->Add(n);
+    }
+    // The rigid motions with their parts in the potential, orthonormal
+    // as pairs.
+    for (size_t j = 0; j < rigid_motions_.size(); j++) {
+      n.GetBlock(0) = rigid_motions_[j].u;
+      n.GetBlock(1) = rigid_partner_[j];
+      projector_block_->Add(n);
+    }
+  } else {
+    for (int i = 0; i < projector_u_->Size(); i++) {
+      n.GetBlock(0) = projector_u_->Basis(i);
+      n.GetBlock(1) = 0.0;
+      projector_block_->Add(n);
+    }
+    if (dim_ == 2) {
+      n.GetBlock(0) = 0.0;
+      n.GetBlock(1) = ones_;
+      projector_block_->Add(n);
+    }
   }
-  if (dim_ == 2) {
-    n.GetBlock(0) = 0.0;
-    n.GetBlock(1) = ones_;
-    projector_block_->Add(n);
-  }
+  block_projector_pairs_ = pairs;
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::AddRegionRotations(
@@ -2034,8 +2064,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AddRegionRotations(
     }
   }
   auto gf = detail::MakeGridFunction(fes_);
-  BlockVector n(offsets_);
-  auto add = [&](VectorCoefficient& c) {
+  auto add = [&](VectorCoefficient& c, int axis) {
     gf->ProjectCoefficient(c);
     for (int i = 0; i < in_region.Size(); i++) {
       if (!in_region[i]) {
@@ -2045,23 +2074,22 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::AddRegionRotations(
     Vector t;
     gf->GetTrueDofs(t);
     if (projector_u_->Add(t)) {
-      // The same vector as the displacement's projector now holds it
-      // (orthonormal to the others), with no potential partner.
-      n.GetBlock(0) = projector_u_->Basis(projector_u_->Size() - 1);
-      n.GetBlock(1) = 0.0;
-      projector_block_->Add(n);
+      rigid_motions_.push_back({t, 2, axis});
     }
   };
   auto& map = *ref_rheology_->EquilibriumMapping();
   if (dim_ == 2) {
     MappedRotation rot(map, 2);
-    add(rot);
+    add(rot, 2);
   } else {
     for (int c = 0; c < 3; c++) {
       MappedRotation rot(map, c);
-      add(rot);
+      add(rot, c);
     }
   }
+  // The block projector with them (on the displacements alone; the
+  // pairs, where they are projected, are made again at the next solve).
+  ResetBlockProjector(false);
   MarkOperatorDirty();
 }
 
@@ -2589,6 +2617,10 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::
 Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
     const Array<int>& solid_attributes) {
   MFEM_VERIFY(spin_enabled_, "SpinSolutionToFrame: SetSpin first.");
+  // The solution before the move: the move is a null vector, with a
+  // part in the potential that is made below from what it changes.
+  Vector u_before, rate_before(spin_omega_), centre_before(spin_centre_);
+  u_->GetTrueDofs(u_before);
   Mesh* body = fes_->GetMesh();
   Array<int> marker(body->attributes.Max());
   marker = 0;
@@ -2680,7 +2712,33 @@ Vector LinearQuasiStaticReferentialSelfGravitatingProblem::SpinSolutionToFrame(
     VectorConstantCoefficient translation(shift);
     rotation->ProjectCoefficient(translation);
     *u_ += *rotation;
+    // (The centre across the axis alone: along it the point is held,
+    // and a translation along the axis is a null vector without it.)
+    const Vector& rate = spin_psi_->AngularVelocity();
     spin_centre_ += shift;
+    spin_centre_.Add(-(shift * rate) / (rate * rate), rate);
+  }
+  // The potential's part of the move: where the continuation of the
+  // displacement does not move rigidly with the body (the buffer, a
+  // fluid's cavity) the potential changes with it. By the potential's
+  // row, with the rate's columns on the rate's and the centre's change.
+  {
+    BuildSpinBorder();
+    Vector du;
+    u_->GetTrueDofs(du);
+    du -= u_before;
+    Vector row(fes_zeta_->GetTrueVSize());
+    row = 0.0;
+    for (int k = 0; k < 3; k++) {
+      row.Add(spin_omega_(k) - rate_before(k), spin_col_z_[k]);
+      if (spin_free_centre_) {
+        row.Add(spin_centre_(k) - centre_before(k), spin_col_z_[3 + k]);
+      }
+    }
+    Vector dzeta;
+    PotentialPartner(du, &row, dzeta);
+    Zeta_true_ += dzeta;
+    DistributePotential(Zeta_true_);
   }
   return theta;
 }
@@ -5246,6 +5304,11 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetupSolver(OperatorHan
   {
     minres_ = MakeBlockKrylov();
   }
+  if (block_projector_pairs_) {
+    // The pairs are of the operator before: back to the displacements
+    // alone, until the next solve makes this operator's.
+    ResetBlockProjector(false);
+  }
   projected_op_ =
       std::make_unique<ProjectedOperator>(*block_op_, *projector_block_);
   minres_->SetOperator(*projected_op_);
@@ -5505,6 +5568,10 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   ProjectedSolver projected(*projector_block_);
   projected.SetSolver(*krylov);
   projected.iterative_mode = true;
+  if (block_projector_pairs_) {
+    // The representative without a rigid displacement, by pairs.
+    projected.SetGauge(disp_gauge_block_.get());
+  }
 
   bool ok = true;
   if (!SetBlockKrylovTolerance(*krylov, *projected_prec_, *B_block_)) {
@@ -5518,7 +5585,9 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
     outer_its_ = krylov->GetNumIterations();
     NoteIterations(outer_its_);
     X = X_block_->GetBlock(0);
-    projector_u_->Project(X);
+    if (!block_projector_pairs_) {
+      projector_u_->Project(X);
+    }
     Zeta_true_ = X_block_->GetBlock(1);
   }
   // y = D^{-1} (r - B^T x).
@@ -5541,6 +5610,7 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
 
 bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveLinearSystem(const Vector& B,
                                                             Vector& X) {
+  EnsureRigidPairs();
   if (!sea_enabled_ && !rot_enabled_ && !level_enabled_ &&
       !profile_enabled_ && !spin_enabled_) {
     return SolveUnbordered(B, X);
@@ -5767,10 +5837,13 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::SolveUnbordered(const V
     }
     NoteIterations(outer_its_);
     X = X_block_->GetBlock(0);
-    if (!tisserand_gauge_) {
+    if (!tisserand_gauge_ && !block_projector_pairs_) {
       // Clean the rigid drift Euclidean-wise. With the Tisserand gauge
       // the block solver already chose the mass-weighted representative
-      // (SetupSolver); a Euclidean re-projection would overwrite it.
+      // (SetupSolver); a Euclidean re-projection would overwrite it. And
+      // with the pairs projected the block solver has taken pairs out to
+      // the same end (EnsureRigidPairs): the displacement alone taken
+      // out here would leave the potential's part behind.
       projector_u_->Project(X);
     }
     Zeta_true_ = X_block_->GetBlock(1);
@@ -5789,6 +5862,268 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::DistributePotential(
 
 // ---------------------------------------------------------------------------
 // Diagnostics
+
+// ---------------------------------------------------------------------------
+// The potential's part of a rigid motion
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::PotentialPartner(
+    const Vector& u_true, const Vector* row, Vector& zeta_true) {
+  EnsureOperator();
+  const Operator& A_zu = block_op_->GetBlock(1, 0);
+  const Operator& A_zz = block_op_->GetBlock(1, 1);
+  const int nz = A_zz.Height();
+  MFEM_VERIFY(u_true.Size() == A_zu.Width() && (!row || row->Size() == nz),
+              "PotentialPartner: a displacement on true dofs, and a row of "
+              "the potential's size.");
+  Vector rhs(nz), scaled(nz);
+  A_zu.Mult(u_true, rhs);
+  if (row) {
+    rhs += *row;
+  }
+  rhs.Neg();
+  const bool warm = zeta_true.Size() == nz;
+  if (!warm) {
+    zeta_true.SetSize(nz);
+    zeta_true = 0.0;
+  }
+  // Where the constant is null for the row (two dimensions, with nothing
+  // in the row that sees the potential's value) the solve is off it on
+  // both sides, as the class's own solve of the potential is.
+  bool off_constant = false;
+  if (dim_ == 2) {
+    Vector on_constant(nz), probe(nz);
+    A_zz.Mult(ones_, on_constant);
+    A_zz.Mult(rhs, probe);
+    off_constant = Dot(on_constant, on_constant) * Dot(rhs, rhs) <=
+                   1e-16 * Dot(probe, probe) * Dot(ones_, ones_);
+  }
+  if (off_constant) {
+    projector_c_->Project(rhs);
+  }
+  // The tolerance is of the load, in the norm the method stops in (the
+  // preconditioned residual's), whatever the start.
+  prec_zeta_->Mult(rhs, scaled);
+  const real_t size = std::sqrt(Dot(scaled, scaled));
+  partner_iterations_ = 0;
+  if (!(size > 0.0)) {
+    zeta_true = 0.0;
+    return;
+  }
+  std::unique_ptr<GMRESSolver> solver;
+#ifdef MFEM_USE_MPI
+  if (pfes_zeta_) {
+    solver = std::make_unique<GMRESSolver>(pfes_zeta_->GetComm());
+  } else
+#endif
+  {
+    solver = std::make_unique<GMRESSolver>();
+  }
+  // (By GMRES: with a fluid's or the water's term the block is not
+  // definite.)
+  std::unique_ptr<ProjectedOperator> projected_operator;
+  std::unique_ptr<ProjectedSolver> projected_preconditioner;
+  if (off_constant) {
+    projected_operator =
+        std::make_unique<ProjectedOperator>(A_zz, *projector_c_);
+    projected_preconditioner = std::make_unique<ProjectedSolver>(*projector_c_);
+    projected_preconditioner->SetSolver(*prec_zeta_);
+    solver->SetOperator(*projected_operator);
+    solver->SetPreconditioner(*projected_preconditioner);
+    if (warm) {
+      projector_c_->Project(zeta_true);
+    }
+  } else {
+    solver->SetOperator(A_zz);
+    solver->SetPreconditioner(*prec_zeta_);
+  }
+  solver->SetKDim(200);
+  solver->SetRelTol(0.0);
+  solver->SetAbsTol(1e-11 * size);
+  solver->SetMaxIter(2000);
+  solver->SetPrintLevel(-1);
+  solver->iterative_mode = warm;
+  solver->Mult(rhs, zeta_true);
+  MFEM_VERIFY(solver->GetConverged(),
+              "PotentialPartner: the solve of the potential's row did not "
+              "converge.");
+  partner_iterations_ = solver->GetNumIterations();
+  if (off_constant) {
+    projector_c_->Project(zeta_true);
+  }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::RigidBorderPart(
+    int j, Vector& n) const {
+  n.SetSize(0);
+  if (!spin_enabled_) {
+    return;
+  }
+  const auto& motion = rigid_motions_[j];
+  n.SetSize(spin_free_centre_ ? 6 : 3);
+  n = 0.0;
+  Vector axis(3), turned(3);
+  axis = 0.0;
+  axis(motion.axis) = 1.0;
+  if (motion.kind == 1) {
+    // A rotation turns the rate and the centre with the body. (In the
+    // usual theory's form, with the moments given, the model does not
+    // turn and the rate has no part.)
+    if (spin_moments_.Size() == 0) {
+      axis.cross3D(spin_psi_->AngularVelocity(), turned);
+      for (int k = 0; k < 3; k++) {
+        n(k) = turned(k);
+      }
+    }
+    if (spin_free_centre_) {
+      axis.cross3D(spin_psi_->Centre(), turned);
+      for (int k = 0; k < 3; k++) {
+        n(3 + k) = turned(k);
+      }
+    }
+  } else if (motion.kind == 0 && spin_free_centre_) {
+    // A translation carries the point the axis passes through, across
+    // the axis: along it the point is held, and the translation is null
+    // without it.
+    const Vector& rate = spin_psi_->AngularVelocity();
+    const real_t along = rate(motion.axis) / (rate * rate);
+    for (int k = 0; k < 3; k++) {
+      n(3 + k) = axis(k) - along * rate(k);
+    }
+  }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    ComputeRigidPartners() {
+  EnsureOperator();
+  const size_t count = rigid_motions_.size();
+  if (rigid_partner_version_ == OperatorVersion() &&
+      rigid_partner_.size() == count && rigid_border_.size() == count) {
+    return;
+  }
+  MFEM_VERIFY(!rot_enabled_,
+              "The potential's part of a rigid motion is not built with the "
+              "older rotation borders (SetRotation).");
+  if (spin_enabled_) {
+    BuildSpinBorder();
+  }
+  const int nz = fes_zeta_->GetTrueVSize();
+  // (What is there of the parts before is the start of each solve.)
+  rigid_partner_.resize(count);
+  rigid_border_.resize(count);
+  partner_iterations_total_ = 0;
+  Vector row(nz);
+  for (size_t j = 0; j < count; j++) {
+    RigidBorderPart(static_cast<int>(j), rigid_border_[j]);
+    const Vector& n = rigid_border_[j];
+    row = 0.0;
+    for (int k = 0; k < n.Size(); k++) {
+      row.Add(n(k), spin_col_z_[k]);
+    }
+    PotentialPartner(rigid_motions_[j].u, n.Size() > 0 ? &row : nullptr,
+                     rigid_partner_[j]);
+    partner_iterations_total_ += partner_iterations_;
+  }
+  rigid_partner_version_ = OperatorVersion();
+}
+
+const Vector&
+LinearQuasiStaticReferentialSelfGravitatingProblem::RigidMotionBorder(int j) {
+  ComputeRigidPartners();
+  return rigid_border_[j];
+}
+
+const Vector&
+LinearQuasiStaticReferentialSelfGravitatingProblem::RigidMotionPartner(int j) {
+  ComputeRigidPartners();
+  return rigid_partner_[j];
+}
+
+const std::vector<Vector>&
+LinearQuasiStaticReferentialSelfGravitatingProblem::RigidMotionPartners() {
+  ComputeRigidPartners();
+  return rigid_partner_;
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::SetRigidPartners(
+    bool on) {
+  if (on == rigid_partners_) {
+    return;
+  }
+  rigid_partners_ = on;
+  if (!on && block_projector_pairs_) {
+    ResetBlockProjector(false);
+  }
+  // (What was solved for the operator with the other projector, the
+  // borders' columns among it, is not to be used again.)
+  MarkOperatorDirty();
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::EnsureRigidPairs() {
+  if (!rigid_partners_ ||
+      (block_projector_pairs_ && rigid_pairs_version_ == OperatorVersion())) {
+    return;
+  }
+  MFEM_VERIFY(soft_u_.empty(),
+              "SetRigidPartners: not built with deflated soft modes "
+              "(AddSoftRegionMotions).");
+  ComputeRigidPartners();
+  ResetBlockProjector(true);
+  rigid_pairs_version_ = OperatorVersion();
+  // The representative: the weighted one of the Tisserand gauge, or the
+  // one whose displacement has no rigid part, each reached by taking
+  // pairs out (ProjectedSolver::SetGauge, on the pairs now).
+  if (tisserand_gauge_) {
+    projected_->SetGauge(rot_gauge_block_.get());
+  } else {
+    if (!disp_gauge_block_) {
+      disp_identity_ = std::make_unique<IdentityOperator>(fes_->GetTrueVSize());
+      disp_gauge_block_ = std::make_unique<BlockOperator>(offsets_);
+      disp_gauge_block_->SetBlock(0, 0, disp_identity_.get());
+    }
+    projected_->SetGauge(disp_gauge_block_.get());
+  }
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::RigidMotionResidual(
+    int j, real_t& alone, real_t& with_partner) {
+  ComputeRigidPartners();
+  real_t a_max = 0.0;
+#ifdef MFEM_USE_MPI
+  if (pfes_) {
+    auto* hyp = A_.As<HypreParMatrix>();
+    SparseMatrix diag, offd;
+    HYPRE_BigInt* cmap = nullptr;
+    hyp->GetDiag(diag);
+    hyp->GetOffd(offd, cmap);
+    real_t local = std::max(diag.MaxNorm(), offd.MaxNorm());
+    MPI_Allreduce(&local, &a_max, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX,
+                  pfes_->GetComm());
+  } else
+#endif
+  {
+    a_max = A_.As<SparseMatrix>()->MaxNorm();
+  }
+  const Vector& u = rigid_motions_[j].u;
+  const Vector& border = rigid_border_[j];
+  const real_t scale = a_max * std::sqrt(Dot(u, u));
+  BlockVector n(offsets_), r(offsets_);
+  const auto value = [&](const Vector* zeta) {
+    n.GetBlock(0) = u;
+    if (zeta) {
+      n.GetBlock(1) = *zeta;
+    } else {
+      n.GetBlock(1) = 0.0;
+    }
+    block_op_->Mult(n, r);
+    for (int k = 0; k < border.Size(); k++) {
+      r.GetBlock(0).Add(border(k), spin_col_u_[k]);
+      r.GetBlock(1).Add(border(k), spin_col_z_[k]);
+    }
+    return std::sqrt(Dot(r, r)) / scale;
+  };
+  alone = value(nullptr);
+  with_partner = value(&rigid_partner_[j]);
+}
 
 real_t LinearQuasiStaticReferentialSelfGravitatingProblem::NullPairResidual(
     const Vector& u_true) {
@@ -7573,6 +7908,8 @@ void LinearQuasiStaticReferentialSelfGravitatingSlipProblem::SetupSolver(Operato
 
 bool LinearQuasiStaticReferentialSelfGravitatingSlipProblem::SolveLinearSystem(
     const Vector& B, Vector& X) {
+  MFEM_VERIFY(!RigidPartners(),
+              "SetRigidPartners: not built for the slip class.");
   if (broken_zeta_) {
     return SolveLinearSystemBroken(B, X);
   }

@@ -19,7 +19,9 @@
   given rate, where the water's forms have their parts on the
   displacement. And the material Maxwell law in time at a small load:
   against the serial problem, and against the linear layer in time on
-  the mixed class in parallel.
+  the mixed class in parallel. And the rigid motions' parts in the
+  potential (SetRigidPartners()): the tangent on each rigid motion with
+  and without its part, and a solve with the pairs projected.
 */
 
 #include <mpi.h>
@@ -498,6 +500,83 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   }
 }
 
+// The rigid motions' parts in the potential in parallel
+// (SetRigidPartners()): how near null each rigid motion of the tangent
+// is alone and with its part, and a solve with the pairs projected,
+// against the serial problem's.
+void RunPartners(const std::string& label) {
+  Mesh smesh("../data/disc_buffer_2d.msh", 1, 1);
+  Array<int> body_attr({1}), buffer_attr({2});
+  Vector lo, hi;
+  smesh.GetBoundingBox(lo, hi);
+  const double r_out = hi.Normlinf();
+  H1_FECollection fec(2, 2);
+  Laws laws;
+  FunctionCoefficient sigma(Load);
+
+  double u_ref = 0.0;
+  std::vector<double> alone_ref, pair_ref;
+  {
+    SubMesh body(SubMesh::CreateFromDomain(smesh, body_attr));
+    SubMesh buffer(SubMesh::CreateFromDomain(smesh, buffer_attr));
+    FiniteElementSpace fes_u(&body, &fec, 2), fes_zeta(&smesh, &fec);
+    FiniteElementSpace fes_buffer(&buffer, &fec, 2);
+    auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+    Array<int> surface(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+    QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                             laws.cubic, laws.rho, kG,
+                                             kDtNDegree);
+    serial.SetSurfaceLoad(sigma, surface);
+    serial.Options().refresh_contraction = 0.0;
+    serial.SetRigidPartners(true);
+    Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
+    u_ref = L2Norm(serial.Displacement());
+    auto& tangent = serial.Tangent();
+    for (int j = 0; j < tangent.NumRigidMotions(); j++) {
+      double alone, pair;
+      tangent.RigidMotionResidual(j, alone, pair);
+      alone_ref.push_back(alone);
+      pair_ref.push_back(pair);
+    }
+  }
+
+  ParMesh pmesh(MPI_COMM_WORLD, smesh);
+  ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, body_attr));
+  ParSubMesh buffer(ParSubMesh::CreateFromDomain(pmesh, buffer_attr));
+  ParFiniteElementSpace fes_u(&body, &fec, 2), fes_zeta(&pmesh, &fec);
+  ParFiniteElementSpace fes_buffer(&buffer, &fec, 2);
+  auto E = NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, r_out);
+  Array<int> surface(body.bdr_attributes.Max());
+  surface = 0;
+  surface[body.bdr_attributes.Max() - 1] = 1;
+  QuasiStaticSelfGravitatingProblem problem(
+      &fes_u, &fes_zeta, &fes_buffer, *E, laws.cubic, laws.rho, kG, kDtNDegree);
+  problem.SetSurfaceLoad(sigma, surface);
+  problem.Options().refresh_contraction = 0.0;
+  problem.SetRigidPartners(true);
+  Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
+  Check(RelErr(L2Norm(problem.Displacement()), u_ref), 1e-7, label + " |u|");
+  auto& tangent = problem.Tangent();
+  Check(std::abs(tangent.NumRigidMotions() - 3), 0.0,
+        label + " three rigid motions");
+  double worst_alone = 0.0, worst_pair = 0.0;
+  for (int j = 0; j < tangent.NumRigidMotions() && j < 3; j++) {
+    double alone, pair;
+    tangent.RigidMotionResidual(j, alone, pair);
+    worst_alone = std::max(worst_alone, alone);
+    worst_pair = std::max(worst_pair, pair);
+    Check(RelErr(alone, alone_ref[j]), 1e-6,
+          label + " the operator on rigid motion " + std::to_string(j));
+    // (The part is solved for to a tolerance, which the small number
+    // sees.)
+    Check(std::abs(pair - pair_ref[j]), 1e-3 * alone_ref[j],
+          label + " the operator on it with its part");
+  }
+  Check(worst_pair, 0.1 * worst_alone, label + " the pairs are nearer null");
+}
+
 // The Maxwell law in time on the disc, at a small load, in parallel,
 // its solves stopped at the floor of rounding (NewtonOptions::floor_tol):
 // against the serial problem, and against the linear layer in time on
@@ -654,6 +733,7 @@ int main(int argc, char* argv[]) {
   }
 
   RunRelaxation("relaxation against the linear layer");
+  RunPartners("the rigid motions' parts in the potential");
 
   if (Mpi::Root()) {
     std::cout << num_checks - num_fails << " of " << num_checks

@@ -504,6 +504,10 @@ target_link_libraries(TestRadialRelaxation PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRadialRelaxation SLOW
     Dims/RadialRelaxation.AHeldLoadStepByStep/*)
 
+add_executable(TestRigidPartners TestRigidPartners.cpp)
+target_link_libraries(TestRigidPartners PRIVATE Calidore gtest_main)
+gtest_discover_tests(TestRigidPartners)
+
 add_executable(TestRelaxationAgainstLinearLayer TestRelaxationAgainstLinearLayer.cpp)
 target_link_libraries(TestRelaxationAgainstLinearLayer PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRelaxationAgainstLinearLayer SLOW

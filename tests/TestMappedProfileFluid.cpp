@@ -886,11 +886,13 @@ TEST(FreeRotation, ResidualAndTangentByDifferences) {
 //
 // To a floor, which the rotation about the axis shows by itself (it is
 // null with no change of the rate): a rigid motion is continued into
-// the buffer with a taper, where it is not rigid, and the potential's
-// part of the null vector there (note IV, section 2.5) is left out
-// here, as the class's projector leaves it out. The rate's columns
-// bring the equatorial rotations down to that floor, and the rate's
-// own rows vanish on the pairs.
+// the buffer with a taper, where it is not rigid, and the null vector
+// has a part in the potential there. Without that part the rate's
+// columns bring the equatorial rotations down to the floor, and the
+// rate's own rows vanish on the pairs; with it
+// (RigidMotionResidual(), the potential's row solved) the operator on
+// each rigid motion, the translations with the centre's part among
+// them, is well under the floor.
 TEST(FreeRotation, TheNullVectorsAreRotationsWithTheRate) {
   TwoBodies p(3, OblateSpec());
   Spinning spinning(p, false);
@@ -949,6 +951,20 @@ TEST(FreeRotation, TheNullVectorsAreRotationsWithTheRate) {
   for (int j = 0; j < 2; j++) {
     EXPECT_LT(pair_u[j], 1.2 * pair_u[2]);
     EXPECT_GT(alone_u[j], 2.5 * pair_u[2]);
+  }
+  // And the floor is the potential's part left out: with it, by the
+  // potential's row solved for the rotation with the rate's change
+  // (and for a translation with the centre's), the operator on the
+  // whole null vector is well under the floor.
+  for (int j = 0; j < tangent.NumRigidMotions(); j++) {
+    real_t without, with;
+    tangent.RigidMotionResidual(j, without, with);
+    std::cout << "rigid motion " << j << " with the rate's and the centre's "
+              << "part: the operator on it " << without
+              << " without the potential's part, " << with << " with it\n";
+    // (The translations by fifty times, the rotations by five, to what
+    // this mesh makes of them.)
+    EXPECT_LT(with, (j < 3 ? 0.05 : 0.3) * without);
   }
 }
 
@@ -1206,11 +1222,13 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
     const real_t left_u = r_u.Norml2(), left_zeta = r_zeta.Norml2(),
                  left_omega = r_omega.Norml2();
     problem.MoveToFrame(b.body_attr, &theta_state, &shift_state);
-    // The move turns and shifts the configuration, the rate and the
-    // centre, and leaves the potential: what the residual gains is the
-    // potential's part of the move outside the body, of first order in
-    // it.
     problem.Residual(r_u, r_zeta, r_gamma, r_omega);
+    // The move takes the potential with it (its part of the rigid
+    // motion, by the tangent's potential's row): the moved state is a
+    // solution as the state was, to the move's second order.
+    EXPECT_LT(r_u.Norml2(), 3.0 * left_u + 1e-9);
+    EXPECT_LT(r_zeta.Norml2(), 1e-2 * left_u + 1e-9);
+    EXPECT_LT(r_omega.Norml2(), 3.0 * left_u + 1e-9);
     std::cout << "the residual before the move and after: displacement "
               << left_u << " -> " << r_u.Norml2() << ", potential "
               << left_zeta << " -> " << r_zeta.Norml2() << ", the rate's rows "

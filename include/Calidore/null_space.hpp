@@ -189,6 +189,10 @@ class NullSpaceProjector {
   /** @brief Number of basis vectors. */
   int Size() const { return static_cast<int>(basis_.size()); }
 
+  /** @brief Drop every vector: the projector is then the identity, to be
+   * filled again. What holds a reference to it sees the new vectors. */
+  void Clear() { basis_.clear(); }
+
   /** @brief Orthonormal basis vector @p i. */
   const mfem::Vector& Basis(int i) const { return *basis_[i]; }
 

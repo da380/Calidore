@@ -453,12 +453,22 @@ class ReferentialElasticRheology : public Rheology {
  * ExternalLoad() /
  * ExternalPotentialLoad() / AddForce().
  *
- * **Null space.** Rigid modes carry *no* potential partners: the null
- * pairs are @f$(t, 0)@f$ — exact discretely, every term vanishing
- * pointwise — and @f$(W\varphi_e, 0)@f$, exactly strain-free and
- * gravitationally near-null. Both are projected from the displacement in
- * the true-dof inner product; the potential needs no projection (2-D:
- * the constant is handled as in the Eulerian class).
+ * **Null space.** A rigid motion @f$z@f$ of the whole is a null vector as
+ * a pair: the displacement @f$z@f$ on the body with a part in the
+ * potential wherever the continuation of the displacement does not
+ * reproduce the rigid motion (a prescribed vacuum extension that tapers
+ * in the buffer, a fluid's cavity), @f$\zeta^z = (V_z - z)\cdot\nabla
+ * \Phi@f$ with @f$V_z@f$ the continuation of @f$z@f$. Without a
+ * prescribed extension, or with one that carries rigid motions, that
+ * part is zero and @f$(t, 0)@f$, @f$(W\varphi_e, 0)@f$ are the null
+ * vectors. The part is the potential's row of the operator solved for
+ * the displacement (PotentialPartner()), and with the rate of rotation
+ * an unknown the null vector has a part in the rate and the centre too.
+ * By default the displacement's parts alone are projected, in the
+ * true-dof inner product, which with a tapered extension removes
+ * vectors that are null to the mesh's error only; SetRigidPartners()
+ * projects the pairs. (2-D: the potential's constant is handled as in
+ * the Eulerian class.)
  *
  * **Solver**: FGMRES on the symmetric block system by default (block
  * MINRES with SetBlockGMRES(false)), with the projected block-diagonal
@@ -728,10 +738,11 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * \boldsymbol\Omega@f$, whose axial part is the same in every
    * frame. With the usual theory's form (SetSpinFromData()) the null
    * vector is the displacement's rotation alone, and the change of the
-   * rate is left. The potential is not moved (where the continuation
-   * does not turn with the body it has a part in the move, which is
-   * left out). After Solve(); the displacement and SpinChange() are
-   * changed in place.
+   * rate is left. The potential is moved with them: where the
+   * continuation does not turn with the body (the buffer, a fluid's
+   * cavity) the null vector has a part in it, made by
+   * PotentialPartner() from the move. After Solve(); the displacement,
+   * the potential and SpinChange() are changed in place.
    *
    * @param solid_attributes The part, by the body's domain attributes.
    * @return @f$\boldsymbol\theta@f$.
@@ -1352,6 +1363,75 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    */
   std::vector<mfem::real_t> RigidPairResiduals();
 
+  /**
+   * @brief The potential's part of a null vector whose displacement is
+   * @p u_true: the potential's row of the block operator solved,
+   * @f$\zeta = -A_{\zeta\zeta}^{-1}(A_{\zeta u}u + r)@f$, with @p row
+   * (or nothing) the part @f$r@f$ of that row that a border's unknowns
+   * give (the rate's columns times the rate's change, where the rate is
+   * an unknown). The row is the operator's as assembled, with whatever
+   * the configuration puts in it (a fluid's mass term, the water's). A
+   * @p zeta_true of the potential's size on entry is the solve's start.
+   * In two dimensions, where the potential's constant is null for the
+   * row, the part without a constant.
+   */
+  void PotentialPartner(const mfem::Vector& u_true, const mfem::Vector* row,
+                        mfem::Vector& zeta_true);
+  /** @brief Iterations of the last PotentialPartner(), and of all those
+   * of the last time the rigid motions' parts were made. */
+  int LastPartnerIterations() const { return partner_iterations_; }
+  int RigidPartnerIterations() const { return partner_iterations_total_; }
+
+  /**
+   * @brief Project the rigid motions as pairs with their potential's
+   * parts (see the class's notes on the null space); off by default.
+   *
+   * The parts are made at the first solve with an operator: one solve
+   * of the potential's block for each rigid motion, from the parts of
+   * the operator before (or SetRigidPartnerStart()'s) where there are
+   * any. The solution is the one whose displacement has no rigid part,
+   * as without this, reached by taking pairs out and not the
+   * displacement alone; with SetTisserandGauge() the weighted one
+   * likewise. Not built with the older rotation borders
+   * (SetRotation()) or with deflated soft modes
+   * (AddSoftRegionMotions()), where it is refused.
+   */
+  void SetRigidPartners(bool on);
+  bool RigidPartners() const { return rigid_partners_; }
+
+  /** @brief The rigid motions the class projects, as made: the
+   * translations along the axes, the rotations about them (of the
+   * mapped body), and a region's rotations where they were added.
+   * Their displacements on true dofs, not normalised. */
+  int NumRigidMotions() const {
+    return static_cast<int>(rigid_motions_.size());
+  }
+  const mfem::Vector& RigidMotion(int j) const { return rigid_motions_[j].u; }
+  /** @brief A rigid motion's part in the rate's border, with the rate an
+   * unknown (SetSpin()): the rate's change @f$\theta\times\Omega@f$ and,
+   * with a free centre, the centre's (@f$\theta\times x_c@f$ for a
+   * rotation, the shift's part across the axis for a translation). Of
+   * no size without the rate. */
+  const mfem::Vector& RigidMotionBorder(int j);
+  /** @brief A rigid motion's part in the potential, made for the
+   * operator as it is (whether or not the pairs are projected). */
+  const mfem::Vector& RigidMotionPartner(int j);
+  const std::vector<mfem::Vector>& RigidMotionPartners();
+  /** @brief Parts in the potential to start the next making from (those
+   * of a problem nearby: the last tangent's). */
+  void SetRigidPartnerStart(const std::vector<mfem::Vector>& partners) {
+    rigid_partner_ = partners;
+    rigid_partner_version_ = -1;
+  }
+  /**
+   * @brief Diagnostic: how near null a rigid motion is, alone and with
+   * its part in the potential: the norm of the operator's two rows on
+   * it, with the rate's columns on its part in the rate where there is
+   * one, over @f$\|A\|_{\max}\|u\|@f$ as NullPairResidual() has it.
+   */
+  void RigidMotionResidual(int j, mfem::real_t& alone,
+                           mfem::real_t& with_partner);
+
   void AssembleForce(mfem::real_t t) override;
   void RegisterFields(mfem::DataCollection& dc) override;
 
@@ -1704,6 +1784,28 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
 
   // null space and solver
   std::unique_ptr<NullSpaceProjector> projector_u_, projector_block_;
+  // The rigid motions as made (kind 0 a translation, 1 a rotation, 2 a
+  // region's rotation), their parts in the rate's border and in the
+  // potential, and the operator's version the last were made for.
+  struct RigidMotionData {
+    mfem::Vector u;
+    int kind;
+    int axis;
+  };
+  std::vector<RigidMotionData> rigid_motions_;
+  std::vector<mfem::Vector> rigid_border_, rigid_partner_;
+  int rigid_partner_version_ = -1, rigid_pairs_version_ = -1;
+  bool rigid_partners_ = false, block_projector_pairs_ = false;
+  int partner_iterations_ = 0, partner_iterations_total_ = 0;
+  std::unique_ptr<mfem::IdentityOperator> disp_identity_;
+  std::unique_ptr<mfem::BlockOperator> disp_gauge_block_;
+  void RigidBorderPart(int j, mfem::Vector& n) const;
+  void ComputeRigidPartners();
+  // The block projector on the displacements alone, or on the pairs.
+  void ResetBlockProjector(bool pairs);
+  // Before a solve: the pairs for the operator as it is, where they are
+  // projected, and the representative's rule with them.
+  void EnsureRigidPairs();
   mfem::Array<int> offsets_;
   std::unique_ptr<mfem::BlockOperator> block_op_;
   std::unique_ptr<mfem::BlockDiagonalPreconditioner> block_prec_;

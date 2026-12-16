@@ -595,16 +595,21 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * The state is moved along the null vectors: the configuration
    * turned by @f$\boldsymbol\theta@f$ (the displacement by
    * @f$\boldsymbol\theta\times\boldsymbol\varphi@f$), the rate and
-   * the centre with it, and the configuration and the centre shifted
-   * together. The configuration's move is a rotation proper, its
+   * the centre with it, and the configuration shifted, the centre with
+   * it across the axis (along the axis the point is held, and a
+   * translation along it is a null vector without the point). The
+   * configuration's move is a rotation proper, its
    * vector found from the linearised condition in a few passes. The
-   * potential is left as it is. At the body's particles that is right;
-   * in the buffer and in a fluid's cavity, where the continuation does
-   * not turn with the body, the potential has a part of first order in
-   * the move that is not added, and the state is then off a solution
-   * by that much there (the residual says by how much; a Solve() from
-   * the moved state restores it). The move is for the small one the
-   * class's frame gives, and a larger one is refused. After Solve().
+   * potential is moved with it. At the body's particles it is the
+   * same function of the particle; in the buffer and in a fluid's
+   * cavity, where the continuation does not turn with the body, it
+   * changes with the move, by the potential's part of the rigid
+   * motion: the potential's row of the tangent at the state solved for
+   * the move (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * PotentialPartner()), which is the move's first order. The moved
+   * state is then a solution to the move's second order and the
+   * mesh's error. The move is for the small one the class's frame
+   * gives, and a larger one is refused. After Solve().
    *
    * @param solid_attributes The part, by the body's domain attributes.
    * @param theta If not null, the rotation of the move (the sum of the
@@ -614,6 +619,19 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   void MoveToFrame(const mfem::Array<int>& solid_attributes,
                    mfem::Vector* theta = nullptr,
                    mfem::Vector* shift = nullptr);
+
+  /**
+   * @brief Whether the linear solves project the rigid motions as pairs
+   * with their parts in the potential
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * SetRigidPartners()); off by default. Each tangent makes its parts
+   * from the last tangent's. Not with soft regions' deflation.
+   */
+  void SetRigidPartners(bool on) { rigid_partners_ = on; }
+  bool RigidPartners() const { return rigid_partners_; }
+  /** @brief The potential's solves' iterations in making the parts for
+   * the last tangent solved. */
+  int RigidPartnerIterations() const { return partner_iterations_; }
   /** @brief The residual with the rate's rows:
    * @f$-\mathbf I\boldsymbol\Omega + h\,\boldsymbol\Omega/|
    * \boldsymbol\Omega|@f$ at the state (less the reference's, if that
@@ -1019,6 +1037,11 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   std::unique_ptr<mfem::GridFunctionCoefficient> zeta0_c_;
 
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> tangent_;
+  // The rigid motions' parts in the potential: whether the linear solves
+  // project them, the last tangent's, and what making them cost.
+  bool rigid_partners_ = false;
+  std::vector<mfem::Vector> partners_kept_;
+  int partner_iterations_ = 0;
   int tangents_ = 0;
   std::vector<mfem::real_t> corrections_, steps_;
   bool at_floor_ = false;

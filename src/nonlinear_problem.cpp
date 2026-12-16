@@ -1061,28 +1061,58 @@ void QuasiStaticSelfGravitatingProblem::MoveToFrame(
     // The configuration turned and shifted, R phi + t, with the rate and
     // the centre: a rotation proper, with no strain of its own. The
     // angle is the linearised condition's, and the passes take it to
-    // the frame. The potential is not moved: where the continuation
-    // does not turn with the body (the buffer, a fluid's cavity) it has
-    // a part of first order in the move, which is left out, so the move
-    // is for a small one.
+    // the frame. The potential moves with them where the continuation
+    // does not turn with the body (the buffer, a fluid's cavity), by the
+    // potential's part of the rigid motion, at the move's first order:
+    // so the move is for a small one.
     MFEM_VERIFY(theta_total.Norml2() < 1e-2,
                 "MoveToFrame: the rotation to the frame is not a small one ("
                     << theta_total.Norml2()
-                    << "), and the potential outside the body is not moved "
-                       "with it.");
+                    << "), and the potential outside the body is moved with "
+                       "it at first order alone.");
+    const bool moves = theta.Norml2() >= 1e-14 || shift.Norml2() >= 1e-14;
+    // The tangent at the state, made before the state is moved.
+    std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> at;
+    if (moves) {
+      at = NewLinear(false, !fluids_.empty(), ocean_);
+      at->SystemMatrix();
+    }
     RigidMoveCoefficient move(*map_, theta, shift);
     auto change = detail::MakeGridFunction(fes_u_);
     change->ProjectCoefficient(move);
     *u_ += *change;
-    Vector turned(3);
-    move.Turn(Omega_, turned);
-    Omega_ += turned;
-    move.Turn(centre_, turned);
-    centre_ += turned;
-    centre_ += shift;
-    if (theta.Norml2() < 1e-14 && shift.Norml2() < 1e-14) {
+    if (points_) {
+      points_->Invalidate();
+    }
+    Vector rate_change(3), centre_change(3);
+    move.Turn(Omega_, rate_change);
+    Omega_ += rate_change;
+    // The point the axis passes through is turned with the body and
+    // shifted with it across the axis. Along the axis it is held (the
+    // functional's term in c . Omega), and a translation of the body
+    // along the axis is a null vector without it.
+    move.Turn(centre_, centre_change);
+    centre_change += shift;
+    centre_change.Add(-(shift * Omega_) / (Omega_ * Omega_), Omega_);
+    centre_ += centre_change;
+    if (!moves) {
       break;
     }
+    // The potential's row of the tangent solved for the move, with the
+    // rate's columns on the rate's and the centre's change.
+    Vector du, row(fes_zeta_->GetTrueVSize()), dzeta;
+    change->GetTrueDofs(du);
+    row = 0.0;
+    for (int k = 0; k < 3; k++) {
+      row.Add(rate_change(k), at->SpinColumnZeta(k));
+      if (free_centre_) {
+        row.Add(centre_change(k), at->SpinColumnZeta(3 + k));
+      }
+    }
+    at->PotentialPartner(du, &row, dzeta);
+    auto potential_change = detail::MakeGridFunction(fes_zeta_);
+    potential_change->SetFromTrueDofs(dzeta);
+    *zeta_ += *potential_change;
   }
   SyncFields();
   if (theta_out) {
@@ -1796,6 +1826,10 @@ QuasiStaticSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
       linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
     }
     linear->SetRelTol(options_.linear_rel_tol);
+    if (rigid_partners_) {
+      linear->SetRigidPartners(true);
+      linear->SetRigidPartnerStart(partners_kept_);
+    }
     return linear;
   }
 #ifdef MFEM_USE_MPI
@@ -1813,6 +1847,10 @@ QuasiStaticSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
     linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
   }
   linear->SetRelTol(options_.linear_rel_tol);
+  if (rigid_partners_) {
+    linear->SetRigidPartners(true);
+    linear->SetRigidPartnerStart(partners_kept_);
+  }
   return linear;
 }
 
@@ -2417,6 +2455,11 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
                   << it + 1 << " did not converge.\n";
       }
       return false;
+    }
+    if (rigid_partners_) {
+      // The next tangent's parts start from these.
+      partners_kept_ = tangent_->RigidMotionPartners();
+      partner_iterations_ = tangent_->RigidPartnerIterations();
     }
     const auto solved = std::chrono::steady_clock::now();
     const auto seconds = [](auto from, auto to) {
