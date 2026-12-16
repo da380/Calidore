@@ -13,7 +13,7 @@ The outer boundary is the free surface (3) and the remaining box sides,
 split by the plane into the footwall's (4) and the hanging wall's (5),
 which the examples clamp.
 
-The fault geometry follows examples/fault_box.hpp: the centre at
+The fault geometry follows examples/parked/fault_box.hpp: the centre at
 x = --fault-x (3-D: y = 0) and depth --fault-depth below z = 0, the dip
 from horizontal towards +x (rotated by the strike in 3-D), the strike
 clockwise from the y axis, the length along dip and (3-D) the width along

@@ -575,6 +575,9 @@ void RunRelaxation(const std::string& label) {
     QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
                                              stage, rho, G, kDtNDegree);
     serial.SetSurfaceLoad(sigma, surface);
+    // The law asked at each point here, and at all the points at once
+    // in parallel below.
+    serial.SetLawAtPoints(false);
     u_ref = march(serial, stage, false);
   }
 

@@ -9,7 +9,7 @@ and its launchers in `<build>/benchmarks/viscoelastic/<sub-family>/`.
 | [`box/`](box/README.md) | non-gravitating, solid-only problems on rectangular meshes, 2-D and 3-D: homogeneous bodies (the integrators alone), laterally uniform columns, Fourier-mode loading of layered slabs; general load histories, multi-branch rheologies, viscosity contrasts to 1e8 | exact: closed-form modes and convolutions, AAA + Talbot |
 | [`sphere/`](sphere/README.md) | non-gravitating, solid-only layered balls (3-D) and discs (2-D) under surface loads of degree l; radial models, and smooth lateral viscosity contrasts to 1e4 for the integrators | exact for radial models (Euler-type radial system, AAA + Talbot); a much smaller step on the same mesh for lateral ones |
 | [`love/`](love/README.md) | Maxwell load Love-number histories of gravitating spherical models (fluid cores, elastic lithosphere) | the time-stepped histories of pyslfp and sl3dpp, on the same steps |
-| [`stepping/`](stepping/README.md) | the stepper survey on the clamped beam of `examples/viscoelastic_schemes` | RK4 at a small step |
+| [`stepping/`](stepping/README.md) | the stepper survey on the clamped beam of `viscoelastic_schemes` | RK4 at a small step |
 
 The box and sphere sub-families separate the time integration and the
 viscoelastic discretisation from gravity and fluids (and, for the box,

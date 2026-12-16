@@ -85,7 +85,7 @@ inline Array<int> Marker(int size, std::initializer_list<int> attrs) {
 }
 
 // Thrust dip-slip (the hanging wall up-dip) of peak `peak` with the cos^2
-// taper of examples/fault_box.hpp, zero at the fault edge (in 3-D along
+// taper of examples/parked/fault_box.hpp, zero at the fault edge (in 3-D along
 // dip and along strike).
 inline VectorFunctionCoefficient TaperedSlip(const FaultedBox& box,
                                              real_t peak) {

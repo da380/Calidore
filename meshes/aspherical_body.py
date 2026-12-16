@@ -40,7 +40,8 @@ Variants (--dim 2|3):
 `--all` builds all eight: the four single-layer meshes and the four
 fluid-core ones.
 
-Try them with the examples, e.g. from a build's examples/:
+Try them with the examples (at present the parked ones of
+examples/parked/, which are not built), e.g. from a build's examples/:
     ./anisotropic_elasticity -m ../data/aspherical_3d.mesh -o 1
     ./poisson_dtn -m ../data/aspherical_buffer_2d.mesh -o 2 -mth 1
     ./elastogravity_layered -m ../data/aspherical_buffer_2d.mesh -o 2 -s 2

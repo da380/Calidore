@@ -102,8 +102,7 @@ class PoissonSolver {
     Array<int> empty;
     a_->FormSystemMatrix(empty, A_);
 
-    // The mass shift makes the preconditioner positive definite
-    // (examples/poisson_dtn.cpp).
+    // The mass shift makes the preconditioner positive definite.
     eps_ = std::make_unique<ConstantCoefficient>(0.01);
     as_ = detail::MakeBilinearForm(&fes);
     as_->AddDomainIntegrator(new DiffusionIntegrator());

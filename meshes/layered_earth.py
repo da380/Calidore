@@ -37,7 +37,7 @@ The other shapes are aspherical, written in MFEM's own format as
 earth_{fluidcore,innercore}_<stem>_{2,3}d.mesh. They make a radial
 density non-barotropic without any hand-inserted lateral term: the
 geometry itself denies the model a static state, and the density
-restoration of examples/equilibrium_density.cpp has to generate the
+restoration of examples/parked/equilibrium_density.cpp has to generate the
 non-spherical equilibrium density. The outer boundary stays spherical (the
 DtN needs it). The manifest's meta records the shape parameters, the
 buffer thickness and marks the fluid layer ("fluid_layers", as in
@@ -72,7 +72,8 @@ Used by the aspherical shapes: equilibrium_density (its
 files (4 spherical + 12 aspherical); with --shape S, the four of S;
 --shape shaped (with --all only) is the twelve aspherical ones.
 
-Try, from a build's examples/ directory:
+Try, from a build's examples/ directory (at present with the parked
+example of examples/parked/, which is not built):
     ./equilibrium_density -dim 2
     ./equilibrium_density -dim 2 -shape cmb -no-ic
     poetry run python layered_earth.py --shape flat --layers 3 --dim 2 \

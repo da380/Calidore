@@ -11,7 +11,10 @@
   differences of the residual, at a state that is not the reference; the
   affine patch; the reference as the solution without loads; and a
   relabelled body under a load given by a stress. And a solve that
-  stops at the floor of rounding (NewtonOptions::floor_tol).
+  stops at the floor of rounding (NewtonOptions::floor_tol); and the
+  law asked at each point by each coefficient (SetLawAtPoints(false))
+  against the law at all the points at once, which every other case
+  here runs on.
 */
 
 #include <mpi.h>
@@ -284,9 +287,8 @@ void RunHistory(int dim, int order, int type, bool steered,
     found.iterations = problem.Iterations();
     auto record = QuadratureFunction(start.GetSpace(), law.NumInternal());
     record = 0.0;
-    stage.RecordTo(&record);
-    problem.EvaluateLaw();
-    stage.RecordTo(nullptr);
+    Check(problem.EvaluateLaw() ? 0.0 : 1.0, 0.0, "the law at the state found");
+    record = stage.LastInternalVariables();
     auto* mesh = fes.GetMesh();
     auto values = Vector();
     auto sum = 0.0;
@@ -442,6 +444,66 @@ void RunFloor(const std::string& label) {
         1e-7, label + " |u|");
 }
 
+// The law at all the points of the rule at once (the default) and asked
+// at each point (SetLawAtPoints(false)), in parallel: the same solve,
+// for a law in the strain and for a stage of the Maxwell law, whose
+// internal variables read off are the same.
+void RunRoutes(const std::string& label) {
+  const auto dim = 2;
+  auto smesh = MakeBody(dim, 0, 4);
+  auto bottom = Marker(smesh, 1);
+  auto top = Marker(smesh, TopAttribute(dim));
+  auto fec = H1_FECollection(2, dim);
+  auto material = Material(dim);
+  auto maxwell = Maxwell(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
+  auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
+  for (const auto with_history : {false, true}) {
+    const auto what = label + (with_history ? ", a history" : "");
+    double size[2], state[2] = {0.0, 0.0};
+    int iterations[2];
+    for (auto k = 0; k < 2; k++) {
+      auto stage = StageLaw(maxwell.law);
+      auto& law = with_history ? static_cast<MaterialLaw&>(stage)
+                               : static_cast<MaterialLaw&>(material.cubic);
+      auto problem =
+          QuasiStaticClampedProblem(&fes, law, bottom, traction, top);
+      problem.SetLawAtPoints(k == 0);
+      problem.Options().refresh_contraction = 0.0;
+      Check(problem.LawIsAtPoints() == (k == 0) ? 0.0 : 1.0, 0.0,
+            what + " the way asked for");
+      auto start = QuadratureFunction();
+      auto record = QuadratureFunction();
+      if (with_history) {
+        const auto n = maxwell.law.NumInternal();
+        start.SetSpace(&problem.LawSpace(), n);
+        record.SetSpace(&problem.LawSpace(), n);
+        FillByPlace(start, 0.03, 0.4);
+        stage.SetStart(start);
+        stage.SetWeight(0.9);
+      }
+      Check(problem.Solve() ? 0.0 : 1.0, 0.0, what + " solve");
+      size[k] = L2Norm(problem.Displacement());
+      iterations[k] = problem.Iterations();
+      if (with_history) {
+        Check(problem.EvaluateLaw() ? 0.0 : 1.0, 0.0,
+              "the law at the state found");
+        record = stage.LastInternalVariables();
+        const auto local = record * record;
+        MPI_Allreduce(&local, &state[k], 1, MPI_DOUBLE, MPI_SUM,
+                      MPI_COMM_WORLD);
+      }
+    }
+    Check(RelErr(size[0], size[1]), 1e-11, what + " |u|");
+    Check(std::abs(iterations[0] - iterations[1]), 0.0, what + " iterations");
+    if (with_history) {
+      Check(RelErr(state[0], state[1]), 1e-11,
+            what + " the internal variables");
+    }
+  }
+}
+
 // With an affine displacement prescribed on the whole boundary of a
 // homogeneous body, the solution is that displacement.
 void RunAffinePatch(int dim, int order, int type, const std::string& label) {
@@ -557,6 +619,7 @@ int main(int argc, char* argv[]) {
   RunHistory(3, 2, 0, true, "3d-o2-tet history, a stage without symmetry");
   RunBacktracking("2d-o2-tri backtracking");
   RunFloor("2d-o2-tri the floor of rounding");
+  RunRoutes("2d-o2-tri the law at the points and at each point");
   RunSkewed(2, 2, 0, "2d-o2-tri no energy");
   RunSkewed(3, 2, 0, "3d-o2-tet no energy");
   RunAffinePatch(2, 2, 1, "2d-o2-quad patch");

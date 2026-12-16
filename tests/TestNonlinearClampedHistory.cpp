@@ -20,13 +20,20 @@
   - With a history present the tangent is the derivative of the residual,
     symmetric for the Maxwell law and not for the other; the same about
     an equilibrium that is a mapping of the mesh.
-  - After a solve, one evaluation of the law with a record set leaves the
-    stage's internal variables at every point: they solve the stage at
-    the strain of the displacement found, computed here from its
-    gradient.
+  - After a solve, one evaluation of the law at the points
+    (EvaluateLaw()) leaves the stage's internal variables at every point
+    (StageLaw::LastInternalVariables()): they solve the stage at the
+    strain of the displacement found, computed here from its gradient.
   - Loads in time: after SetTime() the traction and the prescribed
     displacement are read again, and the solve is that of a problem made
     with the loads of that time.
+  - The law evaluated at all the points of the rule at once (the
+    default) and asked at each point by each coefficient
+    (SetLawAtPoints(false)) give the same residual, energy, tangent,
+    solve and internal variables, for laws with and without a history
+    and about a mapped equilibrium; at the points the law is asked once
+    a point at a state; and a stage that does not converge at a point
+    fails the solve there, where asked at the point it aborts.
 */
 
 namespace {
@@ -234,9 +241,8 @@ TEST_P(ClampedHistoryTest, TheStageIsReadOffAfterASolve) {
   stage.SetWeight(h);
   ASSERT_TRUE(problem.Solve());
   EXPECT_GT(L2Norm(problem.Displacement()), 1e-3);
-  stage.RecordTo(&record);
-  problem.EvaluateLaw();
-  stage.RecordTo(nullptr);
+  ASSERT_TRUE(problem.EvaluateLaw());
+  record = stage.LastInternalVariables();
 
   // At every point: the record solves the stage at the strain of the
   // displacement there.
@@ -313,9 +319,242 @@ TEST_P(ClampedHistoryTest, LoadsInTime) {
   EXPECT_GT(norms[1], 2.0 * norms[0]);
 }
 
+// The law evaluated at all the points of the rule at once, which is the
+// class's way, and asked at each point by each coefficient
+// (SetLawAtPoints(false)): the same residual, energy and tangent at a
+// state, the same corrections of a solve and the same state found, and
+// with a history the same internal variables read off. For laws in the
+// strain alone, with and without an energy, for stages of both kinds,
+// and about an equilibrium that is a mapping.
+TEST_P(ClampedHistoryTest, TheLawAtThePointsAndAtEachPointAgree) {
+  const auto [dim, order, type] = GetParam();
+  auto body = Body(dim, order, type, dim == 2 ? 4 : 2);
+  auto material = Material(dim);
+  auto skewed = SkewedLaw(material.cubic, 0.5);
+  auto maxwell = Maxwell(dim);
+  auto steered = SteeredLaw(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  auto relabelling = InteriorRelabelling(dim, 0.08);
+  struct Case {
+    MaterialLaw* law;
+    InternalVariableLaw* with_history;
+    Diffeomorphism* equilibrium;
+  };
+  for (const auto& c :
+       {Case{&material.cubic, nullptr, nullptr},
+        Case{&skewed, nullptr, nullptr},
+        Case{&material.cubic, nullptr, &relabelling},
+        Case{nullptr, &maxwell.law, nullptr}, Case{nullptr, &steered, nullptr},
+        Case{nullptr, &steered, &relabelling}}) {
+    // One problem of each kind, with a stage of its own where the law
+    // holds a history.
+    struct Side {
+      std::unique_ptr<StageLaw> stage;
+      std::unique_ptr<QuasiStaticClampedProblem> problem;
+      QuadratureFunction start, record;
+    };
+    Side sides[2];
+    for (auto k = 0; k < 2; k++) {
+      auto& side = sides[k];
+      auto* law = c.law;
+      if (c.with_history) {
+        side.stage = std::make_unique<StageLaw>(*c.with_history);
+        law = side.stage.get();
+      }
+      side.problem = std::make_unique<QuasiStaticClampedProblem>(
+          &body.fes, *law, body.bottom, traction, body.top, nullptr,
+          c.equilibrium);
+      side.problem->SetLawAtPoints(k == 0);
+      side.problem->Options().refresh_contraction = 0.0;
+      if (c.with_history) {
+        const auto n = c.with_history->NumInternal();
+        side.start.SetSpace(&side.problem->LawSpace(), n);
+        side.record.SetSpace(&side.problem->LawSpace(), n);
+        FillByPlace(side.start, 0.03, 0.4);
+        side.stage->SetStart(side.start);
+        side.stage->SetWeight(0.9);
+      }
+    }
+    auto& at_points = *sides[0].problem;
+    auto& at_each = *sides[1].problem;
+    ASSERT_TRUE(at_points.LawIsAtPoints());
+    ASSERT_FALSE(at_each.LawIsAtPoints());
+
+    // At a state that is not the reference.
+    auto state = VectorFunctionCoefficient(
+        dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.04, 0.3); });
+    auto direction = VectorFunctionCoefficient(
+        dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+    auto zero_vector = Vector(dim);
+    zero_vector = 0.0;
+    auto zero = VectorConstantCoefficient(zero_vector);
+    auto w = GridFunction(&body.fes);
+    w.ProjectCoefficient(direction);
+    w.ProjectBdrCoefficient(zero, body.bottom);
+    Vector r[2], Kw[2];
+    real_t energy[2];
+    for (auto k = 0; k < 2; k++) {
+      auto& problem = *sides[k].problem;
+      problem.Displacement().ProjectCoefficient(state);
+      problem.Residual(r[k]);
+      energy[k] = problem.Energy();
+      const auto& K = *problem.Tangent().SystemMatrix().As<SparseMatrix>();
+      Kw[k].SetSize(w.Size());
+      K.Mult(w, Kw[k]);
+    }
+    auto difference = Vector(r[0]);
+    difference -= r[1];
+    EXPECT_LT(difference.Normlinf(), 1e-13 * r[1].Normlinf());
+    EXPECT_NEAR(energy[0], energy[1], 1e-13 * std::abs(energy[1]));
+    difference = Kw[0];
+    difference -= Kw[1];
+    EXPECT_LT(difference.Normlinf(), 1e-13 * Kw[1].Normlinf());
+
+    // A solve from the reference.
+    for (auto k = 0; k < 2; k++) {
+      auto& side = sides[k];
+      side.problem->Displacement() = 0.0;
+      ASSERT_TRUE(side.problem->Solve());
+      if (c.with_history) {
+        ASSERT_TRUE(side.problem->EvaluateLaw());
+        side.record = side.stage->LastInternalVariables();
+      }
+    }
+    const auto& steps = at_points.Corrections();
+    const auto& steps_each = at_each.Corrections();
+    ASSERT_EQ(steps.size(), steps_each.size());
+    for (auto k = 0u; k < steps.size(); k++) {
+      if (steps_each[k] > 1e-9 * steps_each[0]) {
+        EXPECT_NEAR(steps[k], steps_each[k], 1e-6 * steps_each[k]);
+      }
+    }
+    auto apart = GridFunction(at_points.Displacement());
+    apart -= at_each.Displacement();
+    EXPECT_GT(L2Norm(at_each.Displacement()), 1e-3);
+    EXPECT_LT(L2Norm(apart), 1e-10 * L2Norm(at_each.Displacement()));
+    if (c.with_history) {
+      auto moved = Vector(sides[1].record);
+      moved -= sides[1].start;
+      auto records = Vector(sides[0].record);
+      records -= sides[1].record;
+      EXPECT_GT(moved.Normlinf(), 1e-3);
+      EXPECT_LT(records.Normlinf(), 1e-11);
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(ClampedHistory, ClampedHistoryTest,
                          testing::Values(Param{2, 2, 0}, Param{2, 1, 1},
                                          Param{3, 1, 1}, Param{3, 2, 0}));
+
+namespace {
+
+// A law that counts how often it is asked at a point.
+class CountingLaw : public MaterialLaw {
+ public:
+  explicit CountingLaw(MaterialLaw& law)
+      : MaterialLaw(law.SpaceDim()), law_(&law) {}
+  real_t Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
+                  const Vector& e, Vector* S, DenseMatrix* tangent) override {
+    count++;
+    return law_->Evaluate(T, ip, e, S, tangent);
+  }
+  long count = 0;
+
+ private:
+  MaterialLaw* law_;
+};
+
+}  // namespace
+
+// At the points the law is asked once a point at each state of a solve,
+// and once more for the reference's stress; asked by each coefficient
+// it is asked several times over at each state.
+TEST(ClampedLawAtPoints, TheLawIsAskedOnceAPointAtAState) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto material = Material(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  long counts[2];
+  int iterations[2];
+  auto points = 0;
+  for (const auto at_points : {true, false}) {
+    auto law = CountingLaw(material.cubic);
+    auto problem = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                             traction, body.top);
+    problem.SetLawAtPoints(at_points);
+    problem.Options().refresh_contraction = 0.0;
+    points = problem.LawSpace().GetSize();
+    ASSERT_TRUE(problem.Solve());
+    counts[at_points ? 0 : 1] = law.count;
+    iterations[at_points ? 0 : 1] = problem.Iterations();
+    if (at_points) {
+      // One evaluation more reads the law at the state found.
+      problem.EvaluateLaw();
+      EXPECT_EQ(law.count, counts[0] + points);
+    }
+  }
+  std::cout << points << " points, " << iterations[0]
+            << " iterations: the law asked " << counts[0]
+            << " times at the points, " << counts[1]
+            << " times by the coefficients\n";
+  EXPECT_EQ(iterations[0], iterations[1]);
+  EXPECT_EQ(counts[0], static_cast<long>(points) * (1 + iterations[0]));
+  EXPECT_GE(counts[1], 3 * counts[0]);
+}
+
+// A stage that does not converge at a point. At the points the solve
+// fails and says so, and an evolution in time records it or aborts as
+// for any static solve that fails; asked at each point the stage
+// aborts where it is.
+TEST(ClampedLawAtPoints, AStageThatFailsFailsTheSolve) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto power = PowerLaw(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  auto stage = StageLaw(power.law);
+  stage.Options().max_iterations = 1;
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
+  auto evolution = InternalVariableEvolution(problem, stage);
+  evolution.SetAbortOnSolveFailure(false);
+  auto alpha = Vector();
+  evolution.ReferenceState(alpha);
+  auto solver = BackwardEulerSolver();
+  solver.Init(evolution);
+  auto t = real_t{0}, dt = real_t{0.5};
+  solver.Step(alpha, t, dt);
+  EXPECT_EQ(evolution.SolveFailures(), 1);
+  // With enough iterations at a point the same step is taken.
+  stage.Options() = StageOptions();
+  evolution.ClearSolveFailures();
+  evolution.ReferenceState(alpha);
+  problem.Displacement() = 0.0;
+  t = 0.0;
+  solver.Step(alpha, t, dt);
+  EXPECT_EQ(evolution.SolveFailures(), 0);
+}
+
+TEST(ClampedLawAtPointsDeathTest, AStageThatFailsAtAPointAborts) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto power = PowerLaw(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
+  auto stage = StageLaw(power.law);
+  stage.Options().max_iterations = 1;
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
+  auto start = QuadratureFunction(&problem.LawSpace(), power.law.NumInternal());
+  FillByPlace(start, 0.03, 0.4);
+  stage.SetStart(start);
+  stage.SetWeight(0.5);
+  // An evaluation asked for outright must succeed.
+  auto r = Vector();
+  EXPECT_DEATH(problem.Residual(r), "could not be evaluated");
+  // And the law asked at each point aborts at the point.
+  problem.SetLawAtPoints(false);
+  EXPECT_DEATH(problem.Solve(), "did not converge");
+}
 
 // The internal variables are at the points of one rule, which a mesh of
 // two kinds of element does not have.
@@ -340,4 +579,7 @@ TEST(ClampedHistoryDeathTest, AMeshOfTwoKindsOfElementIsRefused) {
   auto problem =
       QuasiStaticClampedProblem(&fes, material.quadratic, all, traction, none);
   EXPECT_DEATH(problem.LawSpace(), "one kind of element");
+  // And there the law is asked at each point, as it was: the solve is
+  // the same with the other way asked for or not.
+  EXPECT_FALSE(problem.LawIsAtPoints());
 }

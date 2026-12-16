@@ -19,7 +19,7 @@ spectral floor do. `-feedback picard`/`monolithic` stay mixed-only.
 `--earth` keeps the comparison but swaps the analytic state for the
 real present-day geography: the ICE-7G sea level and ice at `--lmax`,
 a small melt of Greenland or West Antarctica (`--melt-region`, the
-smooth windows of `examples/sea_level_fingerprint.cpp`;
+smooth windows of `examples/parked/sea_level_fingerprint.cpp`;
 `--melt-fraction`, default 1% — both sides are linear, so the
 relative comparison is independent of it and the stated problem stays
 in the fingerprint regime), and a case mesh

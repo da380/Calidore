@@ -160,7 +160,7 @@ takes effect only on a fresh build directory.
 | Option | Default | Effect |
 |---|---|---|
 | `USE_MPI` | `OFF` | build against a parallel MFEM; enables the parallel classes, examples and tests |
-| `BUILD_EXAMPLES` | `OFF` | build the programs in `examples/` |
+| `BUILD_EXAMPLES` | `OFF` | build the programs in `examples/` (none at present: the set is being rebuilt, see `examples/README.md`) |
 | `BUILD_TESTS` | `OFF` | build the test suite in `tests/` (googletest is fetched at configure time) |
 | `BUILD_BENCHMARKS` | `OFF` | build the benchmark drivers and the launchers of their scripts into `<build>/benchmarks`; needs `USE_MPI` (skipped with a message otherwise) |
 | `BENCHMARKS_PYTHON` | the root poetry environment | the Python interpreter the benchmark launchers use; falls back to `python3`, with a warning, when neither is available |

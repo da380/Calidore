@@ -6,7 +6,7 @@
   On the homogeneous self-gravitating Maxwell sphere, a held surface
   load with one unit (l, 0) harmonic coefficient relaxes with the
   closed-form degree history (Wu & Peltier 1982, by correspondence;
-  examples/viscoelastic_love_numbers.cpp):
+  examples/parked/viscoelastic_love_numbers.cpp):
 
       f_l(t) = 1 - A e^{-t/tau_l},  A = mu_l / (1 + mu_l),
       tau_l  = (1 + mu_l) eta / mu,

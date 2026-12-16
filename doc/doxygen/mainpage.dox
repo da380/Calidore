@@ -180,8 +180,7 @@
  * preconditioner @f$P M P@f$. MakeRigidModeProjector() builds the projector
  * for the rigid modes of a displacement space (RigidTranslation,
  * RigidRotation, and MappedRotation for a mapped reference body); this is
- * how problems with traction boundary conditions are solved (see
- * `examples/quasi_static_elasticity.cpp`).
+ * how problems with traction boundary conditions are solved.
  *
  * @subsection sec_manifest Mesh manifests and model files
  * planetmodel's C++ library reads the JSON manifest that planetmodel
@@ -209,7 +208,8 @@
  * @section proj_structure Project structure
  * - `include/`, `src/`: the library (`include/Calidore.hpp` includes
  *   every public header).
- * - `examples/`: example programs (`BUILD_EXAMPLES`).
+ * - `examples/`: example programs (`BUILD_EXAMPLES`); the set is being
+ *   rebuilt, and the former one is in `examples/parked/`, not built.
  * - `tests/`: googletest suite and MPI test programs (`BUILD_TESTS`).
  * - `benchmarks/`: comparisons with independent reference solutions
  *   (`BUILD_BENCHMARKS`, MPI builds only).

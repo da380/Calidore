@@ -1,7 +1,8 @@
 # Viscoelastic: the stepping survey
 
 `survey.py` asks which integrator of `ViscoelasticOperator` is worth
-using, and where, by driving `examples/viscoelastic_schemes` (a clamped
+using, and where, by driving `viscoelastic_schemes` (the program beside
+it, built with the benchmarks into `<build>/benchmarks/bin`: a clamped
 beam, `data/beam-quad.mesh`, order 2, a Maxwell body under a periodic
 pull; every integrator; a cost-to-target search) over two axes:
 
@@ -13,7 +14,7 @@ pull; every integrator; a cost-to-target search) over two axes:
 - **regime** (`--periods`, default 0.13 0.42 1.3 4.2 13 42, in units of
   tau): the load period over the relaxation time (a Deborah number).
 
-For each point and scheme the example finds the coarsest step (halving
+For each point and scheme the program finds the coarsest step (halving
 from one step per tau), or the loosest adaptive tolerance, that reaches
 each target error (`--targets`, default 1e-3) of the displacement
 history — the worst relative error over t_final (`--t-final`, default 4)
@@ -34,9 +35,9 @@ Outputs, in `--out` (default `survey/`, relative to where it is started):
 one JSON file per point (`stiffness_r<r>.json`, `regime_tp<Tp>.json`;
 existing ones are skipped) and the figures `ve_stiffness.png` (solves to
 the target against the contrast) and `ve_regimes.png` (against the load
-period). By default the example is taken from the first `build*` directory of
+period). By default the program is taken from the first `build*` directory of
 the repository that has it; `--program` names another binary.
 `--dry-run` prints the commands.
 
-The example also has a power-law branch (`-gamma`) and a
+The program also has a power-law branch (`-gamma`) and a
 long-term modulus (`-mu-inf`), which the survey does not sweep.

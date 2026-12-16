@@ -71,13 +71,14 @@ from `main` by CI, and are built locally with `-DBUILD_DOCS=ON`.
 | Document | Subject |
 |---|---|
 | `INSTALL.md` | prerequisites, configuration, build options, optional dependencies |
-| `examples/README.md` | how to run the examples, and what each one does |
+| `examples/README.md` | the examples: a new set is being written, and where the former one is |
 | `meshes/README.md` | mesh generation, the files written and the attribute conventions |
 | `benchmarks/README.md` | the benchmark families: comparisons with independent reference solutions |
 | `earth_data/README.md` | the earth-data tools: real-Earth datasets in, maps out |
 
-The examples in `examples/` are the best way in: small problems, most
-of them checked against an exact solution or a second formulation.
+The examples in `examples/` are being rebuilt; the former set is in
+`examples/parked/`, not built. Until the new one lands the tests are the
+working instances of every class.
 The notes on method and theory are not yet settled and are not kept in
 this repository.
 

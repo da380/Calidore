@@ -18,10 +18,10 @@ InternalVariableEvolution::InternalVariableEvolution(
       stage_(&stage),
       space_(&problem.LawSpace()),
       start_(space_, stage.Law().NumInternal()),
-      record_(space_, stage.Law().NumInternal()) {
+      rate_(space_, stage.Law().NumInternal()) {
   height = width = start_.Size();
   start_ = 0.0;
-  record_ = 0.0;
+  rate_ = 0.0;
   stage_->SetStart(start_);
   stage_->SetWeight(0.0);
 }
@@ -51,6 +51,13 @@ void InternalVariableEvolution::SetTime(real_t t) {
   problem_->SetTime(t);
 }
 
+void InternalVariableEvolution::Failed(const std::string& message) const {
+  MFEM_VERIFY(!abort_on_failure_, message);
+  if (solve_failures_++ == 0) {
+    first_failure_ = message;
+  }
+}
+
 bool InternalVariableEvolution::SolveStageProblem(const Vector& start,
                                                   real_t h,
                                                   const char* where) const {
@@ -61,21 +68,29 @@ bool InternalVariableEvolution::SolveStageProblem(const Vector& start,
   stage_->SetStart(start_);
   stage_->SetWeight(h);
   solves_++;
-  if (problem_->Solve()) {
-    if (problem_->StoppedAtFloor()) {
-      solves_at_floor_++;
-    }
-    return true;
+  auto solved = problem_->Solve();
+  if (solved && problem_->StoppedAtFloor()) {
+    solves_at_floor_++;
   }
   std::ostringstream message;
-  message << "InternalVariableEvolution::" << where
-          << ": the static solve did not converge, at the time " << GetTime()
-          << " with the weight " << h << ".";
-  MFEM_VERIFY(!abort_on_failure_, message.str());
-  if (solve_failures_++ == 0) {
-    first_failure_ = message.str();
+  if (!solved) {
+    message << "InternalVariableEvolution::" << where
+            << ": the static solve did not converge, at the time " << GetTime()
+            << " with the weight " << h << ".";
+    Failed(message.str());
   }
-  return false;
+  // The law at the state found, at every point: the stage's internal
+  // variables are then the stage law's to give.
+  if (!problem_->EvaluateLaw() && solved) {
+    message << "InternalVariableEvolution::" << where
+            << ": the law could not be evaluated at the state found, at the "
+               "time "
+            << GetTime() << " with the weight " << h
+            << " (a stage's solve at a point did not converge).";
+    Failed(message.str());
+    solved = false;
+  }
+  return solved;
 }
 
 void InternalVariableEvolution::ImplicitSolve(const real_t h, const Vector& a,
@@ -83,23 +98,16 @@ void InternalVariableEvolution::ImplicitSolve(const real_t h, const Vector& a,
   MFEM_VERIFY(h > 0.0, "InternalVariableEvolution::ImplicitSolve: a weight "
                        "above zero.");
   SolveStageProblem(a, h, "ImplicitSolve");
-  // The stage's internal variables at the state found, by one pass of
-  // the law over the points.
-  stage_->RecordTo(&record_);
-  problem_->EvaluateLaw();
-  stage_->RecordTo(nullptr);
   k.SetSize(height);
-  subtract(record_, a, k);
+  subtract(stage_->LastInternalVariables(), a, k);
   k *= 1.0 / h;
 }
 
 void InternalVariableEvolution::Mult(const Vector& alpha, Vector& k) const {
   SolveStageProblem(alpha, 0.0, "Mult");
-  stage_->RecordRateTo(&record_);
-  problem_->EvaluateLaw();
-  stage_->RecordRateTo(nullptr);
+  stage_->LastRate(rate_);
   k.SetSize(height);
-  k = record_;
+  k = rate_;
 }
 
 bool InternalVariableEvolution::SolveAt(const Vector& alpha) {

@@ -13,7 +13,7 @@
  * of a vector field as well as a scalar. With it, a
  * load or potential set from a coefficient vector and the harmonic
  * coefficients of the solution read off afterwards give Love numbers from
- * one solve per degree (examples/love_numbers.cpp).
+ * one solve per degree.
  */
 
 #pragma once

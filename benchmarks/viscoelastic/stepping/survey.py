@@ -15,7 +15,7 @@ question for a GIA code:
               (nothing is stiff, explicit is honest work), slow loads
               leave relaxation in control and reward A-stability.
 
-For each sweep point the example finds, per scheme, the coarsest step
+For each sweep point the program finds, per scheme, the coarsest step
 (or loosest adaptive tolerance) that reaches the target relative error
 of the displacement history — the worst over the final time and four
 interior checkpoints, against RK4 at a small step — and its cost in
@@ -78,11 +78,11 @@ def find_program(given: Path | None) -> Path:
     if given is not None:
         return given.resolve()
     for build in sorted(REPOSITORY.glob("build*")):
-        candidate = build / "examples" / "viscoelastic_schemes"
+        candidate = build / "benchmarks" / "bin" / "viscoelastic_schemes"
         if candidate.exists():
             return candidate
     raise SystemExit("viscoelastic_schemes not found in a build tree "
-                     "(build the examples), and no --program given")
+                     "(build the benchmarks), and no --program given")
 
 
 def run(command: list[str], *, dry: bool) -> None:

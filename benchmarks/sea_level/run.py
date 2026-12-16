@@ -38,7 +38,7 @@ with h on the resolved ladder.
 --earth swaps the analytic state for the real present-day geography:
 the ICE-7G sea level and ice at --lmax (loaded by pyslfp), a SMALL
 melt of one ice sheet (--melt-region greenland | west-antarctica, the
-smooth windows of examples/sea_level_fingerprint.cpp; --melt-fraction,
+smooth windows of examples/parked/sea_level_fingerprint.cpp; --melt-fraction,
 default 1% — both sides are linear, so the relative comparison is
 independent of it and the stated problem stays in the fingerprint
 regime, flotation changes negligible), and a case mesh
@@ -101,7 +101,7 @@ STATE = {
 
 # The real-geography leg (--earth): the present-day ICE-7G state and a
 # melt of one ice sheet, confined by the smooth geographic windows of
-# examples/sea_level_fingerprint.cpp (degrees: lat_min, lat_max,
+# examples/parked/sea_level_fingerprint.cpp (degrees: lat_min, lat_max,
 # lon_min, lon_max; the edge smoothing in radians).
 REGIONS = {
     "greenland": (59.0, 84.0, 285.0, 350.0),

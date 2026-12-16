@@ -1,8 +1,7 @@
 /**
  * @file model_export.hpp
  * @brief Fields on a mesh written out as a planetmodel model file: the
- * interchange form of the sensitivity kernels (the CSV samplers of
- * examples/kernel_sampling.hpp stay for quick looks).
+ * interchange form of the sensitivity kernels.
  *
  * The file is laid out for values kept as they are: radial elements of
  * two nodes (linear between), a Gauss–Legendre angular grid, and the

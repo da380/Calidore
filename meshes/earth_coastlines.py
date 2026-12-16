@@ -31,14 +31,14 @@ multiplies --h and --coast-size.
   this mesh like any other. For another date or band, export a new grid
   with earth_data/topography_grid.py (which needs pyslfp; see
   earth_data/README.md) and pass it with --topography (the chain in
-  examples/ice_age_loading.cpp and meshes/README.md, "The coastline
+  examples/parked/ice_age_loading.cpp and meshes/README.md, "The coastline
   mesh"). What sharpens the picture is --coast-size (or --scale), at the
   usual cubic cost. The manifest meta records the grid used (topography
   file, ice model, date in ka BP, lmax, shelf band).
   Used by: ice_age_loading and sea_level_fingerprint through -m.
 
 --field analytic   data/fingerprint_ring_3d.msh. The shoreline is that of
-  the state of examples/sea_level_fingerprint.cpp, with the same
+  the state of examples/parked/sea_level_fingerprint.cpp, with the same
   defaults: a super-Gaussian continent at the pole (+z), a Gaussian ice
   cap on it, and the shoreline where the flotation field
   q = rho_w SL0 - rho_i I0 crosses zero (a circle of colatitude theta_c,
@@ -215,7 +215,7 @@ def main() -> None:
                         "and costlier (default 1.5)")
 
     # --field analytic only. Defaults of the first seven:
-    # examples/sea_level_fingerprint.cpp's g_rho_w ... g_cap_width; keep
+    # examples/parked/sea_level_fingerprint.cpp's g_rho_w ... g_cap_width; keep
     # the two in step.
     same = " Must equal the example's {} (default %(default)s)."
     p.add_argument("--rhow", type=float, default=0.05,

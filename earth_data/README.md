@@ -53,7 +53,7 @@ its options, defaults and a sample run.
   its `IceNG` loader does the per-date file resolution and time
   interpolation. `--length-scale` (metres per length unit) and
   `--time-scale` (ka per time unit) put the output in a run's own
-  units. `examples/ice_age_loading.cpp` is the end-to-end chain.
+  units. `examples/parked/ice_age_loading.cpp` is the end-to-end chain.
 
 - `topography_grid.py` — exports the lmax-truncated ICE-NG topography
   plus a pre-processed shoreline (.npz, wrapped lat-lon grids):
@@ -69,7 +69,7 @@ its options, defaults and a sample run.
   mesh").
 
 - `plot_fingerprint_kernel.py` — the reciprocity-kernel figure of
-  `examples/sea_level_fingerprint.cpp -kernel`: takes one or two kernel
+  `examples/parked/sea_level_fingerprint.cpp -kernel`: takes one or two kernel
   CSVs (typically the 1-D model and a `-lateral` 3-D run at the same
   observation site), grids them as `surface_to_netcdf.py` does (at half
   a degree by default), masks them to the ice sheets of an ICE-NG model

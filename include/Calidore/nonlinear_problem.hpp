@@ -95,9 +95,9 @@ struct NewtonOptions {
  * The internal variables of a law are at the points of the one rule the
  * problem evaluates its law on. LawSpace() is the quadrature space of
  * that rule, on which their fields are made, and EvaluateLaw() one
- * evaluation of the law at every point of it, at the state: with
- * StageLaw::RecordTo() that reads off the internal variables of a stage
- * after its solve.
+ * evaluation of the law at every point of it, at the state, which
+ * leaves a stage's internal variables there to be read
+ * (StageLaw::LastInternalVariables()).
  */
 class QuasiStaticProblem {
  public:
@@ -116,8 +116,10 @@ class QuasiStaticProblem {
   /** @brief The quadrature space of the rule the law is evaluated on. */
   virtual mfem::QuadratureSpace& LawSpace() = 0;
   /** @brief One evaluation of the law at every point of LawSpace(), at
-   * the state. */
-  virtual void EvaluateLaw() = 0;
+   * the state, through MaterialLaw::EvaluateAtPoints(). Returns false
+   * if the law could not be evaluated at some point (a stage's solve
+   * that did not converge there). */
+  virtual bool EvaluateLaw() = 0;
 
   virtual bool IsParallel() const = 0;
   virtual mfem::FiniteElementSpace& DisplacementSpace() = 0;
@@ -243,8 +245,22 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
    * energy and the tangent. On a mesh of one kind of element. */
   mfem::QuadratureSpace& LawSpace() override;
   /** @brief One evaluation of the law at every point of that rule, at
-   * the current displacement (an assembly of the internal force). */
-  void EvaluateLaw() override;
+   * the current displacement; false if it failed at some point. */
+  bool EvaluateLaw() override;
+
+  /**
+   * @brief Whether the law is evaluated at all the points of the rule
+   * at once, one evaluation serving the residual and the two
+   * stiffnesses of the tangent at a state (LawAtPoints,
+   * MaterialLaw::EvaluateAtPoints()); on by default. Off, each of
+   * those asks the law for itself at every point, as it does in any
+   * case on a mesh of more than one kind of element, where no one rule
+   * serves them. The two give the same residual, tangent and energy.
+   */
+  void SetLawAtPoints(bool on);
+  /** @brief Whether the law is so evaluated: asked for, and the mesh of
+   * one kind of element. */
+  bool LawIsAtPoints() const;
 
   /** @brief The functional @f$\Pi@f$ at the current displacement. */
   mfem::real_t Energy();
@@ -289,6 +305,14 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
   mfem::MatrixCoefficient* stress_load_ = nullptr;
   NewtonOptions options_;
 
+  // The law at the points of the rule at the state, where it is so
+  // evaluated: null otherwise. Returns the points that failed.
+  LawAtPoints* Points();
+  int EvaluatePoints(bool energy, bool tangent, const char* where,
+                     bool must_succeed);
+  // The residual from the law as last evaluated.
+  void AssembleResidual(mfem::Vector& r);
+
   std::unique_ptr<mfem::GridFunction> u_;
   std::unique_ptr<IdentityDiffeomorphism> identity_;
   std::unique_ptr<MappedMaterialLaw> mapped_law_;
@@ -298,6 +322,12 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
   std::unique_ptr<SecondPiolaKirchhoffStressCoefficient> tangent_stress_c_;
   std::unique_ptr<MaterialTangentCoefficient> tangent_c_;
   std::unique_ptr<ReferentialElasticRheology> rheology_;
+  MaterialLaw* about_mesh_ = nullptr;
+  Diffeomorphism* base_ = nullptr;
+  std::unique_ptr<LawAtPoints> points_;
+  // For EvaluateLaw() where the coefficients ask the law themselves.
+  std::unique_ptr<LawAtPoints> read_points_;
+  bool law_at_points_ = true;
   std::unique_ptr<mfem::VectorConstantCoefficient> zero_;
   std::unique_ptr<mfem::VectorGridFunctionCoefficient> state_c_;
   std::unique_ptr<mfem::VectorSumCoefficient> lacking_c_;
@@ -785,8 +815,19 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * mesh. */
   mfem::QuadratureSpace& LawSpace() override;
   /** @brief One evaluation of the law at every point of that rule, at
-   * the state (an assembly of the elastic force). */
-  void EvaluateLaw() override;
+   * the state; false if it failed at some point. */
+  bool EvaluateLaw() override;
+
+  /**
+   * @brief Whether the law is evaluated at all the points of the rule
+   * at once, one evaluation serving the residual and the two
+   * stiffnesses of the tangent at a state (LawAtPoints,
+   * MaterialLaw::EvaluateAtPoints()); on by default. Off, each of
+   * those asks the law for itself at every point. The two give the
+   * same residual, tangent and energy.
+   */
+  void SetLawAtPoints(bool on);
+  bool LawIsAtPoints() const { return law_at_points_; }
 
   /** @brief The state, at which Energy(), Residual() and Tangent() are
    * evaluated and from which Solve() starts, and the solution after it.
@@ -896,6 +937,21 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   const mfem::IntegrationRule* rule_ = nullptr;
   int rule_order_ = 0;
   std::unique_ptr<mfem::QuadratureSpace> law_space_;
+  // The law at the points of the rule at the state, where it is so
+  // evaluated (null otherwise), and one evaluation of it: what it makes
+  // beside the stress, whether it must succeed, and the points at which
+  // the last one failed (over the ranks).
+  LawAtPoints* Points();
+  void EvaluatePoints(const char* where);
+  MaterialLaw* about_mesh_ = nullptr;
+  Diffeomorphism* law_base_ = nullptr;
+  std::unique_ptr<LawAtPoints> points_;
+  // For EvaluateLaw() where the coefficients ask the law themselves.
+  std::unique_ptr<LawAtPoints> read_points_;
+  bool law_at_points_ = true;
+  bool points_energy_ = false, points_tangent_ = true;
+  bool points_must_succeed_ = true;
+  int points_failed_ = 0;
 
   // The reference: its residual's gravity parts and the loads of the two
   // rows, true dofs. The loads are made again after SetTime().

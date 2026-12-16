@@ -30,7 +30,7 @@
 //   slip    broken spaces on the solid and fluid SubMeshes, the nodal
 //           pairing J, the normal-jump penalty theta driven by
 //           augmented-Lagrangian iterations interleaved with the gauge
-//           source (examples/sliding_fluid_ellipse.cpp is the template).
+//           source (examples/parked/sliding_fluid_ellipse.cpp is the template).
 //
 // Results go to a JSON file for benchmarks/disc/check.py, which compares
 // both methods against disc_reference.py, absolute and in the interface

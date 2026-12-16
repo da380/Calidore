@@ -9,6 +9,8 @@
 #include <cmath>
 #include <limits>
 
+#include "Calidore/detail/maxwell_point.hpp"
+
 namespace Calidore {
 
 using namespace mfem;
@@ -74,6 +76,127 @@ int SolveStage(InternalVariableLaw& law, ElementTransformation& T,
 }
 
 // ---------------------------------------------------------------------------
+// The law at every point: the defaults
+
+int InternalVariableLaw::StageAtPoints(
+    const QuadratureFunction& strain, const QuadratureFunction& start, real_t h,
+    const StageOptions& options, QuadratureFunction& alpha,
+    QuadratureFunction* energy, QuadratureFunction* stress,
+    QuadratureFunction* tangent, bool closed_form) {
+  auto& space = detail::PointsOf(strain);
+  MFEM_VERIFY(strain.GetVDim() == size_ && start.GetSpace() == &space &&
+                  start.GetVDim() == num_internal_,
+              "InternalVariableLaw::StageAtPoints: the strain has a Mandel "
+              "vector at each point, and the start the law's internal "
+              "variables at each point of the same space.");
+  const auto n = num_internal_;
+  detail::PutOnPoints(alpha, space, n);
+  if (energy) {
+    detail::PutOnPoints(*energy, space, 1);
+  }
+  if (stress) {
+    detail::PutOnPoints(*stress, space, size_);
+  }
+  if (tangent) {
+    detail::PutOnPoints(*tangent, space, size_ * size_);
+  }
+  auto* mesh = space.GetMesh();
+  auto e = Vector(), a = Vector(), found = Vector(), S = Vector();
+  auto D = DenseMatrix(), dalpha_de = DenseMatrix(), dS_dalpha = DenseMatrix();
+  auto product = DenseMatrix(size_);
+  auto point = 0, failures = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      strain.GetValues(element, q, e);
+      start.GetValues(element, q, a);
+      const auto solved =
+          SolveStage(*this, *T, ip, e, a, h, found,
+                     tangent ? &dalpha_de : nullptr, options, closed_form) >= 0;
+      if (!solved) {
+        failures++;
+        found = a;
+      }
+      std::copy(found.GetData(), found.GetData() + n,
+                alpha.GetData() + point * n);
+      if (!energy && !stress && !tangent) {
+        continue;
+      }
+      const auto W = Energy(*T, ip, e, found, stress ? &S : nullptr,
+                            tangent ? &D : nullptr,
+                            tangent ? &dS_dalpha : nullptr, nullptr);
+      if (energy) {
+        (*energy)[point] = W;
+      }
+      if (stress) {
+        std::copy(S.GetData(), S.GetData() + size_,
+                  stress->GetData() + point * size_);
+      }
+      if (tangent) {
+        if (solved) {
+          // dS/dE at fixed internal variables, and through them.
+          Mult(dS_dalpha, dalpha_de, product);
+          D += product;
+        }
+        std::copy(D.GetData(), D.GetData() + size_ * size_,
+                  tangent->GetData() + point * size_ * size_);
+      }
+    }
+  }
+  return failures;
+}
+
+void InternalVariableLaw::RateAtPoints(const QuadratureFunction& strain,
+                                       const QuadratureFunction& alpha,
+                                       QuadratureFunction& rate) {
+  auto& space = detail::PointsOf(strain);
+  MFEM_VERIFY(strain.GetVDim() == size_ && alpha.GetSpace() == &space &&
+                  alpha.GetVDim() == num_internal_,
+              "InternalVariableLaw::RateAtPoints: the strain has a Mandel "
+              "vector at each point, and the internal variables are on the "
+              "same space.");
+  const auto n = num_internal_;
+  detail::PutOnPoints(rate, space, n);
+  auto* mesh = space.GetMesh();
+  auto e = Vector(), a = Vector(), r = Vector();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      strain.GetValues(element, q, e);
+      alpha.GetValues(element, q, a);
+      Rate(*T, ip, e, a, r, nullptr, nullptr);
+      std::copy(r.GetData(), r.GetData() + n, rate.GetData() + point * n);
+    }
+  }
+}
+
+void InternalVariableLaw::ReferenceStateAtPoints(QuadratureFunction& alpha) {
+  auto& space = detail::PointsOf(alpha);
+  const auto n = num_internal_;
+  detail::PutOnPoints(alpha, space, n);
+  auto* mesh = space.GetMesh();
+  auto a = Vector();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      ReferenceState(*T, ip, a);
+      std::copy(a.GetData(), a.GetData() + n, alpha.GetData() + point * n);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // StageLaw
 
 namespace {
@@ -116,22 +239,6 @@ StageLaw::StageLaw(InternalVariableLaw& law)
 
 StageLaw::~StageLaw() = default;
 
-void StageLaw::RecordTo(QuadratureFunction* record) {
-  MFEM_VERIFY(!record || (start_ && record->GetSpace() == start_->GetSpace() &&
-                          record->GetVDim() == law_->NumInternal()),
-              "StageLaw: the record is a field on the start's space, with a "
-              "component for each internal variable.");
-  record_ = record;
-}
-
-void StageLaw::RecordRateTo(QuadratureFunction* record) {
-  MFEM_VERIFY(!record || (start_ && record->GetSpace() == start_->GetSpace() &&
-                          record->GetVDim() == law_->NumInternal()),
-              "StageLaw: the record is a field on the start's space, with a "
-              "component for each internal variable.");
-  record_rate_ = record;
-}
-
 void StageLaw::SetStart(const QuadratureFunction& start) {
   MFEM_VERIFY(start.GetVDim() == law_->NumInternal(),
               "StageLaw: the start has a component for each of the law's "
@@ -168,17 +275,6 @@ real_t StageLaw::Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
                  tangent ? &dalpha_de_ : nullptr, options_, closed_form_);
   MFEM_VERIFY(iterations >= 0,
               "StageLaw: the stage's solve at a point did not converge.");
-  if (record_) {
-    auto at_point = Vector();
-    record_->GetValues(T.ElementNo, ip.index, at_point);
-    at_point = alpha_;
-  }
-  if (record_rate_) {
-    auto at_point = Vector();
-    law_->Rate(T, ip, e, alpha_, rate_, nullptr, nullptr);
-    record_rate_->GetValues(T.ElementNo, ip.index, at_point);
-    at_point = rate_;
-  }
   const auto energy = law_->Energy(T, ip, e, alpha_, S, tangent,
                                    tangent ? &dS_dalpha_ : nullptr, nullptr);
   if (tangent) {
@@ -188,6 +284,26 @@ real_t StageLaw::Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
     *tangent += product_;
   }
   return energy;
+}
+
+int StageLaw::EvaluateAtPoints(const QuadratureFunction& strain,
+                               QuadratureFunction* energy,
+                               QuadratureFunction* stress,
+                               QuadratureFunction* tangent) {
+  MFEM_VERIFY(start_, "StageLaw: evaluated before its start was set.");
+  MFEM_VERIFY(strain.GetSpace() == start_->GetSpace(),
+              "StageLaw::EvaluateAtPoints: the strains are at the points the "
+              "stage's start is at.");
+  // (Kept for LastRate(): the caller's field may be gone by then.)
+  last_strain_ = strain;
+  return law_->StageAtPoints(strain, *start_, h_, options_, last_alpha_, energy,
+                             stress, tangent, closed_form_);
+}
+
+void StageLaw::LastRate(QuadratureFunction& rate) {
+  MFEM_VERIFY(last_strain_.Size() > 0,
+              "StageLaw::LastRate: after an evaluation at the points.");
+  law_->RateAtPoints(last_strain_, last_alpha_, rate);
 }
 
 void StageLaw::InternalVariables(ElementTransformation& T,
@@ -202,6 +318,27 @@ void StageLaw::InternalVariables(ElementTransformation& T,
 
 // ---------------------------------------------------------------------------
 // MaxwellLaw
+
+namespace {
+
+// One more branch's projection on its range, by columns: the identity,
+// or the deviator for a branch in shear.
+void AppendRange(Vector& ranges, const DenseMatrix& deviator, bool shear) {
+  const auto ns = deviator.Height();
+  auto grown = Vector(ranges.Size() + ns * ns);
+  std::copy(ranges.GetData(), ranges.GetData() + ranges.Size(),
+            grown.GetData());
+  for (auto j = 0; j < ns; j++) {
+    for (auto i = 0; i < ns; i++) {
+      grown[ranges.Size() + i + j * ns] =
+          shear ? deviator(i, j) : (i == j ? 1.0 : 0.0);
+    }
+  }
+  ranges.SetSize(grown.Size());
+  ranges.Set(1.0, grown);
+}
+
+}  // namespace
 
 MaxwellLaw::MaxwellLaw(int dim, MatrixCoefficient& C_infinity,
                        MatrixCoefficient* T0)
@@ -220,11 +357,38 @@ void MaxwellLaw::AddBranch(MatrixCoefficient& C, Coefficient& tau) {
               "MaxwellLaw: a branch's tensor must be n_s x n_s.");
   branches_.push_back({&C, nullptr, &tau});
   SetNumInternal(NumBranches() * StrainSize());
+  AppendRange(ranges_, deviator_, false);
 }
 
 void MaxwellLaw::AddShearBranch(Coefficient& mu, Coefficient& tau) {
   branches_.push_back({nullptr, &mu, &tau});
   SetNumInternal(NumBranches() * StrainSize());
+  AppendRange(ranges_, deviator_, true);
+}
+
+void MaxwellLaw::SamplePoint(ElementTransformation& T,
+                             const IntegrationPoint& ip, bool tensors,
+                             bool times) {
+  const auto ns = StrainSize(), branches = NumBranches();
+  if (tensors) {
+    C_infinity_->Eval(C_q_, T, ip);
+    if (T0_) {
+      T0_->Eval(T0_q_, T, ip);
+      MatrixToMandel(T0_q_, t0_);
+    }
+    point_c_.SetSize(branches * ns * ns);
+    for (auto k = 0; k < branches; k++) {
+      BranchTensor(branches_[k], T, ip, branch_C_, range_);
+      std::copy(branch_C_.GetData(), branch_C_.GetData() + ns * ns,
+                point_c_.GetData() + k * ns * ns);
+    }
+  }
+  if (times) {
+    point_tau_.SetSize(branches);
+    for (auto k = 0; k < branches; k++) {
+      point_tau_[k] = branches_[k].tau->Eval(T, ip);
+    }
+  }
 }
 
 void MaxwellLaw::ReferenceState(ElementTransformation&,
@@ -258,18 +422,12 @@ real_t MaxwellLaw::Energy(ElementTransformation& T, const IntegrationPoint& ip,
   const auto ns = StrainSize(), n = NumInternal();
   MFEM_VERIFY(alpha.Size() == n,
               "MaxwellLaw: a viscous strain for each branch.");
-  C_infinity_->Eval(C_q_, T, ip);
-  stress_.SetSize(ns);
-  C_q_.Mult(e, stress_);
-  auto energy = 0.5 * (stress_ * e);
-  if (T0_) {
-    T0_->Eval(T0_q_, T, ip);
-    MatrixToMandel(T0_q_, t0_);
-    energy += t0_ * e;
-    stress_ += t0_;
+  SamplePoint(T, ip, true, false);
+  if (S) {
+    S->SetSize(ns);
   }
   if (dS_de) {
-    *dS_de = C_q_;
+    dS_de->SetSize(ns);
   }
   if (dS_dalpha) {
     dS_dalpha->SetSize(ns, n);
@@ -277,32 +435,12 @@ real_t MaxwellLaw::Energy(ElementTransformation& T, const IntegrationPoint& ip,
   if (dW_dalpha) {
     dW_dalpha->SetSize(n);
   }
-  difference_.SetSize(ns);
-  auto branch_stress = Vector(ns);
-  for (auto k = 0; k < NumBranches(); k++) {
-    BranchTensor(branches_[k], T, ip, C_q_, range_);
-    for (auto i = 0; i < ns; i++) {
-      difference_[i] = e[i] - alpha[k * ns + i];
-    }
-    C_q_.Mult(difference_, branch_stress);
-    energy += 0.5 * (branch_stress * difference_);
-    stress_ += branch_stress;
-    if (dS_de) {
-      *dS_de += C_q_;
-    }
-    for (auto i = 0; i < ns; i++) {
-      if (dW_dalpha) {
-        (*dW_dalpha)[k * ns + i] = -branch_stress[i];
-      }
-      for (auto j = 0; j < ns && dS_dalpha; j++) {
-        (*dS_dalpha)(i, k * ns + j) = -C_q_(i, j);
-      }
-    }
-  }
-  if (S) {
-    *S = stress_;
-  }
-  return energy;
+  return detail::maxwell_point::Energy(
+      ns, NumBranches(), C_q_.GetData(), T0_ ? t0_.GetData() : nullptr,
+      point_c_.GetData(), e.GetData(), alpha.GetData(),
+      S ? S->GetData() : nullptr, dS_de ? dS_de->GetData() : nullptr,
+      dS_dalpha ? dS_dalpha->GetData() : nullptr,
+      dW_dalpha ? dW_dalpha->GetData() : nullptr);
 }
 
 void MaxwellLaw::Rate(ElementTransformation& T, const IntegrationPoint& ip,
@@ -311,35 +449,18 @@ void MaxwellLaw::Rate(ElementTransformation& T, const IntegrationPoint& ip,
   const auto ns = StrainSize(), n = NumInternal();
   MFEM_VERIFY(alpha.Size() == n,
               "MaxwellLaw: a viscous strain for each branch.");
+  SamplePoint(T, ip, false, true);
   rate.SetSize(n);
   if (drate_de) {
     drate_de->SetSize(n, ns);
   }
   if (drate_dalpha) {
     drate_dalpha->SetSize(n);
-    *drate_dalpha = 0.0;
   }
-  for (auto k = 0; k < NumBranches(); k++) {
-    const auto& branch = branches_[k];
-    const auto shear = branch.C == nullptr;
-    const auto over_tau = 1.0 / branch.tau->Eval(T, ip);
-    for (auto i = 0; i < ns; i++) {
-      // The projection on the branch's range, of the strain less the
-      // viscous strain.
-      auto value = real_t{0};
-      for (auto j = 0; j < ns; j++) {
-        const auto p = shear ? deviator_(i, j) : (i == j ? 1.0 : 0.0);
-        value += p * (e[j] - alpha[k * ns + j]);
-        if (drate_de) {
-          (*drate_de)(k * ns + i, j) = p * over_tau;
-        }
-        if (drate_dalpha) {
-          (*drate_dalpha)(k * ns + i, k * ns + j) = -p * over_tau;
-        }
-      }
-      rate[k * ns + i] = value * over_tau;
-    }
-  }
+  detail::maxwell_point::Rate(
+      ns, NumBranches(), ranges_.GetData(), point_tau_.GetData(), e.GetData(),
+      alpha.GetData(), rate.GetData(), drate_de ? drate_de->GetData() : nullptr,
+      drate_dalpha ? drate_dalpha->GetData() : nullptr);
 }
 
 bool MaxwellLaw::ClosedFormStage(ElementTransformation& T,
@@ -347,31 +468,107 @@ bool MaxwellLaw::ClosedFormStage(ElementTransformation& T,
                                  const Vector& start, real_t h, Vector& alpha,
                                  DenseMatrix* dalpha_de) {
   const auto ns = StrainSize(), n = NumInternal();
+  SamplePoint(T, ip, false, true);
   alpha.SetSize(n);
   if (dalpha_de) {
     dalpha_de->SetSize(n, ns);
   }
-  for (auto k = 0; k < NumBranches(); k++) {
-    const auto& branch = branches_[k];
-    const auto shear = branch.C == nullptr;
-    const auto hk = h / branch.tau->Eval(T, ip);
-    // On the range of the branch (a + h_k E) / (1 + h_k); off it the
-    // start, which the rate leaves.
-    for (auto i = 0; i < ns; i++) {
-      auto on_range = real_t{0}, start_on_range = real_t{0};
-      for (auto j = 0; j < ns; j++) {
-        const auto p = shear ? deviator_(i, j) : (i == j ? 1.0 : 0.0);
-        on_range += p * (start[k * ns + j] + hk * e[j]);
-        start_on_range += p * start[k * ns + j];
-        if (dalpha_de) {
-          (*dalpha_de)(k * ns + i, j) = p * hk / (1.0 + hk);
-        }
+  detail::maxwell_point::Stage(ns, NumBranches(), ranges_.GetData(),
+                               point_tau_.GetData(), h, e.GetData(),
+                               start.GetData(), alpha.GetData(),
+                               dalpha_de ? dalpha_de->GetData() : nullptr);
+  return true;
+}
+
+int MaxwellLaw::StageAtPoints(const QuadratureFunction& strain,
+                              const QuadratureFunction& start, real_t h,
+                              const StageOptions& options,
+                              QuadratureFunction& alpha,
+                              QuadratureFunction* energy,
+                              QuadratureFunction* stress,
+                              QuadratureFunction* tangent, bool closed_form) {
+  const auto ns = StrainSize(), n = NumInternal(), branches = NumBranches();
+  if (!closed_form || branches > detail::maxwell_point::kMaxBranches) {
+    return InternalVariableLaw::StageAtPoints(
+        strain, start, h, options, alpha, energy, stress, tangent, closed_form);
+  }
+  auto& space = detail::PointsOf(strain);
+  MFEM_VERIFY(strain.GetVDim() == ns && start.GetSpace() == &space &&
+                  start.GetVDim() == n,
+              "MaxwellLaw::StageAtPoints: the strain has a Mandel vector at "
+              "each point, and the start a viscous strain for each branch at "
+              "each point of the same space.");
+  detail::PutOnPoints(alpha, space, n);
+  if (energy) {
+    detail::PutOnPoints(*energy, space, 1);
+  }
+  if (stress) {
+    detail::PutOnPoints(*stress, space, ns);
+  }
+  if (tangent) {
+    detail::PutOnPoints(*tangent, space, ns * ns);
+  }
+  // The parameters at the points, with the law's coefficients as they
+  // are now.
+  const auto points = space.GetSize();
+  const auto block = ns * ns;
+  all_c_infinity_.SetSize(points * block);
+  all_t0_.SetSize(T0_ ? points * ns : 0);
+  all_c_.SetSize(points * branches * block);
+  all_tau_.SetSize(points * branches);
+  auto* mesh = space.GetMesh();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      SamplePoint(*T, ip, true, true);
+      std::copy(C_q_.GetData(), C_q_.GetData() + block,
+                all_c_infinity_.GetData() + point * block);
+      if (T0_) {
+        std::copy(t0_.GetData(), t0_.GetData() + ns,
+                  all_t0_.GetData() + point * ns);
       }
-      alpha[k * ns + i] =
-          start[k * ns + i] - start_on_range + on_range / (1.0 + hk);
+      std::copy(point_c_.GetData(), point_c_.GetData() + branches * block,
+                all_c_.GetData() + point * branches * block);
+      std::copy(point_tau_.GetData(), point_tau_.GetData() + branches,
+                all_tau_.GetData() + point * branches);
     }
   }
-  return true;
+  // The stage, on the arrays alone. (An mfem::forall over the points in
+  // a source compiled for a device, with the arrays read there, is what
+  // running this on one would change; the function called is marked for
+  // it.)
+  const auto* c_infinity = all_c_infinity_.GetData();
+  const auto* t0 = T0_ ? all_t0_.GetData() : nullptr;
+  const auto* c = all_c_.GetData();
+  const auto* tau = all_tau_.GetData();
+  const auto* range = ranges_.GetData();
+  const auto* e = strain.GetData();
+  const auto* a = start.GetData();
+  auto* found = alpha.GetData();
+  auto* W = energy ? energy->GetData() : nullptr;
+  auto* S = stress ? stress->GetData() : nullptr;
+  auto* D = tangent ? tangent->GetData() : nullptr;
+  for (auto p = 0; p < points; p++) {
+    if (!W && !S && !D) {
+      detail::maxwell_point::Stage(ns, branches, range, tau + p * branches, h,
+                                   e + p * ns, a + p * n, found + p * n,
+                                   nullptr);
+      continue;
+    }
+    const auto value = detail::maxwell_point::StageWithStress(
+        ns, branches, c_infinity + p * block, t0 ? t0 + p * ns : nullptr,
+        c + p * branches * block, range, tau + p * branches, h, e + p * ns,
+        a + p * n, found + p * n, S ? S + p * ns : nullptr,
+        D ? D + p * block : nullptr);
+    if (W) {
+      W[p] = value;
+    }
+  }
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +713,19 @@ void PowerLawMaxwellLaw::Rate(ElementTransformation& T,
       rate[row] = factor * linear;
     }
   }
+}
+
+int PowerLawMaxwellLaw::StageAtPoints(
+    const QuadratureFunction& strain, const QuadratureFunction& start, real_t h,
+    const StageOptions& options, QuadratureFunction& alpha,
+    QuadratureFunction* energy, QuadratureFunction* stress,
+    QuadratureFunction* tangent, bool closed_form) {
+  if (powers_ > 0) {
+    return InternalVariableLaw::StageAtPoints(
+        strain, start, h, options, alpha, energy, stress, tangent, closed_form);
+  }
+  return MaxwellLaw::StageAtPoints(strain, start, h, options, alpha, energy,
+                                   stress, tangent, closed_form);
 }
 
 bool PowerLawMaxwellLaw::ClosedFormStage(ElementTransformation& T,

@@ -26,7 +26,7 @@ welded-slip gap measures the constraint machinery and nothing else.
   parallel): `-method welded` (one continuous space on the body
   SubMesh, Tikhonov gauge refinements) or `-method slip`
   (broken spaces, nodal pairing, normal-jump penalty + augmented
-  Lagrangian, as `examples/sliding_fluid_ellipse.cpp`). Responses are
+  Lagrangian, as `examples/parked/sliding_fluid_ellipse.cpp`). Responses are
   extracted convention-free: the harmonic coefficient of the field
   divided by that of the known pattern on the same circle.
 - `check.py` — runs the (order, refinement) ladder for both methods

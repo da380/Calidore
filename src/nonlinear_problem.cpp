@@ -86,6 +86,8 @@ QuasiStaticClampedProblem::QuasiStaticClampedProblem(
       *about_mesh, *map_);
   tangent_c_ =
       std::make_unique<MaterialTangentCoefficient>(*about_mesh, *map_);
+  about_mesh_ = about_mesh;
+  base_ = &base;
   rheology_ = std::make_unique<ReferentialElasticRheology>(
       dim, *tangent_c_, *tangent_stress_c_, *map_, law.SymmetricTangent());
   auto none = Vector(dim);
@@ -183,7 +185,81 @@ QuadratureSpace& QuasiStaticClampedProblem::LawSpace() {
   return *law_space_;
 }
 
-void QuasiStaticClampedProblem::EvaluateLaw() { internal_->Assemble(); }
+bool QuasiStaticClampedProblem::EvaluateLaw() {
+  if (Points()) {
+    return EvaluatePoints(false, false, "EvaluateLaw", false) == 0;
+  }
+  // The coefficients ask the law themselves: fields of this call's own.
+  if (!read_points_) {
+    read_points_ =
+        std::make_unique<LawAtPoints>(*about_mesh_, *map_, base_, LawSpace());
+  }
+  auto failed = read_points_->Evaluate(false, false);
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_)) {
+    auto local = failed;
+    MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+  }
+#endif
+  return failed == 0;
+}
+
+void QuasiStaticClampedProblem::SetLawAtPoints(bool on) {
+  law_at_points_ = on;
+  if (!on) {
+    energy_c_->UsePoints(nullptr);
+    stress_c_->UsePoints(nullptr);
+    tangent_stress_c_->UsePoints(nullptr);
+    tangent_c_->UsePoints(nullptr);
+    points_.reset();
+  }
+}
+
+bool QuasiStaticClampedProblem::LawIsAtPoints() const {
+  // (In parallel the generator is the whole mesh's.)
+  const auto generator = fes_->GetMesh()->MeshGenerator();
+  return law_at_points_ && generator != 3 && generator < 4;
+}
+
+LawAtPoints* QuasiStaticClampedProblem::Points() {
+  if (!LawIsAtPoints()) {
+    return nullptr;
+  }
+  if (!points_) {
+    points_ =
+        std::make_unique<LawAtPoints>(*about_mesh_, *map_, base_, LawSpace());
+    energy_c_->UsePoints(points_.get());
+    stress_c_->UsePoints(points_.get());
+    tangent_stress_c_->UsePoints(points_.get());
+    tangent_c_->UsePoints(points_.get());
+  }
+  return points_.get();
+}
+
+int QuasiStaticClampedProblem::EvaluatePoints(bool energy, bool tangent,
+                                              const char* where,
+                                              bool must_succeed) {
+  auto* points = Points();
+  if (!points) {
+    return 0;
+  }
+  auto failed = points->Evaluate(energy, tangent);
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_)) {
+    auto local = failed;
+    MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+  }
+#endif
+  if (failed > 0) {
+    points->Invalidate();
+  }
+  MFEM_VERIFY(!must_succeed || failed == 0,
+              "QuasiStaticClampedProblem::"
+                  << where << ": the law could not be evaluated at " << failed
+                  << " of its points (a stage's solve at a point that did not "
+                     "converge).");
+  return failed;
+}
 
 int QuasiStaticClampedProblem::TangentAssemblies() const {
   return tangent_->NumAssemblies();
@@ -194,6 +270,7 @@ real_t QuasiStaticClampedProblem::Norm(const GridFunction& v) const {
 }
 
 real_t QuasiStaticClampedProblem::Energy() {
+  EvaluatePoints(true, true, "Energy", true);
   auto* mesh = fes_->GetMesh();
   auto energy = real_t{0};
   for (auto e = 0; e < mesh->GetNE(); e++) {
@@ -222,6 +299,13 @@ real_t QuasiStaticClampedProblem::Energy() {
 }
 
 void QuasiStaticClampedProblem::Residual(Vector& r) {
+  // (With the tangent, so that a tangent marked for assembly at this
+  // state before this call still finds its fields.)
+  EvaluatePoints(false, true, "Residual", true);
+  AssembleResidual(r);
+}
+
+void QuasiStaticClampedProblem::AssembleResidual(Vector& r) {
   if (!load_assembled_) {
     load_->Assemble();
     load_assembled_ = true;
@@ -232,6 +316,7 @@ void QuasiStaticClampedProblem::Residual(Vector& r) {
 }
 
 LinearQuasiStaticClampedProblem& QuasiStaticClampedProblem::Tangent() {
+  EvaluatePoints(false, true, "Tangent", true);
   tangent_->MarkOperatorDirty();
   return *tangent_;
 }
@@ -269,8 +354,22 @@ bool QuasiStaticClampedProblem::Solve() {
   auto newton = options_.refresh_contraction <= 0.0;
   auto refresh = true;
   auto previous = real_t{0};
+  // A law that cannot be evaluated at a state (a stage's solve at a
+  // point that does not converge) ends the solve as failed.
+  const auto law_failed = [&](int points) {
+    if (print) {
+      std::cout << "QuasiStaticClampedProblem: the law could not be evaluated "
+                   "at "
+                << points << " of its points.\n";
+    }
+    return false;
+  };
   for (auto it = 0; it < options_.max_iterations; it++) {
-    Residual(residual);
+    // The law at the state, once for the residual and the tangent.
+    if (const auto failed = EvaluatePoints(false, refresh, "Solve", false)) {
+      return law_failed(failed);
+    }
+    AssembleResidual(residual);
     residual.Neg();
     if (refresh) {
       tangent_->MarkOperatorDirty();
@@ -314,16 +413,27 @@ bool QuasiStaticClampedProblem::Solve() {
         step = std::ldexp(real_t{1}, -k);
         *u_ = start;
         u_->Add(step, correction);
-        Residual(trial);
+        // A length at which the law cannot be evaluated is not taken.
+        if (EvaluatePoints(false, false, "Solve", false) > 0) {
+          continue;
+        }
+        AssembleResidual(trial);
         found = FreeNorm(trial) <= (1.0 - 1e-4 * step) * before;
       }
       if (!found) {
         step = 1.0;
         *u_ = start;
         *u_ += correction;
+        if (points_) {
+          points_->Invalidate();
+        }
       }
     } else {
       *u_ += correction;
+      if (points_) {
+        // The state has moved: the law's fields are of the one before.
+        points_->Invalidate();
+      }
     }
     const auto scale = Norm(*u_);
     corrections_.push_back(size);
@@ -452,6 +562,8 @@ void QuasiStaticSelfGravitatingProblem::Initialise(
       *about_mesh, *map_);
   tangent_c_ =
       std::make_unique<MaterialTangentCoefficient>(*about_mesh, *map_);
+  about_mesh_ = about_mesh;
+  law_base_ = &base;
   rheology_ = std::make_unique<ReferentialElasticRheology>(
       dim, *tangent_c_, *tangent_stress_c_, *map_, law_->SymmetricTangent());
   zeta_c_ = std::make_unique<GridFunctionCoefficient>(zeta_.get());
@@ -1735,15 +1847,91 @@ QuadratureSpace& QuasiStaticSelfGravitatingProblem::LawSpace() {
   return *law_space_;
 }
 
-void QuasiStaticSelfGravitatingProblem::EvaluateLaw() {
+bool QuasiStaticSelfGravitatingProblem::EvaluateLaw() {
   EnsureReference();
   SyncFields();
-  internal_->Assemble();
+  if (Points()) {
+    const auto tangent = points_tangent_, must = points_must_succeed_;
+    points_tangent_ = false;
+    points_must_succeed_ = false;
+    EvaluatePoints("EvaluateLaw");
+    points_tangent_ = tangent;
+    points_must_succeed_ = must;
+    return points_failed_ == 0;
+  }
+  // The coefficients ask the law themselves: fields of this call's own.
+  if (!read_points_) {
+    read_points_ = std::make_unique<LawAtPoints>(*about_mesh_, *map_, law_base_,
+                                                 LawSpace());
+  }
+  auto failed = read_points_->Evaluate(false, false);
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    auto local = failed;
+    MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+  }
+#endif
+  return failed == 0;
+}
+
+void QuasiStaticSelfGravitatingProblem::SetLawAtPoints(bool on) {
+  law_at_points_ = on;
+  if (!on) {
+    energy_c_->UsePoints(nullptr);
+    stress_c_->UsePoints(nullptr);
+    tangent_stress_c_->UsePoints(nullptr);
+    tangent_c_->UsePoints(nullptr);
+    points_.reset();
+  }
+}
+
+LawAtPoints* QuasiStaticSelfGravitatingProblem::Points() {
+  if (!law_at_points_) {
+    return nullptr;
+  }
+  if (!points_) {
+    points_ = std::make_unique<LawAtPoints>(*about_mesh_, *map_, law_base_,
+                                            LawSpace());
+    energy_c_->UsePoints(points_.get());
+    stress_c_->UsePoints(points_.get());
+    tangent_stress_c_->UsePoints(points_.get());
+    tangent_c_->UsePoints(points_.get());
+  }
+  return points_.get();
+}
+
+void QuasiStaticSelfGravitatingProblem::EvaluatePoints(const char* where) {
+  points_failed_ = 0;
+  auto* points = Points();
+  if (!points) {
+    return;
+  }
+  points_failed_ = points->Evaluate(points_energy_, points_tangent_);
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    auto local = points_failed_;
+    MPI_Allreduce(&local, &points_failed_, 1, MPI_INT, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  if (points_failed_ > 0) {
+    points->Invalidate();
+  }
+  MFEM_VERIFY(!points_must_succeed_ || points_failed_ == 0,
+              "QuasiStaticSelfGravitatingProblem::"
+                  << where << ": the law could not be evaluated at "
+                  << points_failed_
+                  << " of its points (a stage's solve at a point that did not "
+                     "converge).");
 }
 
 void QuasiStaticSelfGravitatingProblem::EnsureReference() {
   if (reference_ready_ && loads_ready_) {
     return;
+  }
+  if (points_) {
+    // (The state is set aside and put back below.)
+    points_->Invalidate();
   }
   // The reference, with nothing displaced: its discrete potential, the
   // gravity parts of its residual, and the load of the potential's row.
@@ -1920,6 +2108,13 @@ void QuasiStaticSelfGravitatingProblem::StateResidual(
   r_zeta -= reference_zeta_;
   r_zeta -= load_zeta_;
 
+  // The law at the state, once for this residual and for a tangent
+  // made at the state.
+  EvaluatePoints("the residual");
+  if (points_failed_ > 0) {
+    // (In a solve, which reads this and gives the residual up.)
+    return;
+  }
   internal_->Assemble();
   r_u.SetSize(fes_u_->GetTrueVSize());
   if (const auto* P = fes_u_->GetProlongationMatrix()) {
@@ -2009,7 +2204,9 @@ real_t QuasiStaticSelfGravitatingProblem::Energy() {
   SyncFields();
   auto at = NewLinear(false);
   auto r_u = Vector(), r_zeta = Vector(), a_zeta = Vector();
+  points_energy_ = true;
   StateResidual(*at, r_u, r_zeta, &a_zeta);
+  points_energy_ = false;
 
   auto* mesh = fes_u_->GetMesh();
   auto energy = real_t{0};
@@ -2066,6 +2263,7 @@ LinearQuasiStaticReferentialSelfGravitatingProblem&
 QuasiStaticSelfGravitatingProblem::Tangent() {
   EnsureReference();
   SyncFields();
+  EvaluatePoints("Tangent");
   tangent_ = NewLinear(false, !fluids_.empty(), ocean_);
   return *tangent_;
 }
@@ -2076,6 +2274,25 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
   corrections_.clear();
   steps_.clear();
   const auto print = options_.print && Root(*fes_u_);
+  // In a solve a law that cannot be evaluated at a state (a stage's
+  // solve at a point that does not converge) fails the solve, or turns
+  // down a length of a search; outside one it is refused.
+  struct Restore {
+    QuasiStaticSelfGravitatingProblem* problem;
+    ~Restore() {
+      problem->points_must_succeed_ = true;
+      problem->points_tangent_ = true;
+    }
+  } restore{this};
+  points_must_succeed_ = false;
+  const auto law_failed = [&] {
+    if (print) {
+      std::cout << "QuasiStaticSelfGravitatingProblem: the law could not be "
+                   "evaluated at "
+                << points_failed_ << " of its points.\n";
+    }
+    return false;
+  };
   auto r_u = Vector(), r_zeta = Vector(), r_gamma = Vector();
   auto r_omega = Vector();
   auto force = Vector(fes_u_->GetVSize());
@@ -2148,7 +2365,11 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
       r_omega = c_omega;
     } else {
       at = NewLinear(false);
+      points_tangent_ = refresh;
       StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
+      if (points_failed_ > 0) {
+        return law_failed();
+      }
     }
     const auto before = options_.backtracking > 0
                             ? residual_norm(r_u, r_zeta, r_gamma, r_omega)
@@ -2232,6 +2453,10 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
           centre_.Add(length, tangent_->SpinCentreChange());
         }
       }
+      if (points_) {
+        // The state has moved: the law's fields are of the one before.
+        points_->Invalidate();
+      }
     };
     auto step = real_t{1};
     if (options_.backtracking > 0 &&
@@ -2257,7 +2482,14 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
         take(step);
         SyncFields();
         carried = NewLinear(false);
+        // (With the tangent where the next iteration makes one: a length
+        // taken here is that iteration's state.)
+        points_tangent_ = newton;
         StateResidual(*carried, c_u, c_zeta, nullptr, &c_gamma, &c_omega);
+        if (points_failed_ > 0) {
+          // A length at which the law cannot be evaluated is not taken.
+          continue;
+        }
         found = residual_norm(c_u, c_zeta, c_gamma, c_omega) <=
                 (1.0 - 1e-4 * step) * before;
       }

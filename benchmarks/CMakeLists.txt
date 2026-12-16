@@ -145,10 +145,11 @@ benchmark_launcher(perturbation perturbation plot)
 
 # Four sub-families, each with its launchers in
 # <build>/benchmarks/viscoelastic/<sub-family>/ (viscoelastic/README.md):
-# the stepper survey on the beam example, the gravitating Love-number
+# the stepper survey on a clamped beam, the gravitating Love-number
 # histories against pyslfp, and the non-gravitating box and sphere
 # benchmarks with exact references.
 
+benchmark_driver(viscoelastic/stepping viscoelastic_schemes)
 benchmark_launcher(viscoelastic/stepping viscoelastic/stepping survey)
 
 benchmark_driver(viscoelastic/love viscoelastic_love)

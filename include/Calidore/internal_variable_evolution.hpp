@@ -111,11 +111,13 @@ class InternalVariableEvolution : public mfem::TimeDependentOperator {
   // which is recorded or aborts.
   bool SolveStageProblem(const mfem::Vector& start, mfem::real_t h,
                          const char* where) const;
+  // A failure: fatal, or recorded.
+  void Failed(const std::string& message) const;
 
   QuasiStaticProblem* problem_;
   StageLaw* stage_;
   mfem::QuadratureSpace* space_;
-  mutable mfem::QuadratureFunction start_, record_;
+  mutable mfem::QuadratureFunction start_, rate_;
   bool abort_on_failure_ = true;
   mutable int solve_failures_ = 0, solves_ = 0, solves_at_floor_ = 0;
   mutable std::string first_failure_;

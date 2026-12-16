@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+
 #include "NonlinearTestCommon.hpp"
 #include "TestCommon.hpp"
 
@@ -29,6 +32,13 @@
     Euler: first order against the closed form for the Maxwell law, and
     against a fine integration for the other.
   - The Maxwell law dissipates.
+  - A law at every point at once (MaterialLaw::EvaluateAtPoints(),
+    InternalVariableLaw::StageAtPoints(), RateAtPoints(),
+    ReferenceStateAtPoints()): the fields are the values at each point,
+    for the laws in the strain alone, a law about a mapped equilibrium
+    with an inner law of each kind, and the stage of each law with
+    internal variables, as a law and through StageLaw; a stage that does
+    not converge at a point is counted and does not abort.
 */
 
 namespace {
@@ -732,6 +742,326 @@ INSTANTIATE_TEST_SUITE_P(Dims, InternalVariableLawTest, testing::Values(2, 3));
 // the tolerance on the internal variables for some pressures and not
 // for others. The solve stops there, and the stage's equations are met
 // to that rounding.
+// ---------------------------------------------------------------------------
+// A law at every point at once.
+
+namespace {
+
+// A field of symmetric tensors at the points, another at each point.
+QuadratureFunction TensorField(Points& points, int dim, real_t size,
+                               real_t phase) {
+  auto field =
+      QuadratureFunction(&points.space, SymmetricTensorBasis::Size(dim));
+  auto at = Vector();
+  auto point = 0;
+  for (auto element = 0; element < points.mesh.GetNE(); element++) {
+    const auto n = points.space.GetIntRule(element).GetNPoints();
+    for (auto q = 0; q < n; q++, point++) {
+      // (Copied: assigning the temporary would move its data in and
+      // leave the field's untouched.)
+      const auto value = Tensor(dim, size, phase + 0.37 * point);
+      field.GetValues(element, q, at);
+      at.Set(1.0, value);
+    }
+  }
+  return field;
+}
+
+// Internal variables of the Maxwell law of the tests at the points.
+QuadratureFunction MaxwellField(Points& points, int dim, real_t size) {
+  const auto ns = SymmetricTensorBasis::Size(dim);
+  auto field = QuadratureFunction(&points.space, 2 * ns);
+  auto at = Vector();
+  auto point = 0;
+  for (auto element = 0; element < points.mesh.GetNE(); element++) {
+    const auto n = points.space.GetIntRule(element).GetNPoints();
+    for (auto q = 0; q < n; q++, point++) {
+      const auto value = MaxwellState(dim, size, 0.9 + 0.53 * point);
+      field.GetValues(element, q, at);
+      at.Set(1.0, value);
+    }
+  }
+  return field;
+}
+
+// A mapping of the body that is not affine.
+CallableDiffeomorphism Bent(int dim) {
+  return CallableDiffeomorphism(
+      dim,
+      [](const Vector& x, Vector& y) {
+        y = x;
+        y[0] += 0.1 * x[0] * x[1];
+        y[1] += 0.05 * x[0] * x[0];
+      },
+      [](const Vector& x, DenseMatrix& F) {
+        F = 0.0;
+        for (auto i = 0; i < F.Height(); i++) {
+          F(i, i) = 1.0;
+        }
+        F(0, 0) += 0.1 * x[1];
+        F(0, 1) += 0.1 * x[0];
+        F(1, 0) += 0.1 * x[0];
+      });
+}
+
+// The fields of a law in the strain alone against the law at each point.
+void CheckAtPoints(MaterialLaw& law, Points& points,
+                   const QuadratureFunction& strain) {
+  const auto ns = law.StrainSize();
+  auto energy = QuadratureFunction(), stress = QuadratureFunction();
+  auto tangent = QuadratureFunction(), alone = QuadratureFunction();
+  EXPECT_EQ(law.EvaluateAtPoints(strain, &energy, &stress, &tangent), 0);
+  // The stress asked for alone is the same stress.
+  EXPECT_EQ(law.EvaluateAtPoints(strain, nullptr, &alone, nullptr), 0);
+  ASSERT_EQ(energy.Size(), points.space.GetSize());
+  ASSERT_EQ(stress.Size(), ns * points.space.GetSize());
+  ASSERT_EQ(tangent.Size(), ns * ns * points.space.GetSize());
+  ASSERT_EQ(alone.Size(), stress.Size());
+  auto e = Vector(), S = Vector();
+  auto D = DenseMatrix();
+  auto point = 0;
+  for (auto element = 0; element < points.mesh.GetNE(); element++) {
+    const auto n = points.space.GetIntRule(element).GetNPoints();
+    for (auto q = 0; q < n; q++, point++) {
+      auto at = points.Point(element, q);
+      strain.GetValues(element, q, e);
+      const auto W = law.Evaluate(*at.T, at.ip, e, &S, &D);
+      EXPECT_DOUBLE_EQ(energy[point], W);
+      for (auto i = 0; i < ns; i++) {
+        EXPECT_DOUBLE_EQ(stress[point * ns + i], S[i]);
+        EXPECT_DOUBLE_EQ(alone[point * ns + i], S[i]);
+        for (auto j = 0; j < ns; j++) {
+          EXPECT_DOUBLE_EQ(tangent[(point * ns + j) * ns + i], D(i, j));
+        }
+      }
+    }
+  }
+}
+
+// The stage of a law with internal variables at every point: against
+// SolveStage() and the stage as a law at each point, and through
+// StageLaw's fields; the rate and the reference state likewise.
+void CheckStageAtPoints(InternalVariableLaw& law, Points& points,
+                        const QuadratureFunction& strain,
+                        const QuadratureFunction& start, real_t h) {
+  const auto ns = law.StrainSize(), n = law.NumInternal();
+  auto alpha = QuadratureFunction(), energy = QuadratureFunction();
+  auto stress = QuadratureFunction(), tangent = QuadratureFunction();
+  EXPECT_EQ(law.StageAtPoints(strain, start, h, StageOptions(), alpha, &energy,
+                              &stress, &tangent),
+            0);
+  auto only = QuadratureFunction();
+  EXPECT_EQ(law.StageAtPoints(strain, start, h, StageOptions(), only, nullptr,
+                              nullptr, nullptr),
+            0);
+  auto stage = StageLaw(law, start, h);
+  auto stage_energy = QuadratureFunction(), stage_stress = QuadratureFunction();
+  auto stage_tangent = QuadratureFunction();
+  EXPECT_EQ(stage.EvaluateAtPoints(strain, &stage_energy, &stage_stress,
+                                   &stage_tangent),
+            0);
+  auto rate = QuadratureFunction(), reference = QuadratureFunction();
+  law.RateAtPoints(strain, alpha, rate);
+  reference.SetSpace(&points.space, n);
+  law.ReferenceStateAtPoints(reference);
+  ASSERT_EQ(alpha.Size(), n * points.space.GetSize());
+  ASSERT_EQ(stage.LastInternalVariables().Size(), alpha.Size());
+  ASSERT_EQ(rate.Size(), alpha.Size());
+
+  auto e = Vector(), a = Vector(), found = Vector(), S = Vector();
+  auto r = Vector(), at_rest = Vector();
+  auto D = DenseMatrix();
+  auto point = 0;
+  for (auto element = 0; element < points.mesh.GetNE(); element++) {
+    const auto count = points.space.GetIntRule(element).GetNPoints();
+    for (auto q = 0; q < count; q++, point++) {
+      auto at = points.Point(element, q);
+      strain.GetValues(element, q, e);
+      start.GetValues(element, q, a);
+      ASSERT_GE(SolveStage(law, *at.T, at.ip, e, a, h, found), 0);
+      const auto W = stage.Evaluate(*at.T, at.ip, e, &S, &D);
+      law.Rate(*at.T, at.ip, e, found, r, nullptr, nullptr);
+      law.ReferenceState(*at.T, at.ip, at_rest);
+      EXPECT_DOUBLE_EQ(energy[point], W);
+      EXPECT_DOUBLE_EQ(stage_energy[point], W);
+      for (auto i = 0; i < n; i++) {
+        EXPECT_DOUBLE_EQ(alpha[point * n + i], found[i]);
+        EXPECT_DOUBLE_EQ(only[point * n + i], found[i]);
+        EXPECT_DOUBLE_EQ(stage.LastInternalVariables()[point * n + i],
+                         found[i]);
+        EXPECT_DOUBLE_EQ(rate[point * n + i], r[i]);
+        EXPECT_DOUBLE_EQ(reference[point * n + i], at_rest[i]);
+      }
+      for (auto i = 0; i < ns; i++) {
+        EXPECT_DOUBLE_EQ(stress[point * ns + i], S[i]);
+        EXPECT_DOUBLE_EQ(stage_stress[point * ns + i], S[i]);
+        for (auto j = 0; j < ns; j++) {
+          EXPECT_DOUBLE_EQ(tangent[(point * ns + j) * ns + i], D(i, j));
+          EXPECT_DOUBLE_EQ(stage_tangent[(point * ns + j) * ns + i], D(i, j));
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
+
+TEST_P(InternalVariableLawTest, ALawAtEveryPointIsTheLawAtEachPoint) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto material = Material(dim);
+  auto skewed = SkewedLaw(material.cubic, 0.2);
+  const auto strain = TensorField(points, dim, 0.05, 0.4);
+  // The strains are of the size asked for at every point.
+  for (auto point = 0; point < points.space.GetSize(); point++) {
+    auto largest = real_t{0};
+    for (auto i = 0; i < strain.GetVDim(); i++) {
+      largest =
+          std::max(largest, std::abs(strain[point * strain.GetVDim() + i]));
+    }
+    ASSERT_GT(largest, 0.005);
+  }
+  CheckAtPoints(material.quadratic, points, strain);
+  CheckAtPoints(material.cubic, points, strain);
+  CheckAtPoints(skewed, points, strain);
+  // About an equilibrium that is a mapping of the mesh: the inner law
+  // one in the strain, and one that is a stage.
+  auto bent = Bent(dim);
+  auto mapped = MappedMaterialLaw(material.cubic, bent);
+  CheckAtPoints(mapped, points, strain);
+  auto maxwell = Maxwell(dim);
+  const auto start = MaxwellField(points, dim, 0.03);
+  auto stage = StageLaw(maxwell.law, start, 0.6);
+  auto mapped_stage = MappedMaterialLaw(stage, bent);
+  CheckAtPoints(mapped_stage, points, strain);
+}
+
+TEST_P(InternalVariableLawTest, AStageAtEveryPointIsTheStageAtEachPoint) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  const auto strain = TensorField(points, dim, 0.02, 0.4);
+  auto maxwell = Maxwell(dim);
+  auto power = PowerLaw(dim);
+  auto steered = SteeredLaw(dim);
+  const auto maxwell_start = MaxwellField(points, dim, 0.03);
+  CheckStageAtPoints(maxwell.law, points, strain, maxwell_start, 0.6);
+  CheckStageAtPoints(power.law, points, strain, maxwell_start, 0.6);
+  const auto steered_start = TensorField(points, dim, 0.03, 1.9);
+  CheckStageAtPoints(steered, points, strain, steered_start, 0.6);
+}
+
+// The Maxwell law's own stage at all the points (its closed form on
+// arrays, its coefficients sampled at the points) against the default's
+// loop over the points; against the stage by Newton's method at each
+// point, to that method's tolerance; and for the law with power laws to
+// set, the same where none is set.
+TEST_P(InternalVariableLawTest, TheMaxwellLawsOwnStageAtThePoints) {
+  const auto dim = GetParam();
+  auto points = Points(dim);
+  auto maxwell = Maxwell(dim);
+  const auto strain = TensorField(points, dim, 0.02, 0.4);
+  const auto start = MaxwellField(points, dim, 0.03);
+  const auto h = 0.6;
+  struct Fields {
+    QuadratureFunction alpha, energy, stress, tangent;
+  };
+  Fields own, by_default, newton, unset;
+  EXPECT_EQ(
+      maxwell.law.StageAtPoints(strain, start, h, StageOptions(), own.alpha,
+                                &own.energy, &own.stress, &own.tangent),
+      0);
+  EXPECT_EQ(maxwell.law.InternalVariableLaw::StageAtPoints(
+                strain, start, h, StageOptions(), by_default.alpha,
+                &by_default.energy, &by_default.stress, &by_default.tangent),
+            0);
+  EXPECT_EQ(maxwell.law.StageAtPoints(strain, start, h, StageOptions(),
+                                      newton.alpha, &newton.energy,
+                                      &newton.stress, &newton.tangent, false),
+            0);
+  // The same body with power laws to set, and none set.
+  auto plain = PowerLawMaxwellLaw(dim, maxwell.C, &maxwell.T0);
+  plain.AddBranch(maxwell.C1, maxwell.tau1);
+  plain.AddShearBranch(maxwell.mu2, maxwell.tau2);
+  EXPECT_EQ(plain.StageAtPoints(strain, start, h, StageOptions(), unset.alpha,
+                                &unset.energy, &unset.stress, &unset.tangent),
+            0);
+  const auto apart = [](const Vector& a, const Vector& b) {
+    EXPECT_EQ(a.Size(), b.Size());
+    auto d = Vector(a);
+    d -= b;
+    return d.Normlinf();
+  };
+  ASSERT_GT(own.alpha.Normlinf(), 0.01);
+  ASSERT_GT(own.tangent.Normlinf(), 0.1);
+  for (const auto* other : {&by_default, &unset}) {
+    EXPECT_LT(apart(own.alpha, other->alpha), 1e-15);
+    EXPECT_LT(apart(own.energy, other->energy), 1e-15);
+    EXPECT_LT(apart(own.stress, other->stress), 1e-14);
+    EXPECT_LT(apart(own.tangent, other->tangent), 1e-14);
+  }
+  EXPECT_LT(apart(own.alpha, newton.alpha), 1e-13);
+  EXPECT_LT(apart(own.stress, newton.stress), 1e-12);
+  EXPECT_LT(apart(own.tangent, newton.tangent), 1e-12);
+  // The internal variables alone.
+  auto alone = QuadratureFunction();
+  EXPECT_EQ(maxwell.law.StageAtPoints(strain, start, h, StageOptions(), alone,
+                                      nullptr, nullptr, nullptr),
+            0);
+  EXPECT_LT(apart(alone, own.alpha), 1e-15);
+}
+
+// A stage that does not converge at a point: counted, the internal
+// variables left at the start there, and nothing aborts.
+TEST(InternalVariableLawAtPoints, AStageThatFailsIsCounted) {
+  const auto dim = 2;
+  auto points = Points(dim);
+  auto power = PowerLaw(dim);
+  const auto strain = TensorField(points, dim, 0.02, 0.4);
+  const auto start = MaxwellField(points, dim, 0.03);
+  auto options = StageOptions();
+  options.max_iterations = 1;
+  const auto n = power.law.NumInternal();
+  // At each point.
+  auto failed = std::vector<bool>();
+  auto e = Vector(), a = Vector(), found = Vector();
+  for (auto element = 0; element < points.mesh.GetNE(); element++) {
+    const auto count = points.space.GetIntRule(element).GetNPoints();
+    for (auto q = 0; q < count; q++) {
+      auto at = points.Point(element, q);
+      strain.GetValues(element, q, e);
+      start.GetValues(element, q, a);
+      failed.push_back(SolveStage(power.law, *at.T, at.ip, e, a, 0.6, found,
+                                  nullptr, options) < 0);
+    }
+  }
+  const auto expected =
+      static_cast<int>(std::count(failed.begin(), failed.end(), true));
+  ASSERT_GT(expected, 0);
+  auto alpha = QuadratureFunction(), stress = QuadratureFunction();
+  auto tangent = QuadratureFunction();
+  EXPECT_EQ(power.law.StageAtPoints(strain, start, 0.6, options, alpha, nullptr,
+                                    &stress, &tangent),
+            expected);
+  for (auto point = 0u; point < failed.size(); point++) {
+    if (failed[point]) {
+      for (auto i = 0; i < n; i++) {
+        EXPECT_EQ(alpha[point * n + i], start[point * n + i]);
+      }
+    }
+  }
+  for (auto i = 0; i < stress.Size(); i++) {
+    EXPECT_TRUE(std::isfinite(stress[i]));
+  }
+  for (auto i = 0; i < tangent.Size(); i++) {
+    EXPECT_TRUE(std::isfinite(tangent[i]));
+  }
+  // As a law: the count comes back where the stage at a point aborts.
+  auto stage = StageLaw(power.law, start, 0.6);
+  stage.Options() = options;
+  EXPECT_EQ(stage.EvaluateAtPoints(strain, nullptr, &stress, nullptr),
+            expected);
+}
+
 TEST(InternalVariableLawFloor, AStageStopsAtTheFloorOfRounding) {
   const auto dim = 2;
   auto points = Points(dim);

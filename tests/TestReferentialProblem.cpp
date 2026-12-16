@@ -1239,7 +1239,7 @@ TEST(ReferentialProblem, GaugedFluidCrossCheck2D) {
 }
 
 // Pre-stress in loading (the ellipse benchmark of
-// examples/prestress_loading.cpp, in miniature): the loading response
+// examples/parked/prestress_loading.cpp, in miniature): the loading response
 // with the full minimum-deviatoric equilibrium stress versus the
 // quasi-hydrostatic approximation (its pressure part only) must differ,
 // with the difference growing with ellipticity, and remain a

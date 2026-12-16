@@ -59,6 +59,8 @@
 
 namespace Calidore {
 
+struct StageOptions;
+
 /**
  * @brief A law with internal variables about a given equilibrium: at a
  * point, the energy density with its derivatives, and the rate of the
@@ -146,6 +148,50 @@ class InternalVariableLaw {
    * symmetry.
    */
   virtual bool SymmetricStage() const { return false; }
+
+  /**
+   * @brief A stage at every point of a quadrature space: its internal
+   * variables, with the energy, the stress and the consistent tangent
+   * @f$\partial\mathbf S/\partial\mathbf E + (\partial\mathbf S/
+   * \partial\alpha)(\partial\alpha/\partial\mathbf E)@f$ there.
+   *
+   * The fields are by point, as MaterialLaw::EvaluateAtPoints() has
+   * them. Here it is a loop on the host over the points: SolveStage()
+   * and Energy() at each. A law may override it, with its parameters
+   * sampled at the points by itself.
+   *
+   * @param strain The Green strain, a Mandel vector a point.
+   * @param start, h The stage's start, the law's number of internal
+   * variables a point, and its weight.
+   * @param alpha The stage's internal variables, put on the strain's
+   * space where it is not on it.
+   * @param energy, stress, tangent As MaterialLaw::EvaluateAtPoints();
+   * not computed where null.
+   * @param closed_form Whether the law's stage in closed form is used
+   * where it has one.
+   * @return The number of points at which the stage's solve did not
+   * converge. At such a point the internal variables are left at the
+   * start and the stress and the tangent are the law's there: values
+   * that are finite and not a solution.
+   */
+  virtual int StageAtPoints(const mfem::QuadratureFunction& strain,
+                            const mfem::QuadratureFunction& start,
+                            mfem::real_t h, const StageOptions& options,
+                            mfem::QuadratureFunction& alpha,
+                            mfem::QuadratureFunction* energy,
+                            mfem::QuadratureFunction* stress,
+                            mfem::QuadratureFunction* tangent,
+                            bool closed_form = true);
+
+  /** @brief The rate at every point of a quadrature space, at given
+   * strains and internal variables; a loop over Rate() here. */
+  virtual void RateAtPoints(const mfem::QuadratureFunction& strain,
+                            const mfem::QuadratureFunction& alpha,
+                            mfem::QuadratureFunction& rate);
+
+  /** @brief The reference state at every point of the space @p alpha is
+   * on; a loop over ReferenceState() here. */
+  virtual void ReferenceStateAtPoints(mfem::QuadratureFunction& alpha);
 
  protected:
   /** @brief For a law whose number of internal variables is known after
@@ -242,20 +288,27 @@ class StageLaw : public MaterialLaw {
                         const mfem::IntegrationPoint& ip,
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
+  /** @brief The stage at every point: the law's
+   * InternalVariableLaw::StageAtPoints() with the stage's start and
+   * weight, on the start's space. The internal variables found are
+   * kept (LastInternalVariables()), and the number of points whose
+   * solve did not converge is returned, where Evaluate() aborts. */
+  int EvaluateAtPoints(const mfem::QuadratureFunction& strain,
+                       mfem::QuadratureFunction* energy,
+                       mfem::QuadratureFunction* stress,
+                       mfem::QuadratureFunction* tangent) override;
+  /** @brief The stage's internal variables at the strains of the last
+   * EvaluateAtPoints(), a field on the start's space. After a problem's
+   * QuasiStaticProblem::EvaluateLaw() they are those of the stage at
+   * the problem's state. */
+  const mfem::QuadratureFunction& LastInternalVariables() const {
+    return last_alpha_;
+  }
+  /** @brief The law's rate @f$\mathcal A(\mathbf E, \alpha)@f$ at the
+   * strains and the internal variables of the last EvaluateAtPoints(). */
+  void LastRate(mfem::QuadratureFunction& rate);
   bool SymmetricTangent() const override { return law_->SymmetricStage(); }
   MaterialLaw& ReferenceLaw() override { return *reference_; }
-
-  /**
-   * @brief A field that takes the stage's internal variables at each
-   * point where the law is evaluated from now on, or null to stop. One
-   * evaluation of a problem's residual at a state then leaves in it the
-   * internal variables of the stage at that state. Not owned; on the
-   * start's space.
-   */
-  void RecordTo(mfem::QuadratureFunction* record);
-  /** @brief Likewise for the law's rate at the stage's internal
-   * variables, @f$\mathcal A(\mathbf E, \alpha)@f$. */
-  void RecordRateTo(mfem::QuadratureFunction* record);
 
   /** @brief The law the stage is of. */
   InternalVariableLaw& Law() { return *law_; }
@@ -277,14 +330,13 @@ class StageLaw : public MaterialLaw {
 
   InternalVariableLaw* law_;
   const mfem::QuadratureFunction* start_;
-  mfem::QuadratureFunction* record_ = nullptr;
-  mfem::QuadratureFunction* record_rate_ = nullptr;
   std::unique_ptr<MaterialLaw> reference_;
   mfem::real_t h_;
   StageOptions options_;
   bool closed_form_ = true;
   mfem::Vector a_, alpha_, rate_;
   mfem::DenseMatrix dalpha_de_, dS_dalpha_, product_;
+  mfem::QuadratureFunction last_alpha_, last_strain_;
 };
 
 /**
@@ -354,6 +406,27 @@ class MaxwellLaw : public InternalVariableLaw {
                        mfem::DenseMatrix* dalpha_de) override;
   bool SymmetricStage() const override { return true; }
 
+  /**
+   * @brief The stage at every point in closed form: the law's own way
+   * with a field, and the pattern of one for a device.
+   *
+   * Two loops. The first samples the law's coefficients at the points
+   * into arrays (on the host, at each call: a coefficient may have
+   * changed since the last). The second runs over the points on those
+   * arrays alone, calling the function of a point's numbers
+   * (detail/maxwell_point.hpp) that the methods at a point call too.
+   * Without the closed form asked for, or with more branches than that
+   * function holds, it is the default's loop.
+   */
+  int StageAtPoints(const mfem::QuadratureFunction& strain,
+                    const mfem::QuadratureFunction& start, mfem::real_t h,
+                    const StageOptions& options,
+                    mfem::QuadratureFunction& alpha,
+                    mfem::QuadratureFunction* energy,
+                    mfem::QuadratureFunction* stress,
+                    mfem::QuadratureFunction* tangent,
+                    bool closed_form = true) override;
+
  protected:
   struct Branch {
     mfem::MatrixCoefficient* C = nullptr;  // null for a branch in shear
@@ -365,11 +438,23 @@ class MaxwellLaw : public InternalVariableLaw {
                     const mfem::IntegrationPoint& ip, mfem::DenseMatrix& C,
                     mfem::DenseMatrix& range);
 
+  // The law's parameters at a point, in the arrays of
+  // detail/maxwell_point.hpp: the long-term tensor in C_q_, the
+  // equilibrium stress in t0_ and the branches' tensors in point_c_
+  // (`tensors`); the branches' times in point_tau_ (`times`). The
+  // branches' ranges, which are the same at every point, are in
+  // ranges_.
+  void SamplePoint(mfem::ElementTransformation& T,
+                   const mfem::IntegrationPoint& ip, bool tensors, bool times);
+
   mfem::MatrixCoefficient* C_infinity_;
   mfem::MatrixCoefficient* T0_;
   std::vector<Branch> branches_;
-  mfem::DenseMatrix C_q_, T0_q_, range_, deviator_;
-  mfem::Vector t0_, difference_, stress_;
+  mfem::DenseMatrix C_q_, T0_q_, range_, deviator_, branch_C_;
+  mfem::Vector t0_;
+  mfem::Vector point_c_, point_tau_, ranges_;
+  // The parameters at all the points, for StageAtPoints().
+  mfem::Vector all_c_infinity_, all_t0_, all_c_, all_tau_;
 };
 
 /**
@@ -439,6 +524,17 @@ class PowerLawMaxwellLaw : public MaxwellLaw {
                        mfem::Vector& alpha,
                        mfem::DenseMatrix* dalpha_de) override;
   bool SymmetricStage() const override { return powers_ == 0; }
+  /** @brief The Maxwell law's closed form where no branch has a power
+   * law; with one, the loop over the points of the default, the stage
+   * solved at each by Newton's method. */
+  int StageAtPoints(const mfem::QuadratureFunction& strain,
+                    const mfem::QuadratureFunction& start, mfem::real_t h,
+                    const StageOptions& options,
+                    mfem::QuadratureFunction& alpha,
+                    mfem::QuadratureFunction* energy,
+                    mfem::QuadratureFunction* stress,
+                    mfem::QuadratureFunction* tangent,
+                    bool closed_form = true) override;
 
  private:
   struct PowerLaw {

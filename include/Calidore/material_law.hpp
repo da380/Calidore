@@ -20,6 +20,13 @@
  * @f$\sqrt2@f$ off it), in which the contraction of two tensors is the
  * dot product of their vectors and a fourth-order tensor with the
  * classical symmetries is a symmetric matrix.
+ *
+ * A law is asked in two ways. At a point (MaterialLaw::Evaluate()),
+ * which is what a law must write. And at every point of a quadrature
+ * space at once (MaterialLaw::EvaluateAtPoints()), on fields: the
+ * default of that is a loop over the points that calls the first, and
+ * a law overrides it where it has something better to do with the
+ * whole field at once, a loop of its own on arrays among them.
  */
 
 #pragma once
@@ -71,6 +78,35 @@ class MaterialLaw {
                                 const mfem::IntegrationPoint& ip,
                                 const mfem::Vector& e, mfem::Vector* S,
                                 mfem::DenseMatrix* tangent) = 0;
+
+  /**
+   * @brief Evaluate the law at every point of a quadrature space.
+   *
+   * The fields are by point, in the space's order of elements and of
+   * each element's points. Here it is a loop on the host over the
+   * points that calls Evaluate() with the element's transformation at
+   * each; a law may override it. An override has no transformation in
+   * hand: what it needs of the body (its moduli) it samples at the
+   * points itself, once.
+   *
+   * @param strain The Green strain: a Mandel vector a point, on a
+   * QuadratureSpace of the law's mesh.
+   * @param energy The energy density, one number a point; not computed
+   * where null.
+   * @param stress The second Piola--Kirchhoff stress, a Mandel vector a
+   * point; not computed where null.
+   * @param tangent The derivative of the stress in the strain, a Mandel
+   * matrix a point, by columns; not computed where null.
+   * The fields asked for are put on the strain's space with their
+   * sizes where they are not on it already.
+   * @return The number of points at which the law could not be
+   * evaluated, whose values are then not to be used: none here, where
+   * Evaluate() answers or aborts.
+   */
+  virtual int EvaluateAtPoints(const mfem::QuadratureFunction& strain,
+                               mfem::QuadratureFunction* energy,
+                               mfem::QuadratureFunction* stress,
+                               mfem::QuadratureFunction* tangent);
 
   /**
    * @brief Whether the tangent of Evaluate() is a symmetric matrix, as
@@ -207,17 +243,125 @@ class MappedMaterialLaw : public MaterialLaw {
                         const mfem::IntegrationPoint& ip,
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
+  /** @brief The strains taken to the equilibrium's at every point, the
+   * inner law's EvaluateAtPoints() on them, and its energy, stress and
+   * tangent brought back: an inner law's own way with a field is kept. */
+  int EvaluateAtPoints(const mfem::QuadratureFunction& strain,
+                       mfem::QuadratureFunction* energy,
+                       mfem::QuadratureFunction* stress,
+                       mfem::QuadratureFunction* tangent) override;
   bool SymmetricTangent() const override { return law_->SymmetricTangent(); }
   /** @brief The inner law's reference law about the same equilibrium. */
   MaterialLaw& ReferenceLaw() override;
 
  private:
+  // At a point: Q_ and e0_ of E = Q e^ + e0, and the Jacobian J_e.
+  mfem::real_t Congruence(mfem::ElementTransformation& T,
+                          const mfem::IntegrationPoint& ip);
+
   MaterialLaw* law_;
   Diffeomorphism* equilibrium_;
   std::unique_ptr<MappedMaterialLaw> reference_;
   MaterialLaw* reference_of_ = nullptr;
   mfem::DenseMatrix G_, GtG_, Q_, D_, QtD_, s1_, s2_, s3_;
   mfem::Vector e0_, e_, s_;
+  // The inner law's fields of EvaluateAtPoints(), and the congruence of
+  // each point between the two passes.
+  mfem::QuadratureFunction inner_strain_, inner_stress_, inner_tangent_;
+  mfem::Vector congruences_, jacobians_;
+};
+
+namespace detail {
+
+/** @brief The quadrature space of a field at points, which must be one
+ * on the elements of a mesh. */
+mfem::QuadratureSpace& PointsOf(const mfem::QuadratureFunction& field);
+
+/** @brief A field put on a space with a number of components a point,
+ * where it is not so already. */
+void PutOnPoints(mfem::QuadratureFunction& field, mfem::QuadratureSpace& space,
+                 int components);
+
+}  // namespace detail
+
+/**
+ * @brief A law at every point of a rule at the deformation of a mapping:
+ * one evaluation of the law for all that is read of it at a state.
+ *
+ * The coefficients below each ask the law for themselves at the point
+ * they are evaluated at, so that a residual and the two stiffnesses of
+ * its tangent ask it three times over. With one of these they read
+ * fields instead (their UsePoints()): Evaluate() forms the mapping's
+ * gradient and the Green strain at every point of the space, asks the
+ * law once through MaterialLaw::EvaluateAtPoints(), and keeps the
+ * stress, with the energy and the tangent where asked for. The stress
+ * of the law's reference law at the reference mapping, which the
+ * incremental forms take off, is made once.
+ *
+ * The fields are those of the last Evaluate(), and are read while they
+ * stand: whoever changes the mapping says so (Invalidate()), and from
+ * then until the next Evaluate() a coefficient asks the law for itself,
+ * as it does without this, and as it does for a field the last
+ * evaluation did not make and at a point that is not one of the
+ * space's rule. So a coefficient never returns a value of another
+ * state than the mapping's, so long as every change of the mapping is
+ * told; what is lost by a reading out of turn is the one evaluation.
+ */
+class LawAtPoints {
+ public:
+  /** @param law The law about the mesh; not owned.
+   * @param map The configuration; not owned.
+   * @param reference The reference mapping of the incremental forms, or
+   * null; not owned.
+   * @param space The quadrature space of the rule; not owned. */
+  LawAtPoints(MaterialLaw& law, Diffeomorphism& map, Diffeomorphism* reference,
+              mfem::QuadratureSpace& space);
+
+  /** @brief The law at the mapping as it is now: the stress, with the
+   * energy and the tangent as asked. Returns the number of points at
+   * which the law could not be evaluated
+   * (MaterialLaw::EvaluateAtPoints()). */
+  int Evaluate(bool energy, bool tangent);
+
+  /** @brief The mapping has changed: the fields stand no longer. */
+  void Invalidate() { valid_ = false; }
+  bool HasEnergy() const { return valid_ && has_energy_; }
+  bool HasTangent() const { return valid_ && has_tangent_; }
+
+  /** @brief The number of a point of the rule in the fields; -1 where
+   * the fields do not stand, or for a point that is not one of the
+   * rule's on an element of the mesh. */
+  int Point(mfem::ElementTransformation& T,
+            const mfem::IntegrationPoint& ip) const;
+
+  /** @brief @f$W@f$ at a point, less
+   * @f$\mathbf P_0 : (\mathbf F - \mathbf F_0)@f$ with a reference. */
+  mfem::real_t Energy(int point) const;
+  /** @brief @f$\mathbf F\mathbf S@f$ at a point, less the reference's
+   * @f$\mathbf P_0@f$ with a reference. */
+  void FirstPiolaKirchhoff(int point, mfem::DenseMatrix& P) const;
+  void SecondPiolaKirchhoff(int point, mfem::DenseMatrix& S) const;
+  void Tangent(int point, mfem::DenseMatrix& C) const;
+
+  mfem::QuadratureSpace& Space() const { return *space_; }
+  /** @brief The Green strains of the last Evaluate(). */
+  const mfem::QuadratureFunction& Strain() const { return strain_; }
+
+ private:
+  // The gradients of a mapping at the points, and their Green strains.
+  void Deformation(Diffeomorphism& map, mfem::Vector& gradients,
+                   mfem::QuadratureFunction& strain);
+
+  MaterialLaw* law_;
+  Diffeomorphism* map_;
+  Diffeomorphism* reference_;
+  mfem::QuadratureSpace* space_;
+  int dim_, size_;
+  mfem::Array<int> offsets_;
+  mfem::QuadratureFunction strain_, energy_, stress_, tangent_;
+  mfem::Vector gradients_, reference_gradients_, reference_stress_;
+  bool valid_ = false, has_energy_ = false, has_tangent_ = false;
+  bool reference_made_ = false;
 };
 
 /**
@@ -236,8 +380,13 @@ class StrainEnergyDensityCoefficient : public mfem::Coefficient {
                                  Diffeomorphism* reference = nullptr);
   mfem::real_t Eval(mfem::ElementTransformation& T,
                     const mfem::IntegrationPoint& ip) override;
+  /** @brief Read the fields of a law at points, made for the same law
+   * and mappings, in place of asking the law at the points of its rule
+   * (null: ask the law everywhere). */
+  void UsePoints(const LawAtPoints* points) { points_ = points; }
 
  private:
+  const LawAtPoints* points_ = nullptr;
   MaterialLaw* law_;
   Diffeomorphism* map_;
   Diffeomorphism* reference_;
@@ -255,8 +404,12 @@ class SecondPiolaKirchhoffStressCoefficient : public mfem::MatrixCoefficient {
   SecondPiolaKirchhoffStressCoefficient(MaterialLaw& law, Diffeomorphism& map);
   void Eval(mfem::DenseMatrix& S, mfem::ElementTransformation& T,
             const mfem::IntegrationPoint& ip) override;
+  /** @brief Read the fields of a law at points, made for the same law
+   * and mappings, in place of asking the law (null: ask the law). */
+  void UsePoints(const LawAtPoints* points) { points_ = points; }
 
  private:
+  const LawAtPoints* points_ = nullptr;
   MaterialLaw* law_;
   Diffeomorphism* map_;
   mfem::DenseMatrix F_;
@@ -279,8 +432,12 @@ class FirstPiolaKirchhoffStressCoefficient : public mfem::MatrixCoefficient {
                                        Diffeomorphism* reference = nullptr);
   void Eval(mfem::DenseMatrix& P, mfem::ElementTransformation& T,
             const mfem::IntegrationPoint& ip) override;
+  /** @brief Read the fields of a law at points, made for the same law
+   * and mappings, in place of asking the law (null: ask the law). */
+  void UsePoints(const LawAtPoints* points) { points_ = points; }
 
  private:
+  const LawAtPoints* points_ = nullptr;
   MaterialLaw* law_;
   Diffeomorphism* map_;
   Diffeomorphism* reference_;
@@ -299,8 +456,12 @@ class MaterialTangentCoefficient : public mfem::MatrixCoefficient {
   MaterialTangentCoefficient(MaterialLaw& law, Diffeomorphism& map);
   void Eval(mfem::DenseMatrix& C, mfem::ElementTransformation& T,
             const mfem::IntegrationPoint& ip) override;
+  /** @brief Read the fields of a law at points, made for the same law
+   * and mappings, in place of asking the law (null: ask the law). */
+  void UsePoints(const LawAtPoints* points) { points_ = points; }
 
  private:
+  const LawAtPoints* points_ = nullptr;
   MaterialLaw* law_;
   Diffeomorphism* map_;
   mfem::DenseMatrix F_;

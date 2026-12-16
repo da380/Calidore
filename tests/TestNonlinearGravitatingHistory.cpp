@@ -29,6 +29,12 @@
   - Under a held load the functional at the state falls at every step
     of backward Euler, with the fluid core, and on a body at rest in a
     turning frame.
+  - The law evaluated at all the points of the rule at once (the
+    default) and asked at each point by each coefficient
+    (SetLawAtPoints(false)): the same residual, energy, tangent, solve
+    and internal variables; at the points the law is asked once a point
+    at a state; a stage that does not converge at a point fails the
+    solve.
   - Loads in time: after SetTime() the surface load is read again, the
     solve that of a problem made with the load of that time.
   - Orders in time under a load that varies smoothly, against a fine
@@ -319,6 +325,187 @@ TEST(GravitatingHistory, TheFunctionalFallsUnderAHeldLoad) {
       last = now;
     }
   }
+}
+
+namespace {
+
+// A law that counts how often it is asked at a point.
+class CountingLaw : public MaterialLaw {
+ public:
+  explicit CountingLaw(MaterialLaw& law)
+      : MaterialLaw(law.SpaceDim()), law_(&law) {}
+  real_t Evaluate(ElementTransformation& T, const IntegrationPoint& ip,
+                  const Vector& e, Vector* S, DenseMatrix* tangent) override {
+    count++;
+    return law_->Evaluate(T, ip, e, S, tangent);
+  }
+  long count = 0;
+
+ private:
+  MaterialLaw* law_;
+};
+
+}  // namespace
+
+// The two ways to the law: at all the points at once, and asked at each
+// point by each coefficient. At a state that is not the reference the
+// three residuals, the energy and the tangent's action; then a solve
+// under a load from the reference, the fields, the fluid's shift, the
+// corrections and, with a history, the internal variables read off.
+TEST(GravitatingLawAtPoints, TheTwoWaysAgree) {
+  const int dim = 2;
+  HistoryBody b(dim, 2);
+  FunctionCoefficient sigma([](const Vector& x) { return Load(x, 0.03); });
+  QuadraticMaterialLaw elastic(dim, b.C_unrelaxed, &b.T0);
+  struct Case {
+    MaterialLaw* law;
+    InternalVariableLaw* with_history;
+  };
+  for (const auto& c : {Case{&elastic, nullptr}, Case{nullptr, &b.maxwell},
+                        Case{nullptr, &b.with_power}}) {
+    struct Side {
+      std::unique_ptr<StageLaw> stage;
+      std::unique_ptr<QuasiStaticSelfGravitatingProblem> problem;
+      QuadratureFunction start, record;
+      Vector r_u, r_zeta, r_gamma, k_u, k_zeta;
+      real_t energy = 0.0;
+    };
+    Side sides[2];
+    for (int k = 0; k < 2; k++) {
+      auto& side = sides[k];
+      auto* law = c.law;
+      if (c.with_history) {
+        side.stage = std::make_unique<StageLaw>(*c.with_history);
+        law = side.stage.get();
+      }
+      side.problem = b.Problem(*law, &sigma);
+      side.problem->SetLawAtPoints(k == 0);
+      ASSERT_EQ(side.problem->LawIsAtPoints(), k == 0);
+      if (c.with_history) {
+        const int n = c.with_history->NumInternal();
+        side.start.SetSpace(&side.problem->LawSpace(), n);
+        side.record.SetSpace(&side.problem->LawSpace(), n);
+        FillByPlace(side.start, 5e-3, 0.4);
+        side.stage->SetStart(side.start);
+        side.stage->SetWeight(0.9);
+      }
+    }
+
+    VectorFunctionCoefficient u_c(
+        dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
+    VectorFunctionCoefficient w_c(
+        dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 1.0, 2.7); });
+    FunctionCoefficient z_c([](const Vector& x) {
+      return 0.05 * std::sin(1.7 * x[0] + 0.4) * std::cos(1.1 * x[1] - 0.2);
+    });
+    FunctionCoefficient psi_c(
+        [](const Vector& x) { return std::sin(0.8 * x[0] + 1.9 * x[1]); });
+    GridFunction w(&b.fes_u), psi(&b.fes_zeta);
+    w.ProjectCoefficient(w_c);
+    psi.ProjectCoefficient(psi_c);
+    for (auto& side : sides) {
+      auto& p = *side.problem;
+      p.Displacement().ProjectCoefficient(u_c);
+      p.Potential().ProjectCoefficient(z_c);
+      p.Potential() += p.ReferencePotential();
+      p.LevelShifts()(0) = 0.03;
+      p.Residual(side.r_u, side.r_zeta, side.r_gamma);
+      side.energy = p.Energy();
+      p.Tangent().ApplyBlockOperator(w, psi, side.k_u, side.k_zeta);
+    }
+    EXPECT_LT(RelDiff(sides[0].r_u, sides[1].r_u), 1e-12);
+    EXPECT_LT(RelDiff(sides[0].r_zeta, sides[1].r_zeta), 1e-12);
+    EXPECT_NEAR(sides[0].r_gamma(0), sides[1].r_gamma(0),
+                1e-12 * std::abs(sides[1].r_gamma(0)));
+    EXPECT_NEAR(sides[0].energy, sides[1].energy,
+                1e-12 * std::abs(sides[1].energy));
+    EXPECT_LT(RelDiff(sides[0].k_u, sides[1].k_u), 1e-12);
+    EXPECT_LT(RelDiff(sides[0].k_zeta, sides[1].k_zeta), 1e-12);
+
+    for (auto& side : sides) {
+      auto& p = *side.problem;
+      p.Displacement() = 0.0;
+      p.Potential() = p.ReferencePotential();
+      p.LevelShifts() = 0.0;
+      ASSERT_TRUE(p.Solve());
+      if (c.with_history) {
+        ASSERT_TRUE(p.EvaluateLaw());
+        side.record = side.stage->LastInternalVariables();
+      }
+    }
+    auto& at_points = *sides[0].problem;
+    auto& at_each = *sides[1].problem;
+    const auto& steps = at_points.Corrections();
+    const auto& steps_each = at_each.Corrections();
+    ASSERT_EQ(steps.size(), steps_each.size());
+    for (std::size_t k = 0; k < steps.size(); k++) {
+      if (steps_each[k] > 1e-8 * steps_each[0]) {
+        EXPECT_NEAR(steps[k], steps_each[k], 1e-5 * steps_each[k]);
+      }
+    }
+    EXPECT_GT(at_each.Displacement().Norml2(), 1e-4);
+    EXPECT_LT(RelDiff(at_points.Displacement(), at_each.Displacement()), 1e-9);
+    EXPECT_LT(RelDiff(at_points.Potential(), at_each.Potential()), 1e-10);
+    EXPECT_NEAR(at_points.LevelShifts()(0), at_each.LevelShifts()(0),
+                1e-9 * std::abs(at_each.LevelShifts()(0)));
+    if (c.with_history) {
+      Vector moved(sides[1].record), apart(sides[0].record);
+      moved -= sides[1].start;
+      apart -= sides[1].record;
+      EXPECT_GT(moved.Normlinf(), 1e-4);
+      EXPECT_LT(apart.Normlinf(), 1e-10);
+    }
+  }
+}
+
+// At the points the law is asked once a point at each state of a solve,
+// beside the two evaluations of the reference; asked by each
+// coefficient it is asked several times over.
+TEST(GravitatingLawAtPoints, TheLawIsAskedOnceAPointAtAState) {
+  const int dim = 2;
+  HistoryBody b(dim, 2);
+  FunctionCoefficient sigma([](const Vector& x) { return Load(x, 0.03); });
+  QuadraticMaterialLaw elastic(dim, b.C_unrelaxed, &b.T0);
+  long counts[2];
+  int iterations[2], points = 0;
+  for (const bool at_points : {true, false}) {
+    CountingLaw law(elastic);
+    auto p = b.Problem(law, &sigma);
+    p->SetLawAtPoints(at_points);
+    points = p->LawSpace().GetSize();
+    ASSERT_TRUE(p->Solve());
+    counts[at_points ? 0 : 1] = law.count;
+    iterations[at_points ? 0 : 1] = p->Iterations();
+  }
+  std::cout << points << " points, " << iterations[0]
+            << " iterations: the law asked " << counts[0]
+            << " times at the points, " << counts[1]
+            << " times by the coefficients\n";
+  EXPECT_EQ(iterations[0], iterations[1]);
+  // The reference's imbalance, the reference's stress at the points,
+  // and each iteration's state.
+  EXPECT_EQ(counts[0], static_cast<long>(points) * (2 + iterations[0]));
+  EXPECT_GE(counts[1], 2 * counts[0]);
+}
+
+// A stage that does not converge at a point fails the solve.
+TEST(GravitatingLawAtPoints, AStageThatFailsFailsTheSolve) {
+  const int dim = 2;
+  HistoryBody b(dim, 2);
+  FunctionCoefficient sigma([](const Vector& x) { return Load(x, 0.03); });
+  StageLaw stage(b.with_power);
+  stage.Options().max_iterations = 1;
+  auto p = b.Problem(stage, &sigma);
+  QuadratureFunction start(&p->LawSpace(), b.with_power.NumInternal());
+  FillByPlace(start, 5e-3, 0.4);
+  stage.SetStart(start);
+  stage.SetWeight(0.9);
+  EXPECT_FALSE(p->Solve());
+  stage.Options() = StageOptions();
+  p->Displacement() = 0.0;
+  p->Potential() = p->ReferencePotential();
+  p->LevelShifts() = 0.0;
+  EXPECT_TRUE(p->Solve());
 }
 
 TEST(GravitatingHistory, LoadsInTime) {

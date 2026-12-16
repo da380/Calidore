@@ -55,12 +55,12 @@
 // Mesh requirements. Dimension-generic (taken from the mesh; the pull is
 // along the last coordinate). A single domain attribute: the body.
 // Boundary attribute 1 is clamped, boundary attribute 2 carries the
-// pull; other boundaries are free. The default ../data/beam-quad.mesh is
+// pull; other boundaries are free. The default ../../data/beam-quad.mesh is
 // an MFEM beam. Units are nondimensional: lambda = mu = 1 in the
 // unrelaxed state, relaxation time -tau.
 //
 // Options (defaults in brackets):
-//   -m          mesh file [../data/beam-quad.mesh]; needs boundary
+//   -m          mesh file [../../data/beam-quad.mesh]; needs boundary
 //               attributes 1 (clamped) and 2 (pulled).
 //   -o          finite element order [2].
 //   -r          uniform mesh refinements [1].
@@ -229,7 +229,7 @@ int main(int argc, char* argv[]) {
   Hypre::Init();
 #endif
 
-  const char* mesh_file = "../data/beam-quad.mesh";
+  const char* mesh_file = "../../data/beam-quad.mesh";
   int order = 2;
   int ref_levels = 1;
   real_t tau0 = 1.0;
