@@ -395,9 +395,6 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
               "NonlinearSelfGravitatingProblem: vector spaces of the mesh's "
               "dimension for the displacement and its extension, a scalar "
               "one for the potential, and a law of that dimension.");
-  MFEM_VERIFY(&law_->ReferenceLaw() == law_,
-              "NonlinearSelfGravitatingProblem: not built for a law that "
-              "holds a history (a StageLaw).");
   identity_ = std::make_unique<IdentityDiffeomorphism>(dim);
   auto& base = equilibrium ? *equilibrium : *identity_;
   auto* about_mesh = law_;
@@ -469,10 +466,10 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   const auto geometry =
       generator == 1 ? (dim == 2 ? Geometry::TRIANGLE : Geometry::TETRAHEDRON)
                      : (dim == 2 ? Geometry::SQUARE : Geometry::CUBE);
-  rule_ = &IntRules.Get(
-      geometry, 2 * std::max(fes_u_->GetMaxElementOrder(),
+  rule_order_ = 2 * std::max(fes_u_->GetMaxElementOrder(),
                              fes_zeta_->GetMaxElementOrder()) +
-                    weight_order);
+                weight_order;
+  rule_ = &IntRules.Get(geometry, rule_order_);
 
   internal_ = detail::MakeLinearForm(fes_u_);
   auto* stress = new DomainLFDeformationGradientIntegrator(*stress_c_);
@@ -1695,12 +1692,51 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
   return linear;
 }
 
+void NonlinearSelfGravitatingProblem::SetTime(real_t t) {
+  time_ = t;
+  if (sigma_) {
+    sigma_->SetTime(t);
+  }
+  if (body_force_) {
+    body_force_->SetTime(t);
+  }
+  if (stress_load_) {
+    stress_load_->SetTime(t);
+  }
+  if (potential_source_) {
+    potential_source_->SetTime(t);
+  }
+  if (potential_flux_) {
+    potential_flux_->SetTime(t);
+  }
+  if (ice_) {
+    ice_->SetTime(t);
+  }
+  loads_ready_ = false;
+}
+
+QuadratureSpace& NonlinearSelfGravitatingProblem::LawSpace() {
+  if (!law_space_) {
+    law_space_ =
+        std::make_unique<QuadratureSpace>(fes_u_->GetMesh(), rule_order_);
+  }
+  return *law_space_;
+}
+
+void NonlinearSelfGravitatingProblem::EvaluateLaw() {
+  EnsureReference();
+  SyncFields();
+  internal_->Assemble();
+}
+
 void NonlinearSelfGravitatingProblem::EnsureReference() {
-  if (reference_ready_) {
+  if (reference_ready_ && loads_ready_) {
     return;
   }
   // The reference, with nothing displaced: its discrete potential, the
   // gravity parts of its residual, and the load of the potential's row.
+  // The loads are made here at the first evaluation and again after
+  // SetTime(); the rest once.
   const auto u_kept = Vector(*u_);
   *u_ = 0.0;
   SyncFields();
@@ -1708,7 +1744,7 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
   if (sigma_) {
     reference->SetSurfaceLoad(*sigma_, surface_marker_);
   }
-  reference->AssembleForce(0.0);
+  reference->AssembleForce(time_);
   load_zeta_ = reference->PotentialForce();
   if (ocean_) {
     // What the water gains: what the load takes from it, as the load's
@@ -1758,6 +1794,12 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
       load_u_ = *load;
     }
   }
+  loads_ready_ = true;
+  if (reference_ready_) {
+    *u_ = u_kept;
+    SyncFields();
+    return;
+  }
   const auto zeta_kept = Vector(*zeta_);
   if (fluids_.empty()) {
     *zeta0_ = reference->BackgroundPotential();
@@ -1796,8 +1838,10 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
     // fluids' and an applied potential's, against the larger of the
     // stress's and the gravity's.
     const int dim = fes_u_->GetMesh()->SpaceDimension();
+    // (Of the law's reference law: a law that holds a history has the
+    // history's stress beside the reference's.)
     MaterialLaw* about = mapped_law_ ? mapped_law_.get() : law_;
-    FirstPiolaKirchhoffStressCoefficient stress(*about, *map_);
+    FirstPiolaKirchhoffStressCoefficient stress(about->ReferenceLaw(), *map_);
     auto form = detail::MakeLinearForm(fes_u_);
     auto* internal = new DomainLFDeformationGradientIntegrator(stress);
     if (rule_) {
@@ -2123,7 +2167,9 @@ bool NonlinearSelfGravitatingProblem::Solve() {
       force = r_u;
     }
     tangent_->ResetSolution();
-    tangent_->AssembleForce(0.0);
+    // At the loads' time, which the tangent sets on what it reads of
+    // them.
+    tangent_->AssembleForce(time_);
     if (ocean_) {
       // After the assembly, which gives the row the data load's integral.
       tangent_->SetWaterBorderLoad(-sea_residual_);

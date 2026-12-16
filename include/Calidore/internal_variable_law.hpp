@@ -163,6 +163,13 @@ struct StageOptions {
   /// their change from the start, or at most abs_tol.
   mfem::real_t rel_tol = 1e-13;
   mfem::real_t abs_tol = 0.0;
+  /// Where a law's rate carries rounding of terms larger than its
+  /// internal variables (an equilibrium stress beside a small strain),
+  /// the corrections stop falling above rel_tol. A correction that is
+  /// not less than half the one before it, and is at most floor_tol
+  /// times the same scale, is taken for that floor, and the iteration
+  /// stops there.
+  mfem::real_t floor_tol = 1e-9;
   /// The most iterations taken.
   int max_iterations = 50;
 };

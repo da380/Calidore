@@ -437,6 +437,117 @@ void RunBacktracking(const std::string& label) {
   }
 }
 
+// A mantle whose law holds a history, in time (InternalVariableEvolution):
+// the Maxwell law about the reference's hydrostatic stress, a branch in
+// shear, with or without a power law; under a surface mass that grows
+// with the time, two steps of backward Euler from the reference. The
+// displacement, the fluid's shift and the size of the state (summed
+// over the ranks) against the serial problem's.
+void RunHistory(bool power_law, const std::string& label) {
+  Model m;
+  Mesh smesh(m.MeshFile().c_str(), 1, 1);
+  H1_FECollection fec(2, kDim);
+  ConstantCoefficient lambda_long(16.0), mu_long(8.0), mu1(4.0), tau1(0.8);
+  ConstantCoefficient gamma(1.0), power(3.0), mu0(0.1);
+  IsotropicElasticTensorCoefficient C_long(kDim, lambda_long, mu_long);
+  PowerLawMaxwellLaw law(kDim, C_long, &m.T0);
+  law.AddShearBranch(mu1, tau1);
+  if (power_law) {
+    law.SetPowerLaw(0, gamma, power, mu0);
+  }
+  FunctionCoefficient sigma(
+      [](const Vector& x, real_t t) { return t * Load(x); });
+  struct Found {
+    double u = 0.0, shift = 0.0, state = 0.0;
+    int solves = 0, failures = 0;
+  };
+  auto run = [&](auto& fes_u, auto& fes_zeta, auto& fes_c) {
+    Found found;
+    EquilibriumPotential potential(fes_zeta, m.rho, {{m.core, &m.profile}}, kG,
+                                   DtNDegree(kDim));
+    Vector start(1);
+    start = m.start;
+    potential.SetStartFromDensities(start);
+    if (!potential.Solve()) {
+      found.failures = 1;
+      return found;
+    }
+    auto E = NewRadialContinuation(fes_u, fes_c, m.core, m.wall, kR, m.outer);
+    Mesh& body = *fes_u.GetMesh();
+    Array<int> surface(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+    StageLaw stage(law);
+    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
+                                            stage, m.rho, kG, DtNDegree(kDim));
+    problem.SetProfileFluid({m.Region()}, potential.Potential());
+    problem.SetSurfaceLoad(sigma, surface);
+    problem.Options().refresh_contraction = 0.0;
+    InternalVariableEvolution evolution(problem, stage);
+    evolution.SetAbortOnSolveFailure(false);
+    Vector alpha;
+    evolution.ReferenceState(alpha);
+    BackwardEulerSolver solver;
+    solver.Init(evolution);
+    real_t t = 0.0, dt = 0.5;
+    for (int k = 0; k < 2; k++) {
+      solver.Step(alpha, t, dt);
+    }
+    found.u = L2Norm(problem.Displacement());
+    found.shift = problem.LevelShifts()(0);
+    found.solves = evolution.NumSolves();
+    found.failures = evolution.SolveFailures();
+    auto& space = evolution.Space();
+    int offset = 0;
+    for (int e = 0; e < body.GetNE(); e++) {
+      auto* T = body.GetElementTransformation(e);
+      const auto& rule = space.GetIntRule(e);
+      for (int q = 0; q < rule.GetNPoints(); q++) {
+        const auto& ip = rule.IntPoint(q);
+        T->SetIntPoint(&ip);
+        for (int c = 0; c < law.NumInternal(); c++, offset++) {
+          found.state +=
+              ip.weight * T->Weight() * alpha[offset] * alpha[offset];
+        }
+      }
+    }
+    return found;
+  };
+  Found serial, par;
+  {
+    SubMesh body(SubMesh::CreateFromDomain(smesh, m.body_attr));
+    SubMesh complement(SubMesh::CreateFromDomain(smesh, m.complement_attr));
+    FiniteElementSpace fes_u(&body, &fec, kDim), fes_zeta(&smesh, &fec);
+    FiniteElementSpace fes_c(&complement, &fec, kDim);
+    serial = run(fes_u, fes_zeta, fes_c);
+  }
+  {
+    ParMesh pmesh(MPI_COMM_WORLD, smesh);
+    ParSubMesh body(ParSubMesh::CreateFromDomain(pmesh, m.body_attr));
+    ParSubMesh complement(
+        ParSubMesh::CreateFromDomain(pmesh, m.complement_attr));
+    ParFiniteElementSpace fes_u(&body, &fec, kDim), fes_zeta(&pmesh, &fec);
+    ParFiniteElementSpace fes_c(&complement, &fec, kDim);
+    par = run(fes_u, fes_zeta, fes_c);
+    MPI_Allreduce(MPI_IN_PLACE, &par.state, 1, MPI_DOUBLE, MPI_SUM,
+                  MPI_COMM_WORLD);
+  }
+  Check(serial.failures + par.failures, 0.0, label + " no failed solve");
+  Check(serial.u > 1e-3 && serial.state > 1e-10 ? 0.0 : 1.0, 0.0,
+        label + " a displacement and a state");
+  Check(RelErr(par.u, serial.u), 1e-7, label + " |u|");
+  Check(RelErr(par.shift, serial.shift), 1e-7, label + " the level shift");
+  Check(RelErr(par.state, serial.state), 1e-7, label + " the state's size");
+  Check(par.solves == serial.solves ? 0.0 : 1.0, 0.0,
+        label + " static solves");
+  if (Mpi::Root()) {
+    std::cout << label << ": |u| " << par.u << " (serial " << serial.u
+              << "), shift " << par.shift << " (" << serial.shift
+              << "), the state's size " << std::sqrt(par.state) << " ("
+              << std::sqrt(serial.state) << ")\n";
+  }
+}
+
 void RunCase(int order, const std::string& label, bool buffer_rank = false,
              real_t excess = 0.0, int degree = 0,
              bool eliminate_border = false, bool skewed = false) {
@@ -475,6 +586,8 @@ int main(int argc, char* argv[]) {
           "eliminated",
           false, 0.0, 0, true, true);
   RunBacktracking("order 2, backtracking");
+  RunHistory(false, "order 2, the Maxwell law in time");
+  RunHistory(true, "order 2, the Maxwell law with a power law in time");
   RunInnerCore("an inner core");
   RunInnerCore("an inner core, the border eliminated", false, true);
   if (Mpi::WorldSize() > 1) {

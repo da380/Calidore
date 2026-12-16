@@ -725,6 +725,56 @@ TEST_P(InternalVariableLawTest, AStageOfThePowerLaw) {
 
 INSTANTIATE_TEST_SUITE_P(Dims, InternalVariableLawTest, testing::Values(2, 3));
 
+// The floor of rounding in a stage's solve. About an equilibrium stress
+// of order one, at a strain of a few parts in a thousand, the power
+// law's rate carries the rounding of the stress's norm, and Newton's
+// corrections stop falling at some parts in 1e16 of the stress: above
+// the tolerance on the internal variables for some pressures and not
+// for others. The solve stops there, and the stage's equations are met
+// to that rounding.
+TEST(InternalVariableLawFloor, AStageStopsAtTheFloorOfRounding) {
+  const auto dim = 2;
+  auto points = Points(dim);
+  auto at = points.Point(0, 0);
+  auto lambda = ConstantCoefficient(16.0), mu = ConstantCoefficient(8.0);
+  auto mu1 = ConstantCoefficient(4.0), tau = ConstantCoefficient(0.8);
+  auto gamma = ConstantCoefficient(1.0), n = ConstantCoefficient(3.0);
+  auto mu0 = ConstantCoefficient(0.1);
+  auto C = IsotropicElasticTensorCoefficient(dim, lambda, mu);
+  auto e = Vector({0.00011161985707364153, 0.00030983298782443012,
+                   -0.003889882381271248});
+  auto start = Vector(3);
+  start = 0.0;
+  const auto h = 0.25;
+  auto beyond_tolerance = 0;
+  for (auto k = 0; k <= 2000; k++) {
+    auto stress = DenseMatrix(dim);
+    stress = 0.0;
+    stress(0, 0) = stress(1, 1) = -4.0 * k / 2000;
+    auto T0 = MatrixConstantCoefficient(stress);
+    auto law = PowerLawMaxwellLaw(dim, C, &T0);
+    law.AddShearBranch(mu1, tau);
+    law.SetPowerLaw(0, gamma, n, mu0);
+    auto alpha = Vector(), rate = Vector();
+    const auto iterations = SolveStage(law, *at.T, at.ip, e, start, h, alpha);
+    ASSERT_GE(iterations, 0) << "at the pressure " << 4.0 * k / 2000;
+    EXPECT_LE(iterations, 8);
+    law.Rate(*at.T, at.ip, e, alpha, rate, nullptr, nullptr);
+    auto left = Vector(alpha);
+    left -= start;
+    left.Add(-h, rate);
+    EXPECT_LT(left.Normlinf(), 1e-11 * alpha.Normlinf());
+    // With the floor's rule off the tolerance alone is not always met.
+    auto strict = StageOptions();
+    strict.floor_tol = 0.0;
+    if (SolveStage(law, *at.T, at.ip, e, start, h, alpha, nullptr, strict) <
+        0) {
+      beyond_tolerance++;
+    }
+  }
+  EXPECT_GT(beyond_tolerance, 0);
+}
+
 namespace {
 
 void EvaluateOffTheRule() {

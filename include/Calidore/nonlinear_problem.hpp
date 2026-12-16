@@ -382,9 +382,17 @@ class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
  * the linear solves are by flexible GMRES, as they are for any law, and
  * Energy() is no potential of the residual.
  *
+ * A law that holds a history (a StageLaw) has its internal variables at
+ * the points of the class's one rule (LawSpace()), and its history's
+ * stress is a load in the residual: what the reference takes off is the
+ * stress of the law's reference law (MaterialLaw::ReferenceLaw()). The
+ * fluids, an applied potential, the rate of rotation, the ocean and its
+ * ice hold no history of their own. SetTime() reads the loads again at
+ * a time.
+ *
  * Serial or parallel by the spaces.
  */
-class NonlinearSelfGravitatingProblem {
+class NonlinearSelfGravitatingProblem : public NonlinearQuasiStaticProblem {
  public:
   /**
    * @param fes_u The displacement space, on a (Par)SubMesh of the ball
@@ -734,16 +742,32 @@ class NonlinearSelfGravitatingProblem {
   NewtonOptions& Options() { return options_; }
   const NewtonOptions& Options() const { return options_; }
 
-  bool IsParallel() const;
+  bool IsParallel() const override;
 
-  mfem::FiniteElementSpace& DisplacementSpace() { return *fes_u_; }
+  mfem::FiniteElementSpace& DisplacementSpace() override { return *fes_u_; }
   mfem::FiniteElementSpace& PotentialSpace() { return *fes_zeta_; }
+
+  /**
+   * @brief The loads at the time @p t: the time is set on the
+   * coefficients of the surface load, of the body's and the potential's
+   * loads and of the ice now (SetIce()'s second), and what is made of
+   * them once is made again at the next evaluation: the loads of the two
+   * rows, and the mass the water gains from a surface load. The
+   * reference, its ice and its ocean's depth among it, is not touched.
+   */
+  void SetTime(mfem::real_t t) override;
+  /** @brief The quadrature space of the class's one rule, on the body's
+   * mesh. */
+  mfem::QuadratureSpace& LawSpace() override;
+  /** @brief One evaluation of the law at every point of that rule, at
+   * the state (an assembly of the elastic force). */
+  void EvaluateLaw() override;
 
   /** @brief The state, at which Energy(), Residual() and Tangent() are
    * evaluated and from which Solve() starts, and the solution after it.
    * Before anything is written to them the state is the reference:
    * no displacement, and the potential ReferencePotential(). */
-  mfem::GridFunction& Displacement();
+  mfem::GridFunction& Displacement() override;
   mfem::GridFunction& Potential();
 
   /** @brief @f$\zeta_0@f$, the discrete potential of the reference. */
@@ -767,7 +791,7 @@ class NonlinearSelfGravitatingProblem {
 
   /** @brief Solve from the state. Returns false if the iteration did not
    * meet its tolerance or a linear solve failed. */
-  bool Solve();
+  bool Solve() override;
 
   /** @brief Corrections taken by the last Solve(). */
   int Iterations() const { return static_cast<int>(corrections_.size()); }
@@ -839,12 +863,17 @@ class NonlinearSelfGravitatingProblem {
   std::unique_ptr<mfem::GridFunctionCoefficient> zeta_c_;
   std::unique_ptr<mfem::VectorConstantCoefficient> zero_;
   std::unique_ptr<mfem::LinearForm> internal_;
-  // The one rule of the energy, the residual and the tangent.
+  // The one rule of the energy, the residual and the tangent, its order,
+  // and its quadrature space where one was asked for.
   const mfem::IntegrationRule* rule_ = nullptr;
+  int rule_order_ = 0;
+  std::unique_ptr<mfem::QuadratureSpace> law_space_;
 
   // The reference: its residual's gravity parts and the loads of the two
-  // rows, true dofs.
+  // rows, true dofs. The loads are made again after SetTime().
   bool reference_ready_ = false;
+  bool loads_ready_ = false;
+  mfem::real_t time_ = 0.0;
   mfem::Vector reference_u_, reference_zeta_, load_zeta_, load_u_;
 
   // The profile fluids: the regions, their markers on the ball and on

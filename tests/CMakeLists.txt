@@ -494,6 +494,16 @@ add_executable(TestInternalVariableEvolution TestInternalVariableEvolution.cpp)
 target_link_libraries(TestInternalVariableEvolution PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestInternalVariableEvolution)
 
+add_executable(TestNonlinearGravitatingHistory TestNonlinearGravitatingHistory.cpp)
+target_link_libraries(TestNonlinearGravitatingHistory PRIVATE Calidore gtest_main)
+calidore_discover_tests(TestNonlinearGravitatingHistory SLOW
+    GravitatingHistory.OrdersInTime)
+
+add_executable(TestRadialRelaxation TestRadialRelaxation.cpp)
+target_link_libraries(TestRadialRelaxation PRIVATE Calidore gtest_main)
+calidore_discover_tests(TestRadialRelaxation SLOW
+    Dims/RadialRelaxation.AHeldLoadStepByStep/*)
+
 add_executable(TestNonlinearClamped TestNonlinearClamped.cpp)
 target_link_libraries(TestNonlinearClamped PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestNonlinearClamped)

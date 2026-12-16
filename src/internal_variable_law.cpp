@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace Calidore {
 
@@ -37,6 +38,7 @@ int SolveStage(InternalVariableLaw& law, ElementTransformation& T,
     }
   };
   auto iterations = -1;
+  auto previous = std::numeric_limits<real_t>::infinity();
   for (auto it = 0; it < options.max_iterations && iterations < 0; it++) {
     law.Rate(T, ip, e, alpha, rate, nullptr, &jacobian);
     stage_jacobian();
@@ -47,10 +49,14 @@ int SolveStage(InternalVariableLaw& law, ElementTransformation& T,
     alpha -= correction;
     subtract(alpha, start, change);
     const auto scale = std::max(alpha.Normlinf(), change.Normlinf());
-    if (correction.Normlinf() <=
-        std::max(options.rel_tol * scale, options.abs_tol)) {
+    const auto size = correction.Normlinf();
+    // Within the tolerance, or at the floor of rounding: no longer
+    // falling, and small.
+    if (size <= std::max(options.rel_tol * scale, options.abs_tol) ||
+        (size >= 0.5 * previous && size <= options.floor_tol * scale)) {
       iterations = it + 1;
     }
+    previous = size;
   }
   if (iterations < 0) {
     return -1;
