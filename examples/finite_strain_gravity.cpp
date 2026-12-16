@@ -2,7 +2,7 @@
 // finite_strain_gravity.cpp
 //
 // A self-gravitating ball under a surface mass, at finite strain: the
-// static problem of NonlinearSelfGravitatingProblem
+// static problem of QuasiStaticSelfGravitatingProblem
 // (Calidore/nonlinear_problem.hpp) on a
 // homogeneous body in hydrostatic equilibrium, with the quadratic law
 // about that state, over a ladder of loads. For each load it prints the
@@ -174,13 +174,13 @@ int main(int argc, char* argv[]) {
     });
 
     // One iteration from the reference is the linear problem.
-    auto linear = NonlinearSelfGravitatingProblem(
+    auto linear = QuasiStaticSelfGravitatingProblem(
         &fes_u, &fes_zeta, &fes_buffer, *extension, law, rho, 1.0, 8);
     linear.SetSurfaceLoad(sigma, surface);
     linear.Options().max_iterations = 1;
     linear.Solve();
 
-    auto problem = NonlinearSelfGravitatingProblem(
+    auto problem = QuasiStaticSelfGravitatingProblem(
         &fes_u, &fes_zeta, &fes_buffer, *extension, law, rho, 1.0, 8);
     problem.SetSurfaceLoad(sigma, surface);
     problem.Options().refresh_contraction = refresh;

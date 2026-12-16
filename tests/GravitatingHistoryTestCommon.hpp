@@ -137,9 +137,9 @@ struct HistoryBody {
     surface[body.bdr_attributes.Max() - 1] = 1;
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       MaterialLaw& law, Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim));
     if (omega2 > 0.0) {
       p->SetAppliedPotential(psi);

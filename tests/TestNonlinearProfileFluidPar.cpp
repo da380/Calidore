@@ -1,6 +1,6 @@
 /*
   Parallel tests for the nonlinear class with a fluid region given by
-  its pressure profile (NonlinearSelfGravitatingProblem::SetProfileFluid),
+  its pressure profile (QuasiStaticSelfGravitatingProblem::SetProfileFluid),
   on the disc with a fluid core of TestNonlinearProfileFluid.cpp. Run
   with 1, 2 and 4 ranks; a standalone MPI program that fails if any
   check does.
@@ -243,8 +243,8 @@ Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
   FunctionCoefficient sigma(m.load);
 
   if (checks) {
-    NonlinearSelfGravitatingProblem at_rest(&fes_u, &fes_zeta, &fes_c, *E,
-                                            m.Law(), m.rho, kG, DtNDegree(kDim));
+    QuasiStaticSelfGravitatingProblem at_rest(
+        &fes_u, &fes_zeta, &fes_c, *E, m.Law(), m.rho, kG, DtNDegree(kDim));
     at_rest.SetProfileFluid({m.Region()}, potential.Potential());
     if (m.inner.Size() > 0) {
       at_rest.AddRegionRotations(m.inner);
@@ -257,8 +257,8 @@ Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
           label + " the reference's residual, the mass");
   }
 
-  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
-                                          m.Law(), m.rho, kG, DtNDegree(kDim));
+  QuasiStaticSelfGravitatingProblem problem(
+      &fes_u, &fes_zeta, &fes_c, *E, m.Law(), m.rho, kG, DtNDegree(kDim));
   problem.SetProfileFluid({m.Region()}, potential.Potential());
   if (m.inner.Size() > 0) {
     problem.AddRegionRotations(m.inner);
@@ -388,8 +388,8 @@ void RunBacktracking(const std::string& label) {
     Array<int> surface(body.bdr_attributes.Max());
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
-                                            m.law, m.rho, kG, DtNDegree(kDim));
+    QuasiStaticSelfGravitatingProblem problem(
+        &fes_u, &fes_zeta, &fes_c, *E, m.law, m.rho, kG, DtNDegree(kDim));
     problem.SetProfileFluid({m.Region()}, potential.Potential());
     problem.SetSurfaceLoad(sigma, surface);
     problem.Options().refresh_contraction = 0.0;
@@ -478,8 +478,8 @@ void RunHistory(bool power_law, const std::string& label) {
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
     StageLaw stage(law);
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E,
-                                            stage, m.rho, kG, DtNDegree(kDim));
+    QuasiStaticSelfGravitatingProblem problem(
+        &fes_u, &fes_zeta, &fes_c, *E, stage, m.rho, kG, DtNDegree(kDim));
     problem.SetProfileFluid({m.Region()}, potential.Potential());
     problem.SetSurfaceLoad(sigma, surface);
     problem.Options().refresh_contraction = 0.0;

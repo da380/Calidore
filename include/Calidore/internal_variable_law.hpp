@@ -204,7 +204,7 @@ int SolveStage(InternalVariableLaw& law, mfem::ElementTransformation& T,
  * problem integrates with: the law is then evaluated at those points
  * and at no others, and an evaluation elsewhere is refused. The weight
  * is one number. That space is the problem's to give
- * (NonlinearQuasiStaticProblem::LawSpace()), and the problem takes its
+ * (QuasiStaticProblem::LawSpace()), and the problem takes its
  * law when it is made: so a stage is made without a start, given to the
  * problem, and given its start before the first evaluation.
  *

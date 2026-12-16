@@ -5,7 +5,7 @@
 
 /*
   Gates for the nonlinear class with a stably stratified fluid region
-  (NonlinearSelfGravitatingProblem::SetProfileFluid with a region of
+  (QuasiStaticSelfGravitatingProblem::SetProfileFluid with a region of
   degree above zero; note IV, stage S4).
 
   The model of TestNonlinearProfileFluid.cpp with the core's bulk
@@ -166,9 +166,9 @@ struct StratifiedBody {
     return region;
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim));
     p->SetProfileFluid({Region()}, potential->Potential());
     if (sigma) {

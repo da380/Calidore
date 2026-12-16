@@ -1,5 +1,5 @@
 /*
-  Parallel tests for NonlinearClampedProblem (nonlinear_problem.hpp), on
+  Parallel tests for QuasiStaticClampedProblem (nonlinear_problem.hpp), on
   the body of TestNonlinearClamped.cpp. Run with 1, 2 and 4 ranks; a
   standalone MPI program that fails if any check does.
 
@@ -75,14 +75,14 @@ void RunCase(int dim, int order, int type, const std::string& label) {
 
   // Serial reference on every rank.
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
-  auto serial = NonlinearClampedProblem(&sfes, law, bottom, traction, top);
+  auto serial = QuasiStaticClampedProblem(&sfes, law, bottom, traction, top);
   Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
   const auto u_ref = L2Norm(serial.Displacement());
   const auto energy_ref = serial.Energy();
 
   auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
   auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
-  auto problem = NonlinearClampedProblem(&fes, law, bottom, traction, top);
+  auto problem = QuasiStaticClampedProblem(&fes, law, bottom, traction, top);
   Check(problem.IsParallel() ? 0.0 : 1.0, 0.0, label + " parallel space");
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Check(RelErr(L2Norm(problem.Displacement()), u_ref), 1e-8, label + " |u|");
@@ -166,13 +166,13 @@ void RunSkewed(int dim, int order, int type, const std::string& label) {
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.04));
 
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
-  auto serial = NonlinearClampedProblem(&sfes, law, bottom, traction, top);
+  auto serial = QuasiStaticClampedProblem(&sfes, law, bottom, traction, top);
   Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
   const auto u_ref = L2Norm(serial.Displacement());
 
   auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
   auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
-  auto problem = NonlinearClampedProblem(&fes, law, bottom, traction, top);
+  auto problem = QuasiStaticClampedProblem(&fes, law, bottom, traction, top);
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Check(RelErr(L2Norm(problem.Displacement()), u_ref), 1e-8, label + " |u|");
   Check(problem.Iterations() == serial.Iterations() ? 0.0 : 1.0, 0.0,
@@ -231,8 +231,9 @@ void RunSkewed(int dim, int order, int type, const std::string& label) {
   // linear iterations of the same order.
   auto declared = SkewedLaw(material.cubic, 0.0);
   auto by_cg =
-      NonlinearClampedProblem(&fes, material.cubic, bottom, traction, top);
-  auto by_gmres = NonlinearClampedProblem(&fes, declared, bottom, traction, top);
+      QuasiStaticClampedProblem(&fes, material.cubic, bottom, traction, top);
+  auto by_gmres =
+      QuasiStaticClampedProblem(&fes, declared, bottom, traction, top);
   by_cg.Options().refresh_contraction = 0.0;
   by_gmres.Options().refresh_contraction = 0.0;
   Check(by_cg.Solve() && by_gmres.Solve() ? 0.0 : 1.0, 0.0,
@@ -271,7 +272,7 @@ void RunHistory(int dim, int order, int type, bool steered,
     int iterations = 0;
   };
   auto solve = [&](FiniteElementSpace& fes, StageLaw& stage,
-                   NonlinearClampedProblem& problem,
+                   QuasiStaticClampedProblem& problem,
                    QuadratureFunction& start) {
     Found found;
     FillByPlace(start, 0.03, 0.4);
@@ -304,15 +305,15 @@ void RunHistory(int dim, int order, int type, bool steered,
 
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
   auto serial_stage = StageLaw(law);
-  auto serial = NonlinearClampedProblem(&sfes, serial_stage, bottom, traction,
-                                        top);
+  auto serial =
+      QuasiStaticClampedProblem(&sfes, serial_stage, bottom, traction, top);
   auto serial_start = QuadratureFunction(&serial.LawSpace(), law.NumInternal());
   const auto reference = solve(sfes, serial_stage, serial, serial_start);
 
   auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
   auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
   auto stage = StageLaw(law);
-  auto problem = NonlinearClampedProblem(&fes, stage, bottom, traction, top);
+  auto problem = QuasiStaticClampedProblem(&fes, stage, bottom, traction, top);
   auto start = QuadratureFunction(&problem.LawSpace(), law.NumInternal());
   auto found = solve(fes, stage, problem, start);
   MPI_Allreduce(MPI_IN_PLACE, &found.internal, 1, MPI_DOUBLE, MPI_SUM,
@@ -381,7 +382,7 @@ void RunBacktracking(const std::string& label) {
 
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
   auto serial =
-      NonlinearClampedProblem(&sfes, material.cubic, bottom, traction, top);
+      QuasiStaticClampedProblem(&sfes, material.cubic, bottom, traction, top);
   serial.Options().refresh_contraction = 0.0;
   serial.Options().backtracking = 8;
   Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
@@ -389,7 +390,7 @@ void RunBacktracking(const std::string& label) {
   auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
   auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
   auto problem =
-      NonlinearClampedProblem(&fes, material.cubic, bottom, traction, top);
+      QuasiStaticClampedProblem(&fes, material.cubic, bottom, traction, top);
   problem.Options().refresh_contraction = 0.0;
   problem.Options().backtracking = 8;
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
@@ -442,7 +443,7 @@ void RunAffinePatch(int dim, int order, int type, const std::string& label) {
   no_traction_value = 0.0;
   auto no_traction = VectorConstantCoefficient(no_traction_value);
   auto problem =
-      NonlinearClampedProblem(&fes, law, all, no_traction, none, &affine);
+      QuasiStaticClampedProblem(&fes, law, all, no_traction, none, &affine);
   problem.Options().refresh_contraction = 0.0;
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Check(problem.Displacement().ComputeL2Error(affine), 1e-9,
@@ -462,8 +463,8 @@ void RunNoLoad(int dim, int order, int type, const std::string& label) {
   auto no_traction_value = Vector(dim);
   no_traction_value = 0.0;
   auto no_traction = VectorConstantCoefficient(no_traction_value);
-  auto problem = NonlinearClampedProblem(&fes, material.cubic, bottom,
-                                         no_traction, top);
+  auto problem =
+      QuasiStaticClampedProblem(&fes, material.cubic, bottom, no_traction, top);
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Check(problem.Iterations() == 1 ? 0.0 : 1.0, 0.0, label + " one iteration");
   Check(L2Norm(problem.Displacement()), 0.0, label + " zero displacement");
@@ -488,9 +489,8 @@ void RunRelabelled(int dim, int order, const std::string& label) {
   });
 
   auto sfes = FiniteElementSpace(&smesh, &fec, dim);
-  auto serial = NonlinearClampedProblem(&sfes, material.cubic, bottom,
-                                        no_traction, none, nullptr,
-                                        &relabelling);
+  auto serial = QuasiStaticClampedProblem(
+      &sfes, material.cubic, bottom, no_traction, none, nullptr, &relabelling);
   serial.SetStressLoad(load);
   Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
   const auto u_ref = L2Norm(serial.Displacement());
@@ -498,9 +498,8 @@ void RunRelabelled(int dim, int order, const std::string& label) {
 
   auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
   auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
-  auto problem = NonlinearClampedProblem(&fes, material.cubic, bottom,
-                                         no_traction, none, nullptr,
-                                         &relabelling);
+  auto problem = QuasiStaticClampedProblem(
+      &fes, material.cubic, bottom, no_traction, none, nullptr, &relabelling);
   problem.SetStressLoad(load);
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Check(u_ref > 1e-4 ? 0.0 : 1.0, 0.0, label + " a displacement");

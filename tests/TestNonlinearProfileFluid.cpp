@@ -5,7 +5,7 @@
 
 /*
   Gates for the nonlinear class with a fluid region given by its
-  pressure profile (NonlinearSelfGravitatingProblem::SetProfileFluid;
+  pressure profile (QuasiStaticSelfGravitatingProblem::SetProfileFluid;
   note IV, stage S3: a neutral region).
 
   The canned ball with a fluid core and a buffer; the tests' radial
@@ -134,9 +134,9 @@ struct CoreBody {
   }
 
   // With `other`, that law in the mantle in place of the body's.
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       Coefficient* sigma = nullptr, MaterialLaw* other = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, other ? *other : law, rho, kG,
         DtNDegree(dim));
     p->SetProfileFluid({{core, &profile}}, potential->Potential());
@@ -1092,8 +1092,8 @@ TEST(ThinOcean, FloatingIceHasNoPart) {
 
   const real_t cap_mass = SurfaceIntegral(b, grounded);
   const real_t shelf_mass = SurfaceIntegral(b, afloat);
-  auto against = [&](NonlinearSelfGravitatingProblem& a,
-                     NonlinearSelfGravitatingProblem& c) {
+  auto against = [&](QuasiStaticSelfGravitatingProblem& a,
+                     QuasiStaticSelfGravitatingProblem& c) {
     GridFunction za(a.Potential()), zc(c.Potential());
     za -= a.ReferencePotential();
     zc -= c.ReferencePotential();

@@ -207,8 +207,8 @@ Found Run(MPI_Comm comm) {
     FunctionCoefficient depth(
         [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
     ConstantCoefficient gravity(model.q.back() / (kR * kR));
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_c, *E, law,
-                                            rho, kG, DtNDegree(dim), &map);
+    QuasiStaticSelfGravitatingProblem problem(
+        &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim), &map);
     problem.SetRotation(omega);
     problem.SetProfileFluid({{core, &profile}}, potential.Potential());
     problem.SetSurfaceLoad(ice, surface);

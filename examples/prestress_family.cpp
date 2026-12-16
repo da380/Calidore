@@ -26,7 +26,7 @@ surface load.
 
 3.  The response. For each amplitude alpha the body with the stress
     T* + alpha T0 is loaded by a surface mass with a degree-2 part
-    (NonlinearSelfGravitatingProblem; its first iteration is the linear
+    (QuasiStaticSelfGravitatingProblem; its first iteration is the linear
     problem), and the mean and the degree-2 part of the surface's radial
     displacement are tabulated. The stress enters through the geometric
     stiffness of the tangent: a compressed lid is easier to bend.
@@ -327,8 +327,8 @@ int main(int argc, char* argv[]) {
   auto respond = [&](real_t alpha, real_t& h0, real_t& h2) {
     MatrixSumCoefficient T(T_star, T0_raw, 1.0, alpha / largest);
     QuadraticMaterialLaw law(dim, Xi, &T);
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                            law, rho_ball, G, dtn_degree);
+    QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
+                                              *E, law, rho_ball, G, dtn_degree);
     problem.SetSurfaceLoad(sigma, surface);
     if (!nonlinear) {
       problem.Options().max_iterations = 1;

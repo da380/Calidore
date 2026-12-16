@@ -1,5 +1,5 @@
 /*
-  Parallel tests for NonlinearSelfGravitatingProblem
+  Parallel tests for QuasiStaticSelfGravitatingProblem
   (nonlinear_problem.hpp), on the disc of TestNonlinearSelfGravitating.cpp.
   Run with 1, 2 and 4 ranks; a standalone MPI program that fails if any
   check does.
@@ -118,9 +118,9 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false) {
     Array<int> surface(body.bdr_attributes.Max());
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
-    NonlinearSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                           laws.cubic, laws.rho, kG,
-                                           kDtNDegree);
+    QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                             laws.cubic, laws.rho, kG,
+                                             kDtNDegree);
     serial.SetSurfaceLoad(sigma, surface);
     serial.Options().refresh_contraction = 0.0;
     Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
@@ -157,9 +157,9 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false) {
   }
 
   {
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
-                                            *E, laws.cubic, laws.rho, kG,
-                                            kDtNDegree);
+    QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
+                                              *E, laws.cubic, laws.rho, kG,
+                                              kDtNDegree);
     problem.SetSurfaceLoad(sigma, surface);
     problem.Options().refresh_contraction = 0.0;
     Check(problem.IsParallel() ? 0.0 : 1.0, 0.0, label + " parallel spaces");
@@ -182,9 +182,9 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false) {
   // Derivatives at a state that is not the reference, by the fourth-order
   // central difference.
   {
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
-                                            *E, laws.cubic, laws.rho, kG,
-                                            kDtNDegree);
+    QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
+                                              *E, laws.cubic, laws.rho, kG,
+                                              kDtNDegree);
     problem.SetSurfaceLoad(sigma, surface);
     VectorFunctionCoefficient u_c(
         2, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.02, 0.3); });
@@ -259,9 +259,9 @@ void RunCase(int order, const std::string& label, bool buffer_rank = false) {
 
   // Without a load the reference is the solution.
   {
-    NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
-                                            *E, laws.cubic, laws.rho, kG,
-                                            kDtNDegree);
+    QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer,
+                                              *E, laws.cubic, laws.rho, kG,
+                                              kDtNDegree);
     Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " no load: solve");
     Check(problem.Iterations() == 1 ? 0.0 : 1.0, 0.0,
           label + " no load: one iteration");
@@ -343,9 +343,9 @@ void RunRelabelled(const std::string& label) {
     Array<int> surface(body.bdr_attributes.Max());
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
-    NonlinearSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                           cubic, density, kG, kDtNDegree,
-                                           &relabelling);
+    QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                             cubic, density, kG, kDtNDegree,
+                                             &relabelling);
     serial.SetSurfaceLoad(sigma, surface);
     serial.SetBodyLoad(&force, nullptr);
     serial.SetPotentialLoad(&source, nullptr);
@@ -366,9 +366,9 @@ void RunRelabelled(const std::string& label) {
   Array<int> surface(body.bdr_attributes.Max());
   surface = 0;
   surface[body.bdr_attributes.Max() - 1] = 1;
-  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                          cubic, density, kG, kDtNDegree,
-                                          &relabelling);
+  QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                            cubic, density, kG, kDtNDegree,
+                                            &relabelling);
   problem.SetSurfaceLoad(sigma, surface);
   problem.SetBodyLoad(&force, nullptr);
   problem.SetPotentialLoad(&source, nullptr);
@@ -423,8 +423,8 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
     Array<int> surface(body.bdr_attributes.Max());
     surface = 0;
     surface[body.bdr_attributes.Max() - 1] = 1;
-    NonlinearSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                           law, rho, kG, kDtNDegree);
+    QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                             law, rho, kG, kDtNDegree);
     if (turning) {
       serial.SetAppliedPotential(psi);
     }
@@ -462,8 +462,8 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   Array<int> surface(body.bdr_attributes.Max());
   surface = 0;
   surface[body.bdr_attributes.Max() - 1] = 1;
-  NonlinearSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
-                                          law, rho, kG, kDtNDegree);
+  QuasiStaticSelfGravitatingProblem problem(&fes_u, &fes_zeta, &fes_buffer, *E,
+                                            law, rho, kG, kDtNDegree);
   if (turning) {
     problem.SetAppliedPotential(psi);
   }

@@ -270,8 +270,8 @@ void RunShell(int dim) {
   ConstantCoefficient uniform(0.05);
   Coefficient& sigma = dim == 2 ? static_cast<Coefficient&>(degree2)
                                 : static_cast<Coefficient&>(uniform);
-  NonlinearSelfGravitatingProblem p(&s.fes_u, &s.fes_zeta, &s.fes_c, *s.E,
-                                    s.law, s.rho, kG, dim == 2 ? 16 : 8);
+  QuasiStaticSelfGravitatingProblem p(&s.fes_u, &s.fes_zeta, &s.fes_c, *s.E,
+                                      s.law, s.rho, kG, dim == 2 ? 16 : 8);
   Array<int> body_surface(s.body.bdr_attributes.Max());
   body_surface = 0;
   body_surface[1] = 1;
@@ -306,8 +306,8 @@ void RunShell(int dim) {
   FiniteElementSpace sfes_u(&sbody, &s.fec, dim), sfes_zeta(&smesh, &s.fec),
       sfes_c(&scomp, &s.fec, dim);
   auto sE = NewRadialContinuation(sfes_u, sfes_c, cavity_attr, kRc, 1.0, ROut(dim));
-  NonlinearSelfGravitatingProblem sp(&sfes_u, &sfes_zeta, &sfes_c, *sE, s.law,
-                                     s.rho, kG, 16);
+  QuasiStaticSelfGravitatingProblem sp(&sfes_u, &sfes_zeta, &sfes_c, *sE, s.law,
+                                       s.rho, kG, 16);
   sp.SetSurfaceLoad(sigma, body_surface);
   sp.Options().max_iterations = 1;
   (void)sp.Solve();

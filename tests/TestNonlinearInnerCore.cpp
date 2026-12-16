@@ -224,9 +224,9 @@ struct InnerCoreBody {
     surface = SurfaceMarker(body);
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho_solid, kGravity, kDegree);
     p->SetProfileFluid({{core, profile.get()}}, potential->Potential());
     p->AddRegionRotations(inner);

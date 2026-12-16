@@ -169,9 +169,9 @@ struct RotatingBody {
     surface[body.bdr_attributes.Max() - 1] = 1;
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim));
     p->SetAppliedPotential(psi);
     p->SetProfileFluid({Region()}, potential->Potential());
@@ -346,7 +346,7 @@ TEST_P(RotatingDim, ResidualAndTangentByDifferences) {
     return (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) /
            (12.0 * h);
   };
-  auto row = [&](NonlinearSelfGravitatingProblem& problem) {
+  auto row = [&](QuasiStaticSelfGravitatingProblem& problem) {
     Vector a_u, a_zeta, a_gamma;
     problem.Residual(a_u, a_zeta, a_gamma);
     return a_u * v + a_zeta * chi + a_gamma(0) * v_gamma;
@@ -366,8 +366,9 @@ TEST_P(RotatingDim, ResidualAndTangentByDifferences) {
               bare_tangent.ProfileFluidBlock()(0, 0) * w_gamma) *
                  v_gamma);
   const real_t load_dE = derivative_of_load(
-      v, chi, v_gamma,
-      [](NonlinearSelfGravitatingProblem& problem) { return problem.Energy(); });
+      v, chi, v_gamma, [](QuasiStaticSelfGravitatingProblem& problem) {
+        return problem.Energy();
+      });
   const real_t load_dr = derivative_of_load(w, eta, w_gamma, row);
   std::cout << dim << "-D, the load's part: dE " << load_dE << " against "
             << load_pairing << " (" << load_dE / load_pairing - 1.0

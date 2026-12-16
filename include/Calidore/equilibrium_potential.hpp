@@ -88,7 +88,7 @@ struct ProfileRegion {
   /// accuracy of a mesh). The equilibrium state does not read it.
   int degree = 0;
   /// For a stratified region (degree above zero) at finite amplitude
-  /// (NonlinearSelfGravitatingProblem): the fluid's equation of state;
+  /// (QuasiStaticSelfGravitatingProblem): the fluid's equation of state;
   /// not owned. Null takes the one the profile and its bulk modulus
   /// give (HomotheticEquationOfState), continued beyond the pressures
   /// of the reference state with the derivatives below.

@@ -20,7 +20,7 @@ namespace Calidore {
 struct NewtonOptions {
   /// The iteration stops when the L2 norm of a correction is at most
   /// rel_tol times that of the displacement, or at most abs_tol. With
-  /// unknowns beside the displacement (NonlinearSelfGravitatingProblem:
+  /// unknowns beside the displacement (QuasiStaticSelfGravitatingProblem:
   /// the potential, the fluids' levels, the sea surface's, the rate of
   /// rotation and its centre) each one's correction must also be at most
   /// rel_tol times its own change from the reference, or, for one that
@@ -40,7 +40,7 @@ struct NewtonOptions {
   mfem::real_t refresh_contraction = 0.1;
   /// Relative tolerance of the linear solves.
   mfem::real_t linear_rel_tol = 1e-12;
-  /// With fluid regions (NonlinearSelfGravitatingProblem): each linear
+  /// With fluid regions (QuasiStaticSelfGravitatingProblem): each linear
   /// solve eliminates the fluids' border and not the fields, one solve
   /// in place of one for each coefficient of the border and one more
   /// (LinearQuasiStaticReferentialSelfGravitatingProblem::
@@ -78,9 +78,9 @@ struct NewtonOptions {
  * StageLaw::RecordTo() that reads off the internal variables of a stage
  * after its solve.
  */
-class NonlinearQuasiStaticProblem {
+class QuasiStaticProblem {
  public:
-  virtual ~NonlinearQuasiStaticProblem() = default;
+  virtual ~QuasiStaticProblem() = default;
 
   /** @brief Solve from the state. Returns false if the iteration did not
    * meet its tolerance or a linear solve failed. */
@@ -162,7 +162,7 @@ class NonlinearQuasiStaticProblem {
  *
  * Serial or parallel by the space.
  */
-class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
+class QuasiStaticClampedProblem : public QuasiStaticProblem {
  public:
   /**
    * @param fes Displacement space; serial or parallel; not owned.
@@ -178,13 +178,13 @@ class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
    * (MappedMaterialLaw), the displacement is from that image, and the
    * loads are per unit area and volume of the mesh. Not owned.
    */
-  NonlinearClampedProblem(mfem::FiniteElementSpace* fes, MaterialLaw& law,
-                          const mfem::Array<int>& ess_bdr,
-                          mfem::VectorCoefficient& traction,
-                          const mfem::Array<int>& traction_marker,
-                          mfem::VectorCoefficient* dirichlet = nullptr,
-                          Diffeomorphism* equilibrium = nullptr);
-  ~NonlinearClampedProblem();
+  QuasiStaticClampedProblem(mfem::FiniteElementSpace* fes, MaterialLaw& law,
+                            const mfem::Array<int>& ess_bdr,
+                            mfem::VectorCoefficient& traction,
+                            const mfem::Array<int>& traction_marker,
+                            mfem::VectorCoefficient* dirichlet = nullptr,
+                            Diffeomorphism* equilibrium = nullptr);
+  ~QuasiStaticClampedProblem();
 
   /** @brief A force per unit reference volume; not owned. Call before
    * the first evaluation. */
@@ -330,8 +330,9 @@ class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
  * each state at which the residual is wanted, and the gravity terms of
  * the residual are read from the potential's column of its operator, so
  * that the tangent is the derivative of the residual as assembled; what
- * only a solve needs is assembled only where the object is solved. Solve() keeps or refreshes
- * the tangent as NonlinearClampedProblem does (NewtonOptions).
+ * only a solve needs is assembled only where the object is solved. Solve()
+ * keeps or refreshes the tangent as QuasiStaticClampedProblem does
+ * (NewtonOptions).
  *
  * **Fluid regions** (SetProfileFluid()). A fluid region given by its
  * pressure profile has no displacement of its own. With the solid's
@@ -392,7 +393,7 @@ class NonlinearClampedProblem : public NonlinearQuasiStaticProblem {
  *
  * Serial or parallel by the spaces.
  */
-class NonlinearSelfGravitatingProblem : public NonlinearQuasiStaticProblem {
+class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
  public:
   /**
    * @param fes_u The displacement space, on a (Par)SubMesh of the ball
@@ -415,26 +416,22 @@ class NonlinearSelfGravitatingProblem : public NonlinearQuasiStaticProblem {
    *
    * None of the arguments is owned.
    */
-  NonlinearSelfGravitatingProblem(mfem::FiniteElementSpace* fes_u,
-                                  mfem::FiniteElementSpace* fes_zeta,
-                                  mfem::FiniteElementSpace* fes_buffer,
-                                  const mfem::SparseMatrix& extension,
-                                  MaterialLaw& law, mfem::Coefficient& density,
-                                  mfem::real_t gravitational_constant,
-                                  int dtn_degree,
-                                  Diffeomorphism* equilibrium = nullptr);
+  QuasiStaticSelfGravitatingProblem(
+      mfem::FiniteElementSpace* fes_u, mfem::FiniteElementSpace* fes_zeta,
+      mfem::FiniteElementSpace* fes_buffer, const mfem::SparseMatrix& extension,
+      MaterialLaw& law, mfem::Coefficient& density,
+      mfem::real_t gravitational_constant, int dtn_degree,
+      Diffeomorphism* equilibrium = nullptr);
 #ifdef MFEM_USE_MPI
   /** @brief Parallel overload: @p extension on true dofs. */
-  NonlinearSelfGravitatingProblem(mfem::ParFiniteElementSpace* fes_u,
-                                  mfem::ParFiniteElementSpace* fes_zeta,
-                                  mfem::ParFiniteElementSpace* fes_buffer,
-                                  const mfem::HypreParMatrix& extension,
-                                  MaterialLaw& law, mfem::Coefficient& density,
-                                  mfem::real_t gravitational_constant,
-                                  int dtn_degree,
-                                  Diffeomorphism* equilibrium = nullptr);
+  QuasiStaticSelfGravitatingProblem(
+      mfem::ParFiniteElementSpace* fes_u, mfem::ParFiniteElementSpace* fes_zeta,
+      mfem::ParFiniteElementSpace* fes_buffer,
+      const mfem::HypreParMatrix& extension, MaterialLaw& law,
+      mfem::Coefficient& density, mfem::real_t gravitational_constant,
+      int dtn_degree, Diffeomorphism* equilibrium = nullptr);
 #endif
-  ~NonlinearSelfGravitatingProblem();
+  ~QuasiStaticSelfGravitatingProblem();
 
   /** @brief The surface mass @f$\sigma@f$ per unit reference area on the
    * marked boundary attributes of the body's mesh; not owned. Once,

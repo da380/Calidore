@@ -12,7 +12,7 @@ namespace Calidore {
 using namespace mfem;
 
 InternalVariableEvolution::InternalVariableEvolution(
-    NonlinearQuasiStaticProblem& problem, StageLaw& stage)
+    QuasiStaticProblem& problem, StageLaw& stage)
     : TimeDependentOperator(0, 0.0, TimeDependentOperator::IMPLICIT),
       problem_(&problem),
       stage_(&stage),

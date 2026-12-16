@@ -2,7 +2,7 @@
 #include "TestCommon.hpp"
 
 /*
-  NonlinearClampedProblem with a law that holds a history: a stage of a
+  QuasiStaticClampedProblem with a law that holds a history: a stage of a
   law with internal variables (StageLaw), its start a field at the points
   of the problem's rule (LawSpace()).
 
@@ -102,8 +102,8 @@ TEST_P(ClampedHistoryTest, TheHistoryIsAStressInTheResidual) {
     // The stage is made without its start, which is on the space of the
     // problem's rule.
     auto stage = StageLaw(*law);
-    auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                           no_traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                             no_traction, body.top);
     auto& space = problem.LawSpace();
     auto start = QuadratureFunction(&space, law->NumInternal());
     FillByPlace(start, 0.03, 0.4);
@@ -159,8 +159,8 @@ TEST_P(ClampedHistoryTest, ResidualAndTangentWithAHistory) {
                         Case{&steered, false, &relabelling}}) {
     auto stage = StageLaw(*c.law);
     auto problem =
-        NonlinearClampedProblem(&body.fes, stage, body.bottom, traction,
-                                body.top, nullptr, c.equilibrium);
+        QuasiStaticClampedProblem(&body.fes, stage, body.bottom, traction,
+                                  body.top, nullptr, c.equilibrium);
     auto start = QuadratureFunction(&problem.LawSpace(), c.law->NumInternal());
     FillByPlace(start, 0.03, 0.4);
     stage.SetStart(start);
@@ -223,8 +223,8 @@ TEST_P(ClampedHistoryTest, TheStageIsReadOffAfterASolve) {
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.03));
   const auto h = 0.9;
   auto stage = StageLaw(steered);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                         traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
   auto& space = problem.LawSpace();
   auto start = QuadratureFunction(&space, steered.NumInternal());
   auto record = QuadratureFunction(&space, steered.NumInternal());
@@ -285,9 +285,8 @@ TEST_P(ClampedHistoryTest, LoadsInTime) {
         u = 0.0;
         u[0] = 0.02 * t * x[0];
       });
-  auto problem =
-      NonlinearClampedProblem(&body.fes, material.cubic, body.bottom, traction,
-                              body.top, &moved);
+  auto problem = QuasiStaticClampedProblem(
+      &body.fes, material.cubic, body.bottom, traction, body.top, &moved);
   real_t norms[2];
   auto k = 0;
   for (const auto t : {0.4, 1.3}) {
@@ -302,9 +301,9 @@ TEST_P(ClampedHistoryTest, LoadsInTime) {
           u = 0.0;
           u[0] = 0.02 * t * x[0];
         });
-    auto fresh = NonlinearClampedProblem(&body.fes, material.cubic,
-                                         body.bottom, fixed_traction,
-                                         body.top, &fixed_moved);
+    auto fresh =
+        QuasiStaticClampedProblem(&body.fes, material.cubic, body.bottom,
+                                  fixed_traction, body.top, &fixed_moved);
     ASSERT_TRUE(fresh.Solve());
     auto difference = GridFunction(problem.Displacement());
     difference -= fresh.Displacement();
@@ -339,6 +338,6 @@ TEST(ClampedHistoryDeathTest, AMeshOfTwoKindsOfElementIsRefused) {
   none = 0;
   auto traction = VectorConstantCoefficient(TopTraction(2, 0.0));
   auto problem =
-      NonlinearClampedProblem(&fes, material.quadratic, all, traction, none);
+      QuasiStaticClampedProblem(&fes, material.quadratic, all, traction, none);
   EXPECT_DEATH(problem.LawSpace(), "one kind of element");
 }

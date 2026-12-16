@@ -156,12 +156,13 @@ int main(int argc, char* argv[]) {
     auto traction = VectorConstantCoefficient(pull);
 
     // One iteration from the reference is the linear problem.
-    auto linear = NonlinearClampedProblem(&fes, law, clamped, traction, loaded);
+    auto linear =
+        QuasiStaticClampedProblem(&fes, law, clamped, traction, loaded);
     linear.Options().max_iterations = 1;
     linear.Solve();
 
     auto problem =
-        NonlinearClampedProblem(&fes, law, clamped, traction, loaded);
+        QuasiStaticClampedProblem(&fes, law, clamped, traction, loaded);
     problem.Options().refresh_contraction = refresh;
     const auto converged = problem.Solve();
 

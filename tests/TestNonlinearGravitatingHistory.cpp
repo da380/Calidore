@@ -2,7 +2,7 @@
 #include "TestCommon.hpp"
 
 /*
-  NonlinearSelfGravitatingProblem with a law that holds a history, and
+  QuasiStaticSelfGravitatingProblem with a law that holds a history, and
   its internal variables in time (InternalVariableEvolution).
 
   The canned ball with a fluid core and a buffer; the tests' radial

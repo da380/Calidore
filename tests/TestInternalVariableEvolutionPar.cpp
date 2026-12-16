@@ -1,15 +1,15 @@
 /*
   InternalVariableEvolution in parallel: the internal variables of a law
-  in time over NonlinearClampedProblem, on the ranks of the world against
+  in time over QuasiStaticClampedProblem, on the ranks of the world against
   the serial problem on the whole mesh, which every rank builds.
 
   The body of TestNonlinearClamped under a traction that varies in time,
   from the reference: three steps of backward Euler and two of the
   third-order scheme, for the Maxwell law, for the law whose stage is
-  not symmetric and for the Maxwell law with a power law. Compared: the displacement at the end, the size of the
-  state (the integral of the square of the internal variables, summed
-  over the ranks), and the count of static solves. The state is a vector
-  on each rank, the points of its own elements.
+  not symmetric and for the Maxwell law with a power law. Compared: the
+  displacement at the end, the size of the state (the integral of the square of
+  the internal variables, summed over the ranks), and the count of static
+  solves. The state is a vector on each rank, the points of its own elements.
 */
 
 #include <mpi.h>
@@ -68,7 +68,7 @@ Found Run(FiniteElementSpace& fes, InternalVariableLaw& law,
         f *= std::sin(1.3 * t) + 0.4 * t;
       });
   auto stage = StageLaw(law);
-  auto problem = NonlinearClampedProblem(&fes, stage, bottom, traction, top);
+  auto problem = QuasiStaticClampedProblem(&fes, stage, bottom, traction, top);
   problem.Options().refresh_contraction = 0.0;
   auto evolution = InternalVariableEvolution(problem, stage);
   auto alpha = Vector();

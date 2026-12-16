@@ -86,9 +86,9 @@ struct Shell {
     wall[0] = 1;
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, dim == 2 ? 16 : 8);
     if (sigma) {
       p->SetSurfaceLoad(*sigma, surface);

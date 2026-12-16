@@ -1,5 +1,5 @@
 /*
-  Tests for NonlinearSelfGravitatingProblem (nonlinear_problem.hpp), the
+  Tests for QuasiStaticSelfGravitatingProblem (nonlinear_problem.hpp), the
   static problem of a self-gravitating solid body at finite strain, on a
   homogeneous disc and ball in hydrostatic equilibrium inside a buffer
   shell.
@@ -103,9 +103,9 @@ struct Body {
     surface[body.bdr_attributes.Max() - 1] = 1;
   }
 
-  std::unique_ptr<NonlinearSelfGravitatingProblem> Problem(
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem(
       MaterialLaw& law, Coefficient* sigma = nullptr) {
-    auto p = std::make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_buffer, *extension, law, rho, kG, kDtNDegree);
     if (sigma) {
       p->SetSurfaceLoad(*sigma, surface);
@@ -675,9 +675,9 @@ TEST(NonlinearSelfGravitatingRelabelled, SameBodyThroughAnotherMapping) {
     ThirdOrderIsotropicLaw cubic(quadratic, b.nu1, b.nu2, b.nu3);
     JacobianCoefficient jacobian(relabelling);
     ProductCoefficient density(kRho, jacobian);
-    NonlinearSelfGravitatingProblem relabelled(
-        &b.fes_u, &b.fes_zeta, &b.fes_buffer, *b.extension, cubic, density,
-        kG, kDtNDegree, &relabelling);
+    QuasiStaticSelfGravitatingProblem relabelled(
+        &b.fes_u, &b.fes_zeta, &b.fes_buffer, *b.extension, cubic, density, kG,
+        kDtNDegree, &relabelling);
     relabelled.SetSurfaceLoad(sigma, b.surface);
     ASSERT_TRUE(relabelled.Solve());
 

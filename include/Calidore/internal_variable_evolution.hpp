@@ -4,7 +4,7 @@
  * static problem solved at each stage: an mfem::TimeDependentOperator.
  *
  * The state is the field of internal variables @f$\alpha@f$ at the
- * points of the problem's rule (NonlinearQuasiStaticProblem::LawSpace()),
+ * points of the problem's rule (QuasiStaticProblem::LawSpace()),
  * and nothing else: at each time the displacement, and whatever else the
  * static problem has, is the solution of that problem at the internal
  * variables, and
@@ -62,10 +62,9 @@ class InternalVariableEvolution : public mfem::TimeDependentOperator {
    * @param stage The stage of the law; its start and weight are set by
    * this operator from now on.
    */
-  InternalVariableEvolution(NonlinearQuasiStaticProblem& problem,
-                            StageLaw& stage);
+  InternalVariableEvolution(QuasiStaticProblem& problem, StageLaw& stage);
 
-  NonlinearQuasiStaticProblem& Problem() { return *problem_; }
+  QuasiStaticProblem& Problem() { return *problem_; }
   /** @brief The space of the points the state is at. */
   mfem::QuadratureSpace& Space() { return *space_; }
   /** @brief The law's number of internal variables at a point. */
@@ -109,7 +108,7 @@ class InternalVariableEvolution : public mfem::TimeDependentOperator {
   bool SolveStageProblem(const mfem::Vector& start, mfem::real_t h,
                          const char* where) const;
 
-  NonlinearQuasiStaticProblem* problem_;
+  QuasiStaticProblem* problem_;
   StageLaw* stage_;
   mfem::QuadratureSpace* space_;
   mutable mfem::QuadratureFunction start_, record_;

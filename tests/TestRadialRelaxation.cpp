@@ -6,7 +6,7 @@
   A body with a fluid core whose mantle relaxes, under a uniform surface
   mass put on at once and held, at finite amplitude: the nonlinear class
   in time (InternalVariableEvolution over
-  NonlinearSelfGravitatingProblem, backward Euler) against an
+  QuasiStaticSelfGravitatingProblem, backward Euler) against an
   independent radial calculation (RadialRelaxationReference), which
   takes the same steps of backward Euler, so that what is compared is
   the body in space: the displacements of the surface and of the

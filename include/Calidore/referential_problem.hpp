@@ -1109,7 +1109,7 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * stiffness is weighted by the pressure itself.
    *
    * **Away from the reference.** A problem that is the tangent of a
-   * nonlinear one (NonlinearSelfGravitatingProblem) has the current
+   * nonlinear one (QuasiStaticSelfGravitatingProblem) has the current
    * configuration as its equilibrium mapping, the current potential as
    * its background and each neutral region's level shifted
    * (SetProfileFluidState()). The terms are then those of the fluid's

@@ -302,12 +302,12 @@ and pausing (`-no-anim` turns the saving off).
 ### Finite strain
 
 **`finite_strain`**: a clamped beam bent by a dead load, without gravity,
-at finite strain (`NonlinearClampedProblem`): over a ladder of loads, the
+at finite strain (`QuasiStaticClampedProblem`): over a ladder of loads, the
 linear and the nonlinear displacement, the Newton iterations and the
 assemblies of the tangent. `./finite_strain -rc 0 -l 0.2`
 
 **`finite_strain_gravity`**: a self-gravitating ball under a surface
-mass at finite strain (`NonlinearSelfGravitatingProblem`): the mean
+mass at finite strain (`QuasiStaticSelfGravitatingProblem`): the mean
 radial displacement of the surface in the linear and the nonlinear
 problem over a ladder of loads; their difference falls as the load
 squared. With a uniform load the problem is radial and
@@ -316,7 +316,7 @@ squared. With a uniform load the problem is radial and
 
 **`nonlinear_fluid_core`**: a mantle around a fluid core given by its
 pressure profile, under a surface mass at finite amplitude
-(`NonlinearSelfGravitatingProblem` with `SetProfileFluid`), about the
+(`QuasiStaticSelfGravitatingProblem` with `SetProfileFluid`), about the
 equilibrium state of `fluid_core_response`: the mantle with the
 quadratic law about its equilibrium stress, the core a neutral fluid
 whose one unknown, the shift of its levels, keeps its mass. Over a

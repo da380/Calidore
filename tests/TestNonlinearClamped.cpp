@@ -4,7 +4,7 @@
 #include "TestCommon.hpp"
 
 /*
-  Tests for NonlinearClampedProblem (nonlinear_problem.hpp), serial: a
+  Tests for QuasiStaticClampedProblem (nonlinear_problem.hpp), serial: a
   square or cube clamped on its bottom and loaded on its top, of a
   material that varies over the body, with an equilibrium stress.
 
@@ -71,8 +71,8 @@ TEST_P(NonlinearClampedTest, ResidualAndTangentAreDerivatives) {
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.05));
   auto force = VectorFunctionCoefficient(
       dim, [](const Vector& x, Vector& f) { SmoothField(x, f, 0.03, 2.0); });
-  auto problem = NonlinearClampedProblem(&body.fes, body.material.cubic,
-                                         body.bottom, traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                           body.bottom, traction, body.top);
   problem.SetBodyForce(force);
 
   // A state, and two directions that vanish on the clamped part.
@@ -143,8 +143,8 @@ TEST_P(NonlinearClampedTest, ALawWithoutAnEnergy) {
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.05));
   auto law = SkewedLaw(body.material.cubic, 0.5);
   ASSERT_FALSE(law.SymmetricTangent());
-  auto problem =
-      NonlinearClampedProblem(&body.fes, law, body.bottom, traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                           traction, body.top);
 
   auto state = VectorFunctionCoefficient(
       dim, [](const Vector& x, Vector& u) { SmoothField(x, u, 0.04, 0.3); });
@@ -200,14 +200,14 @@ TEST_P(NonlinearClampedTest, ALawWithoutAnEnergy) {
   // The solve, and the residual at its state on the dofs that are free.
   auto clamped = Array<int>();
   body.fes.GetEssentialVDofs(body.bottom, clamped);
-  auto unloaded = NonlinearClampedProblem(&body.fes, law, body.bottom,
-                                          traction, body.top);
+  auto unloaded = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                            traction, body.top);
   auto size = Vector();
   unloaded.Residual(size);
   real_t states[2];
   for (const auto proper : {true, false}) {
-    auto solve = NonlinearClampedProblem(&body.fes, law, body.bottom,
-                                         traction, body.top);
+    auto solve = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                           traction, body.top);
     if (proper) {
       solve.Options().refresh_contraction = 0.0;
     }
@@ -240,10 +240,10 @@ TEST_P(NonlinearClampedTest, ALawWithoutAnEnergy) {
   // from the next, is dropped: flexible GMRES cannot come down from it
   // as conjugate gradients' recurrence does).
   auto declared = SkewedLaw(body.material.cubic, 0.0);
-  auto by_cg = NonlinearClampedProblem(&body.fes, body.material.cubic,
-                                       body.bottom, traction, body.top);
-  auto by_gmres = NonlinearClampedProblem(&body.fes, declared, body.bottom,
-                                          traction, body.top);
+  auto by_cg = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                         body.bottom, traction, body.top);
+  auto by_gmres = QuasiStaticClampedProblem(&body.fes, declared, body.bottom,
+                                            traction, body.top);
   by_cg.Options().refresh_contraction = 0.0;
   by_gmres.Options().refresh_contraction = 0.0;
   ASSERT_TRUE(by_cg.Solve());
@@ -288,8 +288,8 @@ TEST_P(NonlinearClampedTest, AffinePatch) {
   auto no_traction_value = Vector(dim);
   no_traction_value = 0.0;
   auto no_traction = VectorConstantCoefficient(no_traction_value);
-  auto problem = NonlinearClampedProblem(&body.fes, law, body.all, no_traction,
-                                         body.none, &affine);
+  auto problem = QuasiStaticClampedProblem(&body.fes, law, body.all,
+                                           no_traction, body.none, &affine);
   problem.Options().refresh_contraction = 0.0;
   ASSERT_TRUE(problem.Solve());
   EXPECT_LT(problem.Displacement().ComputeL2Error(affine), 1e-9);
@@ -326,8 +326,8 @@ TEST_P(NonlinearClampedTest, LinearLimit) {
 
   auto difference = [&](real_t load, int iterations) {
     auto traction = VectorConstantCoefficient(TopTraction(dim, load));
-    auto problem = NonlinearClampedProblem(&body.fes, law, body.bottom,
-                                           traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                             traction, body.top);
     problem.Options().max_iterations = iterations;
     const auto converged = problem.Solve();
     EXPECT_EQ(converged, iterations > 1);
@@ -355,8 +355,8 @@ TEST_P(NonlinearClampedTest, Convergence) {
   auto solve = [&](real_t load, real_t refresh, std::vector<real_t>& steps,
                    int& assemblies) {
     auto traction = VectorConstantCoefficient(TopTraction(dim, load));
-    auto problem = NonlinearClampedProblem(&body.fes, law, body.bottom,
-                                           traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, law, body.bottom,
+                                             traction, body.top);
     problem.Options().refresh_contraction = refresh;
     problem.Options().max_iterations = 60;
     problem.Options().print = Verbose();
@@ -417,8 +417,8 @@ TEST_P(NonlinearClampedTest, ReferenceIsASolutionWithoutLoads) {
   auto no_traction_value = Vector(dim);
   no_traction_value = 0.0;
   auto no_traction = VectorConstantCoefficient(no_traction_value);
-  auto problem = NonlinearClampedProblem(&body.fes, body.material.cubic,
-                                         body.bottom, no_traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                           body.bottom, no_traction, body.top);
   auto r = Vector();
   problem.Residual(r);
   EXPECT_EQ(r.Normlinf(), 0.0);
@@ -456,10 +456,9 @@ real_t ManufacturedRate(int dim, int order, int type, real_t amplitude,
     auto no_traction_value = Vector(dim);
     no_traction_value = 0.0;
     auto no_traction = VectorConstantCoefficient(no_traction_value);
-    auto problem = NonlinearClampedProblem(
-        &body.fes, body.material.cubic,
-        all_prescribed ? body.all : body.bottom, no_traction, body.none,
-        &u_exact);
+    auto problem = QuasiStaticClampedProblem(
+        &body.fes, body.material.cubic, all_prescribed ? body.all : body.bottom,
+        no_traction, body.none, &u_exact);
     problem.SetStressLoad(load);
     problem.Options().refresh_contraction = 0.0;
     EXPECT_TRUE(problem.Solve());
@@ -506,7 +505,7 @@ TEST(NonlinearClampedRelabelled, SameBodyThroughAnotherMapping) {
     for (const auto n : dim == 2 ? std::vector<int>{4, 8}
                                  : std::vector<int>{2, 4}) {
       auto body = Body(dim, order, 0, n);
-      auto measure = [&](NonlinearClampedProblem& problem, Coefficient& J) {
+      auto measure = [&](QuasiStaticClampedProblem& problem, Coefficient& J) {
         auto values = std::vector<real_t>();
         // The mean displacement of the top, component by component.
         for (auto i = 0; i < dim; i++) {
@@ -538,16 +537,16 @@ TEST(NonlinearClampedRelabelled, SameBodyThroughAnotherMapping) {
       };
 
       auto one = ConstantCoefficient(1.0);
-      auto plain = NonlinearClampedProblem(&body.fes, body.material.cubic,
-                                           body.bottom, traction, body.top);
+      auto plain = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                             body.bottom, traction, body.top);
       EXPECT_TRUE(plain.Solve());
       const auto a = measure(plain, one);
 
       auto material = RelabelledMaterial(dim, relabelling);
       auto jacobian = JacobianCoefficient(relabelling);
       auto relabelled =
-          NonlinearClampedProblem(&body.fes, material.cubic, body.bottom,
-                                  traction, body.top, nullptr, &relabelling);
+          QuasiStaticClampedProblem(&body.fes, material.cubic, body.bottom,
+                                    traction, body.top, nullptr, &relabelling);
       EXPECT_TRUE(relabelled.Solve());
       const auto b = measure(relabelled, jacobian);
 
@@ -577,19 +576,19 @@ TEST(NonlinearClampedBacktracking, ReachesALoadWholeStepsDoNot) {
   body.fes.GetEssentialVDofs(body.bottom, clamped);
   auto solve = [&](real_t load, int halvings, auto&& check) {
     auto traction = VectorConstantCoefficient(TopTraction(dim, load));
-    auto problem = NonlinearClampedProblem(&body.fes, body.material.cubic,
-                                           body.bottom, traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                             body.bottom, traction, body.top);
     problem.Options().refresh_contraction = 0.0;
     problem.Options().max_iterations = 40;
     problem.Options().backtracking = halvings;
     const auto solved = problem.Solve();
     check(problem, solved);
   };
-  solve(0.4, 0, [](NonlinearClampedProblem& problem, bool solved) {
+  solve(0.4, 0, [](QuasiStaticClampedProblem& problem, bool solved) {
     EXPECT_FALSE(solved);
     EXPECT_EQ(problem.Iterations(), 40);
   });
-  solve(0.4, 8, [&](NonlinearClampedProblem& problem, bool solved) {
+  solve(0.4, 8, [&](QuasiStaticClampedProblem& problem, bool solved) {
     ASSERT_TRUE(solved);
     const auto& lengths = problem.StepLengths();
     ASSERT_EQ(lengths.size(), problem.Corrections().size());
@@ -621,7 +620,7 @@ TEST(NonlinearClampedBacktracking, ReachesALoadWholeStepsDoNot) {
   int iterations[2];
   real_t states[2];
   for (const auto halvings : {0, 8}) {
-    solve(0.01, halvings, [&](NonlinearClampedProblem& problem, bool solved) {
+    solve(0.01, halvings, [&](QuasiStaticClampedProblem& problem, bool solved) {
       ASSERT_TRUE(solved);
       for (const auto length : problem.StepLengths()) {
         EXPECT_EQ(length, 1.0);

@@ -3,7 +3,7 @@
 
 A mantle around a fluid core given by its pressure profile, loaded by a
 mass on its surface that is not small: the static problem of
-NonlinearSelfGravitatingProblem with SetProfileFluid, about the
+QuasiStaticSelfGravitatingProblem with SetProfileFluid, about the
 equilibrium state of fluid_core_response.
 
 1.  **The equilibrium state**, as in fluid_reference_state: the
@@ -349,7 +349,7 @@ int main(int argc, char* argv[]) {
 
   // ---- 3. The loads.
   auto make = [&](Coefficient& sigma) {
-    auto p = make_unique<NonlinearSelfGravitatingProblem>(
+    auto p = make_unique<QuasiStaticSelfGravitatingProblem>(
         &fes_u, &fes_zeta, &fes_c, *E, law, rho_body, G, dtn_degree);
     p->SetProfileFluid({core_region}, potential.Potential());
     p->SetSurfaceLoad(sigma, surface);

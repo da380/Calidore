@@ -51,7 +51,7 @@ real_t Pair(LinearForm& b, GridFunction& u) {
 
 }  // namespace
 
-NonlinearClampedProblem::NonlinearClampedProblem(
+QuasiStaticClampedProblem::QuasiStaticClampedProblem(
     FiniteElementSpace* fes, MaterialLaw& law, const Array<int>& ess_bdr,
     VectorCoefficient& traction, const Array<int>& traction_marker,
     VectorCoefficient* dirichlet, Diffeomorphism* equilibrium)
@@ -63,7 +63,7 @@ NonlinearClampedProblem::NonlinearClampedProblem(
       dirichlet_(dirichlet) {
   const auto dim = fes->GetMesh()->SpaceDimension();
   MFEM_VERIFY(fes->GetVDim() == dim && law.SpaceDim() == dim,
-              "NonlinearClampedProblem: the space and the law must have the "
+              "QuasiStaticClampedProblem: the space and the law must have the "
               "dimension of the mesh.");
   u_ = detail::MakeGridFunction(fes);
   *u_ = 0.0;
@@ -126,30 +126,30 @@ NonlinearClampedProblem::NonlinearClampedProblem(
                                traction_marker_);
 }
 
-NonlinearClampedProblem::~NonlinearClampedProblem() = default;
+QuasiStaticClampedProblem::~QuasiStaticClampedProblem() = default;
 
-void NonlinearClampedProblem::SetBodyForce(VectorCoefficient& force) {
+void QuasiStaticClampedProblem::SetBodyForce(VectorCoefficient& force) {
   MFEM_VERIFY(!body_force_ && !load_assembled_,
-              "NonlinearClampedProblem::SetBodyForce: set the body force "
+              "QuasiStaticClampedProblem::SetBodyForce: set the body force "
               "once, before the first evaluation.");
   body_force_ = &force;
   load_->AddDomainIntegrator(new VectorDomainLFIntegrator(force));
 }
 
-void NonlinearClampedProblem::SetStressLoad(MatrixCoefficient& stress) {
+void QuasiStaticClampedProblem::SetStressLoad(MatrixCoefficient& stress) {
   MFEM_VERIFY(!stress_load_ && !load_assembled_,
-              "NonlinearClampedProblem::SetStressLoad: set the load once, "
+              "QuasiStaticClampedProblem::SetStressLoad: set the load once, "
               "before the first evaluation.");
   stress_load_ = &stress;
   load_->AddDomainIntegrator(
       new DomainLFDeformationGradientIntegrator(stress));
 }
 
-bool NonlinearClampedProblem::IsParallel() const {
+bool QuasiStaticClampedProblem::IsParallel() const {
   return detail::IsParallel(*fes_);
 }
 
-void NonlinearClampedProblem::SetTime(real_t t) {
+void QuasiStaticClampedProblem::SetTime(real_t t) {
   traction_->SetTime(t);
   if (dirichlet_) {
     dirichlet_->SetTime(t);
@@ -164,12 +164,12 @@ void NonlinearClampedProblem::SetTime(real_t t) {
   load_assembled_ = false;
 }
 
-QuadratureSpace& NonlinearClampedProblem::LawSpace() {
+QuadratureSpace& QuasiStaticClampedProblem::LawSpace() {
   if (!law_space_) {
     auto* mesh = fes_->GetMesh();
     const auto generator = mesh->MeshGenerator();
     MFEM_VERIFY(mesh->GetNE() == 0 || generator == 1 || generator == 2,
-                "NonlinearClampedProblem::LawSpace: a mesh of one kind of "
+                "QuasiStaticClampedProblem::LawSpace: a mesh of one kind of "
                 "element, so that one rule serves the residual and the "
                 "tangent.");
     // The rule of the residual, the energy and the tangent.
@@ -183,17 +183,17 @@ QuadratureSpace& NonlinearClampedProblem::LawSpace() {
   return *law_space_;
 }
 
-void NonlinearClampedProblem::EvaluateLaw() { internal_->Assemble(); }
+void QuasiStaticClampedProblem::EvaluateLaw() { internal_->Assemble(); }
 
-int NonlinearClampedProblem::TangentAssemblies() const {
+int QuasiStaticClampedProblem::TangentAssemblies() const {
   return tangent_->NumAssemblies();
 }
 
-real_t NonlinearClampedProblem::Norm(const GridFunction& v) const {
+real_t QuasiStaticClampedProblem::Norm(const GridFunction& v) const {
   return v.ComputeL2Error(*zero_);
 }
 
-real_t NonlinearClampedProblem::Energy() {
+real_t QuasiStaticClampedProblem::Energy() {
   auto* mesh = fes_->GetMesh();
   auto energy = real_t{0};
   for (auto e = 0; e < mesh->GetNE(); e++) {
@@ -221,7 +221,7 @@ real_t NonlinearClampedProblem::Energy() {
   return energy - Pair(*load_, *u_);
 }
 
-void NonlinearClampedProblem::Residual(Vector& r) {
+void QuasiStaticClampedProblem::Residual(Vector& r) {
   if (!load_assembled_) {
     load_->Assemble();
     load_assembled_ = true;
@@ -231,12 +231,12 @@ void NonlinearClampedProblem::Residual(Vector& r) {
   subtract(*internal_, *load_, r);
 }
 
-LinearQuasiStaticClampedProblem& NonlinearClampedProblem::Tangent() {
+LinearQuasiStaticClampedProblem& QuasiStaticClampedProblem::Tangent() {
   tangent_->MarkOperatorDirty();
   return *tangent_;
 }
 
-real_t NonlinearClampedProblem::FreeNorm(const Vector& residual) {
+real_t QuasiStaticClampedProblem::FreeNorm(const Vector& residual) {
   if (!clamped_tdofs_made_) {
     fes_->GetEssentialTrueDofs(ess_bdr_, clamped_tdofs_);
     clamped_tdofs_made_ = true;
@@ -257,7 +257,7 @@ real_t NonlinearClampedProblem::FreeNorm(const Vector& residual) {
   return on_true.Norml2();
 }
 
-bool NonlinearClampedProblem::Solve() {
+bool QuasiStaticClampedProblem::Solve() {
   corrections_.clear();
   steps_.clear();
   tangent_->SetRelTol(options_.linear_rel_tol);
@@ -280,7 +280,7 @@ bool NonlinearClampedProblem::Solve() {
     tangent_->AddForce(residual);
     if (!tangent_->Solve()) {
       if (print) {
-        std::cout << "NonlinearClampedProblem: the linear solve of iteration "
+        std::cout << "QuasiStaticClampedProblem: the linear solve of iteration "
                   << it + 1 << " did not converge.\n";
       }
       return false;
@@ -347,9 +347,9 @@ bool NonlinearClampedProblem::Solve() {
 }
 
 // ---------------------------------------------------------------------------
-// NonlinearSelfGravitatingProblem
+// QuasiStaticSelfGravitatingProblem
 
-NonlinearSelfGravitatingProblem::NonlinearSelfGravitatingProblem(
+QuasiStaticSelfGravitatingProblem::QuasiStaticSelfGravitatingProblem(
     FiniteElementSpace* fes_u, FiniteElementSpace* fes_zeta,
     FiniteElementSpace* fes_buffer, const SparseMatrix& extension,
     MaterialLaw& law, Coefficient& density, real_t gravitational_constant,
@@ -363,13 +363,13 @@ NonlinearSelfGravitatingProblem::NonlinearSelfGravitatingProblem(
       G_(gravitational_constant),
       dtn_degree_(dtn_degree) {
   MFEM_VERIFY(!detail::IsParallel(*fes_u),
-              "NonlinearSelfGravitatingProblem: parallel spaces take the "
+              "QuasiStaticSelfGravitatingProblem: parallel spaces take the "
               "extension on true dofs.");
   Initialise(equilibrium);
 }
 
 #ifdef MFEM_USE_MPI
-NonlinearSelfGravitatingProblem::NonlinearSelfGravitatingProblem(
+QuasiStaticSelfGravitatingProblem::QuasiStaticSelfGravitatingProblem(
     ParFiniteElementSpace* fes_u, ParFiniteElementSpace* fes_zeta,
     ParFiniteElementSpace* fes_buffer, const HypreParMatrix& extension,
     MaterialLaw& law, Coefficient& density, real_t gravitational_constant,
@@ -386,13 +386,15 @@ NonlinearSelfGravitatingProblem::NonlinearSelfGravitatingProblem(
 }
 #endif
 
-NonlinearSelfGravitatingProblem::~NonlinearSelfGravitatingProblem() = default;
+QuasiStaticSelfGravitatingProblem::~QuasiStaticSelfGravitatingProblem() =
+    default;
 
-void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
+void QuasiStaticSelfGravitatingProblem::Initialise(
+    Diffeomorphism* equilibrium) {
   const auto dim = fes_u_->GetMesh()->SpaceDimension();
   MFEM_VERIFY(fes_u_->GetVDim() == dim && law_->SpaceDim() == dim &&
                   fes_buffer_->GetVDim() == dim && fes_zeta_->GetVDim() == 1,
-              "NonlinearSelfGravitatingProblem: vector spaces of the mesh's "
+              "QuasiStaticSelfGravitatingProblem: vector spaces of the mesh's "
               "dimension for the displacement and its extension, a scalar "
               "one for the potential, and a law of that dimension.");
   identity_ = std::make_unique<IdentityDiffeomorphism>(dim);
@@ -452,7 +454,7 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   auto* mesh = fes_u_->GetMesh();
   const auto generator = mesh->MeshGenerator();
   MFEM_VERIFY(generator == 1 || generator == 2,
-              "NonlinearSelfGravitatingProblem: a mesh of one element type.");
+              "QuasiStaticSelfGravitatingProblem: a mesh of one element type.");
   auto weight_order =
       mesh->GetNE() > 0 ? mesh->GetElementTransformation(0)->OrderW() : -1;
 #ifdef MFEM_USE_MPI
@@ -462,7 +464,7 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   }
 #endif
   MFEM_VERIFY(weight_order >= 0,
-              "NonlinearSelfGravitatingProblem: the body has no elements.");
+              "QuasiStaticSelfGravitatingProblem: the body has no elements.");
   const auto geometry =
       generator == 1 ? (dim == 2 ? Geometry::TRIANGLE : Geometry::TETRAHEDRON)
                      : (dim == 2 ? Geometry::SQUARE : Geometry::CUBE);
@@ -479,10 +481,10 @@ void NonlinearSelfGravitatingProblem::Initialise(Diffeomorphism* equilibrium) {
   internal_->AddDomainIntegrator(stress);
 }
 
-void NonlinearSelfGravitatingProblem::SetSurfaceLoad(Coefficient& sigma,
-                                                     const Array<int>& marker) {
+void QuasiStaticSelfGravitatingProblem::SetSurfaceLoad(
+    Coefficient& sigma, const Array<int>& marker) {
   MFEM_VERIFY(!sigma_ && !reference_ready_,
-              "NonlinearSelfGravitatingProblem::SetSurfaceLoad: set the "
+              "QuasiStaticSelfGravitatingProblem::SetSurfaceLoad: set the "
               "load once, before the first evaluation.");
   sigma_ = &sigma;
   surface_marker_ = marker;
@@ -503,19 +505,19 @@ void NonlinearSelfGravitatingProblem::SetSurfaceLoad(Coefficient& sigma,
   }
 }
 
-void NonlinearSelfGravitatingProblem::SetBodyLoad(VectorCoefficient* force,
-                                                  MatrixCoefficient* stress) {
+void QuasiStaticSelfGravitatingProblem::SetBodyLoad(VectorCoefficient* force,
+                                                    MatrixCoefficient* stress) {
   MFEM_VERIFY(!body_force_ && !stress_load_ && !reference_ready_,
-              "NonlinearSelfGravitatingProblem::SetBodyLoad: set the load "
+              "QuasiStaticSelfGravitatingProblem::SetBodyLoad: set the load "
               "once, before the first evaluation.");
   body_force_ = force;
   stress_load_ = stress;
 }
 
-void NonlinearSelfGravitatingProblem::SetPotentialLoad(
+void QuasiStaticSelfGravitatingProblem::SetPotentialLoad(
     Coefficient* source, VectorCoefficient* flux) {
   MFEM_VERIFY(!potential_source_ && !potential_flux_ && !reference_ready_,
-              "NonlinearSelfGravitatingProblem::SetPotentialLoad: set the "
+              "QuasiStaticSelfGravitatingProblem::SetPotentialLoad: set the "
               "load once, before the first evaluation.");
   potential_source_ = source;
   potential_flux_ = flux;
@@ -682,17 +684,14 @@ class RigidMoveCoefficient : public VectorCoefficient {
 
 }  // namespace
 
-void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
-                                               Coefficient& gravity,
-                                               real_t water_density,
-                                               const Array<int>& surface_marker,
-                                               bool balance_load,
-                                               real_t added_mass) {
+void QuasiStaticSelfGravitatingProblem::SetOcean(
+    Coefficient& depth, Coefficient& gravity, real_t water_density,
+    const Array<int>& surface_marker, bool balance_load, real_t added_mass) {
   Mesh* body = fes_u_->GetMesh();
   MFEM_VERIFY(body->SpaceDimension() == 3,
-              "NonlinearSelfGravitatingProblem::SetOcean: three dimensions.");
+              "QuasiStaticSelfGravitatingProblem::SetOcean: three dimensions.");
   MFEM_VERIFY(!ocean_ && !reference_ready_,
-              "NonlinearSelfGravitatingProblem::SetOcean: once, before the "
+              "QuasiStaticSelfGravitatingProblem::SetOcean: once, before the "
               "first evaluation.");
   MFEM_VERIFY(surface_marker.Size() == body->bdr_attributes.Max(),
               "SetOcean: the marker is sized to the body's boundary "
@@ -743,17 +742,17 @@ void NonlinearSelfGravitatingProblem::SetOcean(Coefficient& depth,
   MakeOceanCoefficients();
 }
 
-void NonlinearSelfGravitatingProblem::SetIce(Coefficient& reference,
-                                             Coefficient& now) {
+void QuasiStaticSelfGravitatingProblem::SetIce(Coefficient& reference,
+                                               Coefficient& now) {
   MFEM_VERIFY(ocean_ && !reference_ready_ && !ice_,
-              "NonlinearSelfGravitatingProblem::SetIce: once, after SetOcean "
+              "QuasiStaticSelfGravitatingProblem::SetIce: once, after SetOcean "
               "and before the first evaluation.");
   ice_reference_ = &reference;
   ice_ = &now;
   MakeOceanCoefficients();
 }
 
-void NonlinearSelfGravitatingProblem::MakeOceanCoefficients() {
+void QuasiStaticSelfGravitatingProblem::MakeOceanCoefficients() {
   OceanData data;
   data.depth = ocean_depth_;
   data.gravity = ocean_gravity_;
@@ -780,7 +779,7 @@ void NonlinearSelfGravitatingProblem::MakeOceanCoefficients() {
 
 // The integral of a density over the surface, on the ocean's rule, by
 // the body's boundary elements.
-real_t NonlinearSelfGravitatingProblem::OceanIntegral(Coefficient& density) {
+real_t QuasiStaticSelfGravitatingProblem::OceanIntegral(Coefficient& density) {
   Mesh* body = fes_u_->GetMesh();
   real_t sum = 0.0;
   for (int be = 0; be < body->GetNBE(); be++) {
@@ -805,32 +804,32 @@ real_t NonlinearSelfGravitatingProblem::OceanIntegral(Coefficient& density) {
   return sum;
 }
 
-real_t NonlinearSelfGravitatingProblem::OceanArea() {
+real_t QuasiStaticSelfGravitatingProblem::OceanArea() {
   MFEM_VERIFY(ocean_, "OceanArea: SetOcean first.");
   EnsureReference();
   SyncFields();
   return OceanIntegral(*ocean_function_);
 }
 
-void NonlinearSelfGravitatingProblem::SetAppliedPotential(
+void QuasiStaticSelfGravitatingProblem::SetAppliedPotential(
     const SpatialPotential& psi) {
   MFEM_VERIFY(!ocean_, "SetAppliedPotential: before SetOcean.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
-              "NonlinearSelfGravitatingProblem::SetAppliedPotential: once, "
+              "QuasiStaticSelfGravitatingProblem::SetAppliedPotential: once, "
               "before SetProfileFluid and the first evaluation.");
   applied_ = &psi;
   applied_reference_ = &psi;
 }
 
-void NonlinearSelfGravitatingProblem::SetRotation(
+void QuasiStaticSelfGravitatingProblem::SetRotation(
     const Vector& angular_velocity, bool free_centre) {
   const int dim = fes_u_->GetMesh()->SpaceDimension();
   MFEM_VERIFY(dim == 3 && angular_velocity.Size() == 3,
-              "NonlinearSelfGravitatingProblem::SetRotation: three "
+              "QuasiStaticSelfGravitatingProblem::SetRotation: three "
               "dimensions.");
   MFEM_VERIFY(!ocean_, "SetRotation: before SetOcean.");
   MFEM_VERIFY(!applied_ && !reference_ready_ && fluids_.empty(),
-              "NonlinearSelfGravitatingProblem::SetRotation: once, in place "
+              "QuasiStaticSelfGravitatingProblem::SetRotation: once, in place "
               "of SetAppliedPotential, before SetProfileFluid and the first "
               "evaluation.");
   spin_psi_ =
@@ -846,24 +845,24 @@ void NonlinearSelfGravitatingProblem::SetRotation(
   spin_ = true;
 }
 
-real_t NonlinearSelfGravitatingProblem::AngularMomentum() {
+real_t QuasiStaticSelfGravitatingProblem::AngularMomentum() {
   MFEM_VERIFY(spin_, "AngularMomentum: SetRotation first.");
   EnsureReference();
   return spin_h_;
 }
 
-real_t NonlinearSelfGravitatingProblem::ReferenceAxisTilt() {
+real_t QuasiStaticSelfGravitatingProblem::ReferenceAxisTilt() {
   MFEM_VERIFY(spin_, "ReferenceAxisTilt: SetRotation first.");
   EnsureReference();
   return spin_tilt_;
 }
 
-real_t NonlinearSelfGravitatingProblem::ReferenceImbalance() {
+real_t QuasiStaticSelfGravitatingProblem::ReferenceImbalance() {
   EnsureReference();
   return reference_imbalance_;
 }
 
-void NonlinearSelfGravitatingProblem::MoveToFrame(
+void QuasiStaticSelfGravitatingProblem::MoveToFrame(
     const Array<int>& solid_attributes, Vector* theta_out, Vector* shift_out) {
   MFEM_VERIFY(spin_, "MoveToFrame: SetRotation first.");
   Mesh* mesh = fes_u_->GetMesh();
@@ -975,9 +974,9 @@ void NonlinearSelfGravitatingProblem::MoveToFrame(
 // components and (with a free centre) the centre's three: minus the
 // angular momentum of the body at rest in the frame, and A on the first
 // moment of its mass about the centre. And the mass.
-void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
-                                                  real_t* mass,
-                                                  DenseMatrix* inertia) {
+void QuasiStaticSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
+                                                    real_t* mass,
+                                                    DenseMatrix* inertia) {
   std::vector<QuadraticSpatialPotential> first;
   for (int k = 0; k < 3; k++) {
     first.push_back(spin_psi_->RateDerivative(k));
@@ -1102,7 +1101,7 @@ void NonlinearSelfGravitatingProblem::SpinMoments(Vector& S, bool with_load,
 // At the reference (nothing displaced, its potential, no shift, no
 // load): h the size of its angular momentum, and what is left of the
 // rate's rows there, which is dropped with the reference's other terms.
-void NonlinearSelfGravitatingProblem::ReferenceSpin() {
+void QuasiStaticSelfGravitatingProblem::ReferenceSpin() {
   const Vector kept(Omega_), kept_centre(centre_);
   ocean_at_reference_ = true;
   Omega_ = spin_reference_->AngularVelocity();
@@ -1127,7 +1126,7 @@ void NonlinearSelfGravitatingProblem::ReferenceSpin() {
       std::min({moments[0], moments[1], moments[2]});
   spin_tilt_ = spin_c0_.Norml2() / (spread * Omega_.Norml2());
   MFEM_VERIFY(spin_tilt_ < 1e-2,
-              "NonlinearSelfGravitatingProblem::SetRotation: the angular "
+              "QuasiStaticSelfGravitatingProblem::SetRotation: the angular "
               "velocity is not along a principal axis of the reference: I "
               "Omega is off it by "
                   << spin_tilt_
@@ -1159,8 +1158,8 @@ void NonlinearSelfGravitatingProblem::ReferenceSpin() {
 //           + int sigma [psi(phi) - psi(phi_e)],
 //   r_u     int rho [grad psi(phi) - grad psi(phi_e)] . v
 //           + int sigma grad psi(phi) . v.
-void NonlinearSelfGravitatingProblem::AppliedTerms(Vector& r_u,
-                                                   real_t* energy) {
+void QuasiStaticSelfGravitatingProblem::AppliedTerms(Vector& r_u,
+                                                     real_t* energy) {
   const int dim = fes_u_->GetMesh()->SpaceDimension();
   SpatialPotentialGradientCoefficient at_state(dim, *applied_, map_.get(),
                                                rho_);
@@ -1239,10 +1238,11 @@ void NonlinearSelfGravitatingProblem::AppliedTerms(Vector& r_u,
   *energy += sum;
 }
 
-void NonlinearSelfGravitatingProblem::SetProfileFluid(
-    std::vector<ProfileRegion> fluids, const GridFunction& reference_potential) {
+void QuasiStaticSelfGravitatingProblem::SetProfileFluid(
+    std::vector<ProfileRegion> fluids,
+    const GridFunction& reference_potential) {
   MFEM_VERIFY(fluids_.empty() && !reference_ready_,
-              "NonlinearSelfGravitatingProblem::SetProfileFluid: once, "
+              "QuasiStaticSelfGravitatingProblem::SetProfileFluid: once, "
               "before the first evaluation.");
   MFEM_VERIFY(!fluids.empty(), "SetProfileFluid: no regions.");
   MFEM_VERIFY(reference_potential.Size() == zeta0_->Size(),
@@ -1344,13 +1344,13 @@ void NonlinearSelfGravitatingProblem::SetProfileFluid(
   zeta0_c_ = std::make_unique<GridFunctionCoefficient>(zeta0_.get());
 }
 
-const Vector& NonlinearSelfGravitatingProblem::FluidMasses() {
+const Vector& QuasiStaticSelfGravitatingProblem::FluidMasses() {
   EnsureReference();
   return masses_;
 }
 
 // The stratified regions' profiles at the state's coefficients.
-void NonlinearSelfGravitatingProblem::SyncFluids() {
+void QuasiStaticSelfGravitatingProblem::SyncFluids() {
   for (size_t k = 0; k < fluid_stratified_.size(); k++) {
     if (fluid_stratified_[k].profile) {
       const int n = fluid_offsets_[k + 1] - fluid_offsets_[k];
@@ -1360,7 +1360,7 @@ void NonlinearSelfGravitatingProblem::SyncFluids() {
   }
 }
 
-std::vector<BernoulliLayer> NonlinearSelfGravitatingProblem::FluidLayers(
+std::vector<BernoulliLayer> QuasiStaticSelfGravitatingProblem::FluidLayers(
     int region) const {
   MFEM_VERIFY(region >= 0 && region < static_cast<int>(fluids_.size()),
               "FluidLayers: no such region.");
@@ -1369,7 +1369,7 @@ std::vector<BernoulliLayer> NonlinearSelfGravitatingProblem::FluidLayers(
              : std::vector<BernoulliLayer>{};
 }
 
-const StratifiedProfile* NonlinearSelfGravitatingProblem::StratifiedFluid(
+const StratifiedProfile* QuasiStaticSelfGravitatingProblem::StratifiedFluid(
     int region) {
   MFEM_VERIFY(region >= 0 && region < static_cast<int>(fluids_.size()),
               "StratifiedFluid: no such region.");
@@ -1377,9 +1377,9 @@ const StratifiedProfile* NonlinearSelfGravitatingProblem::StratifiedFluid(
   return fluid_stratified_[region].profile.get();
 }
 
-void NonlinearSelfGravitatingProblem::ToTrue(FiniteElementSpace& fes,
-                                             const Vector& on_dofs,
-                                             Vector& on_true) const {
+void QuasiStaticSelfGravitatingProblem::ToTrue(FiniteElementSpace& fes,
+                                               const Vector& on_dofs,
+                                               Vector& on_true) const {
   on_true.SetSize(fes.GetTrueVSize());
   if (const auto* P = fes.GetProlongationMatrix()) {
     P->MultTranspose(on_dofs, on_true);
@@ -1388,9 +1388,9 @@ void NonlinearSelfGravitatingProblem::ToTrue(FiniteElementSpace& fes,
   }
 }
 
-void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
-                                                 Vector& held,
-                                                 real_t* energy) {
+void QuasiStaticSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
+                                                   Vector& held,
+                                                   real_t* energy) {
   const int regions = static_cast<int>(fluids_.size());
   const int dim = fes_u_->GetMesh()->SpaceDimension();
   auto on_complement = detail::MakeLinearForm(fes_buffer_);
@@ -1504,27 +1504,27 @@ void NonlinearSelfGravitatingProblem::FluidTerms(Vector& r_u, Vector& r_zeta,
   ToTrue(*fes_zeta_, *on_ball, r_zeta);
 }
 
-bool NonlinearSelfGravitatingProblem::IsParallel() const {
+bool QuasiStaticSelfGravitatingProblem::IsParallel() const {
   return detail::IsParallel(*fes_u_);
 }
 
-GridFunction& NonlinearSelfGravitatingProblem::Displacement() {
+GridFunction& QuasiStaticSelfGravitatingProblem::Displacement() {
   EnsureReference();
   return *u_;
 }
 
-GridFunction& NonlinearSelfGravitatingProblem::Potential() {
+GridFunction& QuasiStaticSelfGravitatingProblem::Potential() {
   EnsureReference();
   return *zeta_;
 }
 
-const GridFunction& NonlinearSelfGravitatingProblem::ReferencePotential() {
+const GridFunction& QuasiStaticSelfGravitatingProblem::ReferencePotential() {
   EnsureReference();
   return *zeta0_;
 }
 
-real_t NonlinearSelfGravitatingProblem::Dot(const Vector& a,
-                                            const Vector& b) const {
+real_t QuasiStaticSelfGravitatingProblem::Dot(const Vector& a,
+                                              const Vector& b) const {
 #ifdef MFEM_USE_MPI
   if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
     return InnerProduct(pfes->GetComm(), a, b);
@@ -1533,11 +1533,11 @@ real_t NonlinearSelfGravitatingProblem::Dot(const Vector& a,
   return a * b;
 }
 
-real_t NonlinearSelfGravitatingProblem::Norm(const GridFunction& v) const {
+real_t QuasiStaticSelfGravitatingProblem::Norm(const GridFunction& v) const {
   return v.ComputeL2Error(*zero_);
 }
 
-void NonlinearSelfGravitatingProblem::SyncFields() {
+void QuasiStaticSelfGravitatingProblem::SyncFields() {
   if (spin_) {
     spin_psi_->SetAngularVelocity(Omega_);
     spin_psi_->SetCentre(centre_);
@@ -1580,8 +1580,8 @@ void NonlinearSelfGravitatingProblem::SyncFields() {
 }
 
 std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem>
-NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
-                                           bool with_ocean) {
+QuasiStaticSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
+                                             bool with_ocean) {
   // With fluids the reference's potential is the one given; without, the
   // linear class's own.
   Coefficient* background =
@@ -1692,7 +1692,7 @@ NonlinearSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
   return linear;
 }
 
-void NonlinearSelfGravitatingProblem::SetTime(real_t t) {
+void QuasiStaticSelfGravitatingProblem::SetTime(real_t t) {
   time_ = t;
   if (sigma_) {
     sigma_->SetTime(t);
@@ -1715,7 +1715,7 @@ void NonlinearSelfGravitatingProblem::SetTime(real_t t) {
   loads_ready_ = false;
 }
 
-QuadratureSpace& NonlinearSelfGravitatingProblem::LawSpace() {
+QuadratureSpace& QuasiStaticSelfGravitatingProblem::LawSpace() {
   if (!law_space_) {
     law_space_ =
         std::make_unique<QuadratureSpace>(fes_u_->GetMesh(), rule_order_);
@@ -1723,13 +1723,13 @@ QuadratureSpace& NonlinearSelfGravitatingProblem::LawSpace() {
   return *law_space_;
 }
 
-void NonlinearSelfGravitatingProblem::EvaluateLaw() {
+void QuasiStaticSelfGravitatingProblem::EvaluateLaw() {
   EnsureReference();
   SyncFields();
   internal_->Assemble();
 }
 
-void NonlinearSelfGravitatingProblem::EnsureReference() {
+void QuasiStaticSelfGravitatingProblem::EnsureReference() {
   if (reference_ready_ && loads_ready_) {
     return;
   }
@@ -1876,7 +1876,7 @@ void NonlinearSelfGravitatingProblem::EnsureReference() {
   reference_ready_ = true;
 }
 
-void NonlinearSelfGravitatingProblem::StateResidual(
+void QuasiStaticSelfGravitatingProblem::StateResidual(
     LinearQuasiStaticReferentialSelfGravitatingProblem& at, Vector& r_u,
     Vector& r_zeta, Vector* a_zeta, Vector* r_gamma, Vector* r_omega) {
   if (spin_ && r_omega) {
@@ -1967,24 +1967,24 @@ void NonlinearSelfGravitatingProblem::StateResidual(
   }
 }
 
-void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta) {
+void QuasiStaticSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta) {
   EnsureReference();
   SyncFields();
   auto at = NewLinear(false);
   StateResidual(*at, r_u, r_zeta);
 }
 
-void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
-                                               Vector& r_gamma) {
+void QuasiStaticSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
+                                                 Vector& r_gamma) {
   EnsureReference();
   SyncFields();
   auto at = NewLinear(false);
   StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma);
 }
 
-void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
-                                               Vector& r_gamma,
-                                               Vector& r_omega) {
+void QuasiStaticSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
+                                                 Vector& r_gamma,
+                                                 Vector& r_omega) {
   MFEM_VERIFY(spin_, "Residual: the rate's rows are SetRotation's.");
   EnsureReference();
   SyncFields();
@@ -1992,7 +1992,7 @@ void NonlinearSelfGravitatingProblem::Residual(Vector& r_u, Vector& r_zeta,
   StateResidual(*at, r_u, r_zeta, nullptr, &r_gamma, &r_omega);
 }
 
-real_t NonlinearSelfGravitatingProblem::Energy() {
+real_t QuasiStaticSelfGravitatingProblem::Energy() {
   EnsureReference();
   SyncFields();
   auto at = NewLinear(false);
@@ -2051,14 +2051,14 @@ real_t NonlinearSelfGravitatingProblem::Energy() {
 }
 
 LinearQuasiStaticReferentialSelfGravitatingProblem&
-NonlinearSelfGravitatingProblem::Tangent() {
+QuasiStaticSelfGravitatingProblem::Tangent() {
   EnsureReference();
   SyncFields();
   tangent_ = NewLinear(false, !fluids_.empty(), ocean_);
   return *tangent_;
 }
 
-bool NonlinearSelfGravitatingProblem::Solve() {
+bool QuasiStaticSelfGravitatingProblem::Solve() {
   EnsureReference();
   corrections_.clear();
   steps_.clear();
@@ -2178,7 +2178,7 @@ bool NonlinearSelfGravitatingProblem::Solve() {
     tangent_->AddPotentialForce(r_zeta);
     if (!tangent_->Solve()) {
       if (print) {
-        std::cout << "NonlinearSelfGravitatingProblem: the linear solve of "
+        std::cout << "QuasiStaticSelfGravitatingProblem: the linear solve of "
                      "iteration "
                   << it + 1 << " did not converge.\n";
       }

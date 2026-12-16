@@ -2,7 +2,7 @@
 #include "TestCommon.hpp"
 
 /*
-  InternalVariableEvolution over NonlinearClampedProblem: the internal
+  InternalVariableEvolution over QuasiStaticClampedProblem: the internal
   variables of a law in time, the static problem solved at each stage,
   by mfem's solvers in time.
 
@@ -135,8 +135,8 @@ TEST_P(EvolutionTest, RelaxationAtAHeldStrain) {
       dim, [&A](const Vector& x, Vector& u) { A.Mult(x, u); });
   auto no_traction = VectorConstantCoefficient(TopTraction(dim, 0.0));
   auto stage = StageLaw(law);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.all,
-                                         no_traction, body.none, &affine);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.all,
+                                           no_traction, body.none, &affine);
   problem.Options().refresh_contraction = 0.0;
   auto evolution = InternalVariableEvolution(problem, stage);
   ASSERT_EQ(evolution.Height(), evolution.Space().GetSize() * ns);
@@ -195,8 +195,8 @@ TEST_P(EvolutionTest, OrdersInTime) {
                         Case{&steered, false, "the steered law"},
                         Case{&power.law, false, "the power law"}}) {
     auto stage = StageLaw(*c.law);
-    auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                           traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                             traction, body.top);
     problem.Options().refresh_contraction = 0.0;
     auto evolution = InternalVariableEvolution(problem, stage);
     const auto n = c.law->NumInternal();
@@ -242,8 +242,8 @@ TEST_P(EvolutionTest, TheFieldsAreFunctionsOfTheState) {
   auto steered = SteeredLaw(dim);
   auto traction = TractionInTime(dim, 0.04);
   auto stage = StageLaw(steered);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                         traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
   problem.Options().refresh_contraction = 0.0;
   auto evolution = InternalVariableEvolution(problem, stage);
   for (const auto third : {false, true}) {
@@ -268,8 +268,8 @@ TEST_P(EvolutionTest, TheFunctionalFallsUnderAHeldLoad) {
   auto maxwell = Maxwell(dim);
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.04));
   auto stage = StageLaw(maxwell.law);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                         traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
   problem.Options().refresh_contraction = 0.0;
   auto evolution = InternalVariableEvolution(problem, stage);
   auto alpha = Vector();
@@ -333,8 +333,8 @@ TEST(EvolutionSmallLoad, AgainstTheLinearLayer) {
     ASSERT_TRUE(visco.SolveElastic(m, t));
 
     auto stage = StageLaw(law);
-    auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                           traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                             traction, body.top);
     problem.Options().refresh_contraction = 0.0;
     auto evolution = InternalVariableEvolution(problem, stage);
     March(evolution, BackwardEulerSolver(), steps * dt, steps);
@@ -401,8 +401,8 @@ TEST(EvolutionSmallLoad, ThePowerLawAgainstTheLinearLayers) {
     law.AddShearBranch(mu1, tau1);
     law.SetPowerLaw(0, g, n, mu0);
     auto stage = StageLaw(law);
-    auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                           traction, body.top);
+    auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                             traction, body.top);
     problem.Options().refresh_contraction = 0.0;
     auto evolution = InternalVariableEvolution(problem, stage);
     const auto alpha = March(evolution, RK4Solver(), steps * dt, steps);
@@ -432,8 +432,8 @@ TEST(EvolutionFailures, AFailedSolveIsRecorded) {
   auto maxwell = Maxwell(dim);
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.3));
   auto stage = StageLaw(maxwell.law);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                         traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
   // One iteration is not enough at this load.
   problem.Options().max_iterations = 1;
   auto evolution = InternalVariableEvolution(problem, stage);
@@ -457,8 +457,8 @@ TEST(EvolutionFailuresDeathTest, AFailedSolveAbortsByDefault) {
   auto maxwell = Maxwell(dim);
   auto traction = VectorConstantCoefficient(TopTraction(dim, 0.3));
   auto stage = StageLaw(maxwell.law);
-  auto problem = NonlinearClampedProblem(&body.fes, stage, body.bottom,
-                                         traction, body.top);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
   problem.Options().max_iterations = 1;
   auto evolution = InternalVariableEvolution(problem, stage);
   auto alpha = Vector();

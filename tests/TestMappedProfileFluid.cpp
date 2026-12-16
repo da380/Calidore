@@ -474,9 +474,9 @@ Response Nonlinear(Body& b, const SparseMatrix& E, Diffeomorphism* map,
   nonlinear_test::SkewedLaw skewed(quadratic, skew);
   MaterialLaw& law =
       skew != 0.0 ? static_cast<MaterialLaw&>(skewed) : quadratic;
-  NonlinearSelfGravitatingProblem problem(&b.fes_u, &b.fes_zeta, &b.fes_c, E,
-                                          law, *s.rho, kG, DtNDegree(b.dim),
-                                          map);
+  QuasiStaticSelfGravitatingProblem problem(&b.fes_u, &b.fes_zeta, &b.fes_c, E,
+                                            law, *s.rho, kG, DtNDegree(b.dim),
+                                            map);
   if (s.rotating) {
     problem.SetAppliedPotential(s.psi);
   }
@@ -719,7 +719,7 @@ struct Spinning {
   PushedStress pushed;
   QuadraticMaterialLaw law;
   FunctionCoefficient sigma;
-  NonlinearSelfGravitatingProblem problem;
+  QuasiStaticSelfGravitatingProblem problem;
 
   Spinning(TwoBodies& p, bool with_load, bool eliminate_border = false)
       : s(p.sphere, *p.E, &p.map, p.spec),
@@ -1636,9 +1636,9 @@ TEST(FreeRotationDeathTest, AReferenceThatIsNotSteadyIsRefused) {
   State s(p.sphere, *p.E, &p.map, p.spec);
   PushedStress pushed(3, *s.stress, p.map);
   QuadraticMaterialLaw law(3, s.Xi, &pushed);
-  NonlinearSelfGravitatingProblem problem(
-      &p.sphere.fes_u, &p.sphere.fes_zeta, &p.sphere.fes_c, *p.E, law, *s.rho,
-      kG, DtNDegree(3), &p.map);
+  QuasiStaticSelfGravitatingProblem problem(&p.sphere.fes_u, &p.sphere.fes_zeta,
+                                            &p.sphere.fes_c, *p.E, law, *s.rho,
+                                            kG, DtNDegree(3), &p.map);
   Vector tilted(p.spec.AngularVelocity(3));
   tilted(0) += 0.05 * tilted.Norml2();
   problem.SetRotation(tilted);

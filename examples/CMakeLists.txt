@@ -14,8 +14,8 @@ set(EXAMPLES
     coupled_poisson             # coupled Poisson pair across mesh / submesh
     elastogravity_layered       # LinearQuasiStaticMixedSelfGravitatingProblem: uniform, fluid core (+ inner core)
     quasi_static_elasticity     # quasi_static_problem.hpp driver
-    finite_strain               # NonlinearClampedProblem: a clamped beam at finite strain, linear vs nonlinear
-    finite_strain_gravity       # NonlinearSelfGravitatingProblem: a self-gravitating ball under a surface mass
+    finite_strain               # QuasiStaticClampedProblem: a clamped beam at finite strain, linear vs nonlinear
+    finite_strain_gravity       # QuasiStaticSelfGravitatingProblem: a self-gravitating ball under a surface mass
     gauged_fluid_cavity         # gauged fluid region, purely elastic (SetGaugedFluid)
     sliding_fluid_ellipse       # sliding interface (displacement discontinuity) on an elliptical body
     slipping_interface          # self-gravitating slipping fluid core: every option, spherical or aspherical reference
