@@ -265,6 +265,52 @@ TEST(NonlinearSelfGravitating, NewtonConvergesQuadratically) {
   }
 }
 
+// The floor of rounding (NewtonOptions::floor_tol). The corrections
+// stop falling at parts in 1e15 or so of the body's radius, whatever the
+// displacement: at a small load that is above a tolerance relative to
+// the displacement, and without the option the solve is reported
+// failed. With it the solve stops as converged, says that it stopped at
+// the floor, and is at the state a tolerance that can be met gives, the
+// potential with the displacement.
+TEST(NonlinearSelfGravitating, AStallAtTheFloorIsToldFromAFailure) {
+  Body b(2, 2);
+  FunctionCoefficient sigma(
+      [](const Vector& x) { return 1e-6 * (1.0 + 0.5 * Degree2Load(x)); });
+  auto solve = [&](real_t rel_tol, real_t floor_tol) {
+    auto p = b.Problem(b.cubic, &sigma);
+    p->Options().refresh_contraction = 0.0;
+    p->Options().rel_tol = rel_tol;
+    p->Options().floor_tol = floor_tol;
+    return p;
+  };
+  auto met = solve(1e-7, 0.0);
+  ASSERT_TRUE(met->Solve());
+  EXPECT_FALSE(met->StoppedAtFloor());
+
+  auto tight = solve(1e-14, 0.0);
+  EXPECT_FALSE(tight->Solve());
+  EXPECT_FALSE(tight->StoppedAtFloor());
+  EXPECT_EQ(tight->Iterations(), tight->Options().max_iterations);
+
+  auto floored = solve(1e-14, 1e-6);
+  ASSERT_TRUE(floored->Solve());
+  EXPECT_TRUE(floored->StoppedAtFloor());
+  EXPECT_LE(floored->Iterations(), 6);
+  EXPECT_LT(RelDiff(floored->Displacement(), met->Displacement()), 1e-6);
+  GridFunction change(floored->Potential()), change_met(met->Potential());
+  change -= floored->ReferencePotential();
+  change_met -= met->ReferencePotential();
+  EXPECT_LT(RelDiff(change, change_met), 1e-6);
+  std::cout << "the floor: " << floored->Iterations()
+            << " iterations, the last correction "
+            << floored->Corrections().back() / floored->Displacement().Norml2()
+            << " of the displacement (nodal sizes)\n";
+
+  auto both = solve(1e-7, 1e-6);
+  ASSERT_TRUE(both->Solve());
+  EXPECT_FALSE(both->StoppedAtFloor());
+}
+
 // At a small load the tangent of the reference serves throughout: the
 // same answer as Newton's method proper, from one tangent.
 TEST(NonlinearSelfGravitating, KeptTangentAtASmallLoad) {

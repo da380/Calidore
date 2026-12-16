@@ -498,7 +498,8 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   }
 }
 
-// The Maxwell law in time on the disc, at a small load, in parallel:
+// The Maxwell law in time on the disc, at a small load, in parallel,
+// its solves stopped at the floor of rounding (NewtonOptions::floor_tol):
 // against the serial problem, and against the linear layer in time on
 // the mixed class in parallel (see TestRelaxationAgainstLinearLayer.cpp,
 // whose body and moduli these are): two steps of backward Euler under a
@@ -534,10 +535,15 @@ void RunRelaxation(const std::string& label) {
 
   // The general class with the law, on spaces of either kind: the size
   // of the displacement after the steps, the problem left at that state.
-  auto march = [&](QuasiStaticSelfGravitatingProblem& problem,
-                   StageLaw& stage) {
+  // At this load the corrections stop falling above the default
+  // tolerance: the solves are at a tolerance that is met, or, with
+  // `to_the_floor`, at one that is not, stopped by
+  // NewtonOptions::floor_tol and counted.
+  auto march = [&](QuasiStaticSelfGravitatingProblem& problem, StageLaw& stage,
+                   bool to_the_floor) {
     problem.Options().refresh_contraction = 0.0;
-    problem.Options().rel_tol = 1e-8;
+    problem.Options().rel_tol = to_the_floor ? 1e-14 : 1e-8;
+    problem.Options().floor_tol = to_the_floor ? 1e-6 : 0.0;
     InternalVariableEvolution evolution(problem, stage);
     Vector alpha;
     evolution.ReferenceState(alpha);
@@ -549,6 +555,8 @@ void RunRelaxation(const std::string& label) {
       solver.Step(alpha, t, step);
     }
     Check(evolution.SolveFailures(), 0.0, label + " solves in time");
+    Check(std::abs(evolution.SolvesAtFloor() - (to_the_floor ? steps : 0)), 0.0,
+          label + " solves stopped at the floor");
     return L2Norm(problem.Displacement());
   };
 
@@ -567,7 +575,7 @@ void RunRelaxation(const std::string& label) {
     QuasiStaticSelfGravitatingProblem serial(&fes_u, &fes_zeta, &fes_buffer, *E,
                                              stage, rho, G, kDtNDegree);
     serial.SetSurfaceLoad(sigma, surface);
-    u_ref = march(serial, stage);
+    u_ref = march(serial, stage, false);
   }
 
   // The general class in parallel.
@@ -585,7 +593,8 @@ void RunRelaxation(const std::string& label) {
                                             stage, rho, G, kDtNDegree);
   problem.SetSurfaceLoad(sigma, surface);
   Check(problem.IsParallel() ? 0.0 : 1.0, 0.0, label + " parallel spaces");
-  Check(RelErr(march(problem, stage), u_ref), 1e-6, label + " |u| after steps");
+  Check(RelErr(march(problem, stage, true), u_ref), 1e-6,
+        label + " |u| after steps");
 
   // The linear layer in parallel, on a second copy of the mesh with the
   // same partition.

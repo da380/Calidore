@@ -451,6 +451,39 @@ TEST(EvolutionFailures, AFailedSolveIsRecorded) {
   EXPECT_EQ(evolution.SolveFailures(), 0);
 }
 
+// Solves that stop at the floor of rounding are counted, and are not
+// failures.
+TEST(EvolutionFailures, SolvesAtTheFloorAreCounted) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto maxwell = Maxwell(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 1e-6));
+  auto stage = StageLaw(maxwell.law);
+  auto problem = QuasiStaticClampedProblem(&body.fes, stage, body.bottom,
+                                           traction, body.top);
+  problem.Options().refresh_contraction = 0.0;
+  problem.Options().rel_tol = 1e-15;
+  problem.Options().floor_tol = 1e-6;
+  auto evolution = InternalVariableEvolution(problem, stage);
+  evolution.SetAbortOnSolveFailure(false);
+  auto alpha = Vector();
+  evolution.ReferenceState(alpha);
+  auto solver = BackwardEulerSolver();
+  solver.Init(evolution);
+  auto t = real_t{0}, dt = real_t{0.5};
+  solver.Step(alpha, t, dt);
+  solver.Step(alpha, t, dt);
+  EXPECT_EQ(evolution.SolveFailures(), 0);
+  EXPECT_EQ(evolution.NumSolves(), 2);
+  EXPECT_EQ(evolution.SolvesAtFloor(), 2);
+  // Without the option nothing is counted, and at this tolerance the
+  // solves fail.
+  problem.Options().floor_tol = 0.0;
+  solver.Step(alpha, t, dt);
+  EXPECT_EQ(evolution.SolvesAtFloor(), 2);
+  EXPECT_EQ(evolution.SolveFailures(), 1);
+}
+
 TEST(EvolutionFailuresDeathTest, AFailedSolveAbortsByDefault) {
   const auto dim = 2;
   auto body = Body(dim, 2, 0, 4);

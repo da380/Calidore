@@ -62,6 +62,9 @@ bool InternalVariableEvolution::SolveStageProblem(const Vector& start,
   stage_->SetWeight(h);
   solves_++;
   if (problem_->Solve()) {
+    if (problem_->StoppedAtFloor()) {
+      solves_at_floor_++;
+    }
     return true;
   }
   std::ostringstream message;

@@ -10,7 +10,8 @@
   residual against differences of the energy and the tangent against
   differences of the residual, at a state that is not the reference; the
   affine patch; the reference as the solution without loads; and a
-  relabelled body under a load given by a stress.
+  relabelled body under a load given by a stress. And a solve that
+  stops at the floor of rounding (NewtonOptions::floor_tol).
 */
 
 #include <mpi.h>
@@ -408,6 +409,39 @@ void RunBacktracking(const std::string& label) {
         label + " the first correction is shortened");
 }
 
+// The floor of rounding in parallel: at a small load and a tolerance
+// tighter than the floor, the solve stops as converged with
+// NewtonOptions::floor_tol and says so, at the serial problem's state.
+void RunFloor(const std::string& label) {
+  const auto dim = 2;
+  auto smesh = MakeBody(dim, 0, 4);
+  auto bottom = Marker(smesh, 1);
+  auto top = Marker(smesh, TopAttribute(dim));
+  auto fec = H1_FECollection(2, dim);
+  auto material = Material(dim);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 1e-6));
+
+  auto sfes = FiniteElementSpace(&smesh, &fec, dim);
+  auto serial =
+      QuasiStaticClampedProblem(&sfes, material.cubic, bottom, traction, top);
+  serial.Options().refresh_contraction = 0.0;
+  serial.Options().rel_tol = 1e-8;
+  Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
+
+  auto pmesh = ParMesh(MPI_COMM_WORLD, smesh);
+  auto fes = ParFiniteElementSpace(&pmesh, &fec, dim);
+  auto problem =
+      QuasiStaticClampedProblem(&fes, material.cubic, bottom, traction, top);
+  problem.Options().refresh_contraction = 0.0;
+  problem.Options().rel_tol = 1e-15;
+  problem.Options().floor_tol = 1e-6;
+  Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
+  Check(problem.StoppedAtFloor() ? 0.0 : 1.0, 0.0, label + " at the floor");
+  Check(problem.Iterations(), 6.0, label + " iterations");
+  Check(RelErr(L2Norm(problem.Displacement()), L2Norm(serial.Displacement())),
+        1e-7, label + " |u|");
+}
+
 // With an affine displacement prescribed on the whole boundary of a
 // homogeneous body, the solution is that displacement.
 void RunAffinePatch(int dim, int order, int type, const std::string& label) {
@@ -522,6 +556,7 @@ int main(int argc, char* argv[]) {
   RunHistory(2, 2, 0, true, "2d-o2-tri history, a stage without symmetry");
   RunHistory(3, 2, 0, true, "3d-o2-tet history, a stage without symmetry");
   RunBacktracking("2d-o2-tri backtracking");
+  RunFloor("2d-o2-tri the floor of rounding");
   RunSkewed(2, 2, 0, "2d-o2-tri no energy");
   RunSkewed(3, 2, 0, "3d-o2-tet no energy");
   RunAffinePatch(2, 2, 1, "2d-o2-quad patch");

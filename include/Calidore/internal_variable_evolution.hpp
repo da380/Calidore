@@ -101,6 +101,10 @@ class InternalVariableEvolution : public mfem::TimeDependentOperator {
   }
   /** @brief Static solves made so far. */
   int NumSolves() const { return solves_; }
+  /** @brief Of those, the ones that stopped as converged at the floor
+   * of rounding and not at their tolerance (NewtonOptions::floor_tol of
+   * the problem; none without it). */
+  int SolvesAtFloor() const { return solves_at_floor_; }
 
  private:
   // The static solve with the stage (start, weight); false on failure,
@@ -113,7 +117,7 @@ class InternalVariableEvolution : public mfem::TimeDependentOperator {
   mfem::QuadratureSpace* space_;
   mutable mfem::QuadratureFunction start_, record_;
   bool abort_on_failure_ = true;
-  mutable int solve_failures_ = 0, solves_ = 0;
+  mutable int solve_failures_ = 0, solves_ = 0, solves_at_floor_ = 0;
   mutable std::string first_failure_;
 };
 

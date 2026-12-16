@@ -633,6 +633,57 @@ TEST(NonlinearClampedBacktracking, ReachesALoadWholeStepsDoNot) {
   EXPECT_NEAR(states[1], states[0], 1e-10 * states[0]);
 }
 
+// The floor of rounding (NewtonOptions::floor_tol). At a small load the
+// corrections stop falling at a size the arithmetic sets, above a
+// tolerance tighter than it: without the option the solve runs to its
+// last iteration and is reported failed; with it the solve stops as
+// converged within a few iterations and says that it stopped at the
+// floor, at the state a tolerance that can be met gives. A solve that
+// meets its tolerance does not say so.
+TEST(NonlinearClampedFloor, AStallIsToldFromAFailure) {
+  const auto dim = 2;
+  auto body = Body(dim, 2, 0, 4);
+  auto traction = VectorConstantCoefficient(TopTraction(dim, 1e-6));
+  auto solve = [&](real_t rel_tol, real_t floor_tol, auto&& check) {
+    auto problem = QuasiStaticClampedProblem(&body.fes, body.material.cubic,
+                                             body.bottom, traction, body.top);
+    problem.Options().refresh_contraction = 0.0;
+    problem.Options().rel_tol = rel_tol;
+    problem.Options().floor_tol = floor_tol;
+    problem.Options().print = Verbose();
+    const auto solved = problem.Solve();
+    check(problem, solved);
+  };
+  auto met = GridFunction(&body.fes);
+  solve(1e-8, 0.0, [&](QuasiStaticClampedProblem& problem, bool solved) {
+    ASSERT_TRUE(solved);
+    EXPECT_FALSE(problem.StoppedAtFloor());
+    met = problem.Displacement();
+  });
+  solve(1e-15, 0.0, [](QuasiStaticClampedProblem& problem, bool solved) {
+    EXPECT_FALSE(solved);
+    EXPECT_FALSE(problem.StoppedAtFloor());
+    EXPECT_EQ(problem.Iterations(), problem.Options().max_iterations);
+  });
+  solve(1e-15, 1e-6, [&](QuasiStaticClampedProblem& problem, bool solved) {
+    ASSERT_TRUE(solved);
+    EXPECT_TRUE(problem.StoppedAtFloor());
+    EXPECT_LE(problem.Iterations(), 6);
+    auto difference = GridFunction(problem.Displacement());
+    difference -= met;
+    EXPECT_LT(L2Norm(difference), 1e-7 * L2Norm(met));
+    const auto& steps = problem.Corrections();
+    std::cout << "the floor: " << problem.Iterations()
+              << " iterations, the last correction "
+              << steps.back() / L2Norm(met) << " of the displacement\n";
+  });
+  // The option on and a tolerance that is met: the tolerance stops it.
+  solve(1e-8, 1e-6, [](QuasiStaticClampedProblem& problem, bool solved) {
+    ASSERT_TRUE(solved);
+    EXPECT_FALSE(problem.StoppedAtFloor());
+  });
+}
+
 // What is not built for a stiffness that is not symmetric is refused:
 // the linear layer in time and the adjoint that is the forward problem,
 // the body free on all its boundary, the p-multigrid preconditioner.

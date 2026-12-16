@@ -30,6 +30,27 @@ struct NewtonOptions {
   /// over the body's radius and times the rate for the rate).
   mfem::real_t rel_tol = 1e-10;
   mfem::real_t abs_tol = 0.0;
+  /// The floor of rounding. The corrections of a solve stop falling at
+  /// a size that the arithmetic sets and the tolerance does not know: a
+  /// part in 1e15 or so of the body's size, whatever the displacement's,
+  /// through the tangent's condition. A displacement small against the
+  /// body then has its floor above a tolerance that is relative to it,
+  /// and the iteration runs to max_iterations and reports a failure at
+  /// a state as good as it can be made. With floor_tol above zero a
+  /// correction of a tangent made at its state that is not less than
+  /// half the one before it, and is at most floor_tol times the
+  /// displacement, is taken for the floor: the solve stops there as
+  /// converged, and StoppedAtFloor() says so. (The corrections of a
+  /// tangent that is kept are not judged: with the default
+  /// refresh_contraction one that stops falling gives way to a tangent
+  /// made anew.)
+  /// With unknowns beside the displacement each one's correction must
+  /// then be within the rule of rel_tol read with floor_tol in its
+  /// place. Zero, the default, leaves the tolerance the one rule. A
+  /// correction can stop falling for another cause, a linear solve that
+  /// is not tight enough among them, which the rule does not tell from
+  /// rounding: StoppedAtFloor() is there to be read.
+  mfem::real_t floor_tol = 0.0;
   /// The most iterations taken.
   int max_iterations = 25;
   /// The tangent is assembled at the state of the first iteration and
@@ -85,6 +106,9 @@ class QuasiStaticProblem {
   /** @brief Solve from the state. Returns false if the iteration did not
    * meet its tolerance or a linear solve failed. */
   virtual bool Solve() = 0;
+  /** @brief Whether the last Solve() stopped as converged at the floor
+   * of rounding and not at its tolerance (NewtonOptions::floor_tol). */
+  virtual bool StoppedAtFloor() const = 0;
   /** @brief The loads and the prescribed displacement at the time @p t:
    * the time is set on their coefficients, and they are read again at
    * the next evaluation. */
@@ -239,6 +263,9 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
    * iteration did not meet its tolerance or a linear solve failed. */
   bool Solve() override;
 
+  /** @brief Whether the last Solve() stopped as converged at the floor
+   * of rounding and not at its tolerance (NewtonOptions::floor_tol). */
+  bool StoppedAtFloor() const override { return at_floor_; }
   /** @brief Corrections taken by the last Solve(). */
   int Iterations() const { return static_cast<int>(corrections_.size()); }
   /** @brief The L2 norms of the corrections taken by the last Solve(), in
@@ -280,6 +307,7 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
   mfem::real_t time_ = 0.0;  // SetTime()
   std::unique_ptr<mfem::QuadratureSpace> law_space_;
   std::vector<mfem::real_t> corrections_, steps_;
+  bool at_floor_ = false;
   // The norm of a residual on the true dofs that are free.
   mfem::real_t FreeNorm(const mfem::Vector& residual);
   mfem::Array<int> clamped_tdofs_;
@@ -790,6 +818,9 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * meet its tolerance or a linear solve failed. */
   bool Solve() override;
 
+  /** @brief Whether the last Solve() stopped as converged at the floor
+   * of rounding and not at its tolerance (NewtonOptions::floor_tol). */
+  bool StoppedAtFloor() const override { return at_floor_; }
   /** @brief Corrections taken by the last Solve(). */
   int Iterations() const { return static_cast<int>(corrections_.size()); }
   /** @brief The L2 norms of the displacement corrections taken by the
@@ -934,6 +965,7 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   std::unique_ptr<LinearQuasiStaticReferentialSelfGravitatingProblem> tangent_;
   int tangents_ = 0;
   std::vector<mfem::real_t> corrections_, steps_;
+  bool at_floor_ = false;
 };
 
 }  // namespace Calidore

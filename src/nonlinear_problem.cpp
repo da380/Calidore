@@ -260,6 +260,7 @@ real_t QuasiStaticClampedProblem::FreeNorm(const Vector& residual) {
 bool QuasiStaticClampedProblem::Solve() {
   corrections_.clear();
   steps_.clear();
+  at_floor_ = false;
   tangent_->SetRelTol(options_.linear_rel_tol);
   const auto print = options_.print && Root(*fes_);
   auto residual = Vector();
@@ -338,6 +339,17 @@ bool QuasiStaticClampedProblem::Solve() {
       std::cout << "\n";
     }
     if (size <= std::max(options_.rel_tol * scale, options_.abs_tol)) {
+      return true;
+    }
+    // The floor of rounding: a correction of Newton's method proper (a
+    // kept tangent's may fall slowly for its own reasons) that has
+    // stopped falling and is small against the displacement.
+    if (options_.floor_tol > 0.0 && refresh && previous > 0.0 &&
+        size >= 0.5 * previous && size <= options_.floor_tol * scale) {
+      if (print) {
+        std::cout << "  Newton: stopped at the floor of rounding\n";
+      }
+      at_floor_ = true;
       return true;
     }
     refresh = newton;
@@ -2060,6 +2072,7 @@ QuasiStaticSelfGravitatingProblem::Tangent() {
 
 bool QuasiStaticSelfGravitatingProblem::Solve() {
   EnsureReference();
+  at_floor_ = false;
   corrections_.clear();
   steps_.clear();
   const auto print = options_.print && Root(*fes_u_);
@@ -2268,33 +2281,40 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
     // radius times the rate for the rate.
     const auto allowed = std::max(options_.rel_tol * scale, options_.abs_tol);
     const auto length = allowed / std::sqrt(body_measure);
-    auto others = true;
-    const auto within = [&](real_t correction, real_t change, real_t floor) {
+    // The same with NewtonOptions::floor_tol in the tolerance's place,
+    // for a stop at the floor of rounding.
+    const auto floor_allowed = options_.floor_tol * scale;
+    const auto floor_length = floor_allowed / std::sqrt(body_measure);
+    auto others = true, floor_others = true;
+    // `unit` is what a length comes to in the unknown's units.
+    const auto within = [&](real_t correction, real_t change, real_t unit) {
       others = others &&
-               correction <= std::max(options_.rel_tol * change, floor);
+               correction <= std::max(options_.rel_tol * change, unit * length);
+      floor_others =
+          floor_others && correction <= std::max(options_.floor_tol * change,
+                                                 unit * floor_length);
     };
     *potential_change = *zeta_;
     *potential_change -= *zeta0_;
     within(tangent_->Potential().ComputeL2Error(no_potential),
            potential_change->ComputeL2Error(no_potential),
-           gravity * length * std::sqrt(ball_measure));
+           gravity * std::sqrt(ball_measure));
     if (with_fluid) {
       within(tangent_->ProfileFluidShifts().Normlinf(), gamma_.Normlinf(),
-             gravity * length);
+             gravity);
     }
     if (ocean_) {
       within(std::abs(tangent_->UniformPotentialTerm()), std::abs(gamma_w_),
-             gravity * length);
+             gravity);
     }
     if (spin_) {
       const Vector& reference = spin_reference_->AngularVelocity();
       Vector moved(Omega_);
       moved -= reference;
       within(tangent_->SpinChange().Norml2(), moved.Norml2(),
-             reference.Norml2() * length / radius);
+             reference.Norml2() / radius);
       if (free_centre_) {
-        within(tangent_->SpinCentreChange().Norml2(), centre_.Norml2(),
-               length);
+        within(tangent_->SpinCentreChange().Norml2(), centre_.Norml2(), 1.0);
       }
     }
     if (print) {
@@ -2317,6 +2337,19 @@ bool QuasiStaticSelfGravitatingProblem::Solve() {
     }
     if (size <= allowed && others) {
       SyncFields();
+      return true;
+    }
+    // The floor of rounding: a correction of Newton's method proper (a
+    // kept tangent's may fall slowly for its own reasons) to the
+    // displacement that has stopped falling and is small against it,
+    // the other unknowns' within the same rule.
+    if (options_.floor_tol > 0.0 && refresh && previous > 0.0 &&
+        size >= 0.5 * previous && size <= floor_allowed && floor_others) {
+      if (print) {
+        std::cout << "  Newton: stopped at the floor of rounding\n";
+      }
+      SyncFields();
+      at_floor_ = true;
       return true;
     }
     refresh = newton;
