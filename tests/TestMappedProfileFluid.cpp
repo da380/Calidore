@@ -2182,10 +2182,13 @@ TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
 // The tangent's derivative along a direction of the state (the third
 // variation) on the mapped body with everything on: the rate and the
 // centre free, a fluid core, an ocean and ice. By differences of the
-// tangent, and with the elastic terms and gravity by their own third
-// variations (on a reference that is the image of the mesh, with the
-// continuation in the complement) and the rest by those differences;
-// symmetric in its three rows, borders and all.
+// tangent, and with every term but the ocean's by its own third
+// variation (on a reference that is the image of the mesh, with the
+// continuation in the complement; the fluid's, the solid's and the
+// rate's own with the rate and the centre as unknowns) and the ocean's
+// by those differences; symmetric in its three rows, borders and all.
+// Then without the ocean, under a surface load, where the third
+// variation itself is the whole and no tangent is made.
 TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
   using nonlinear_test::SmoothField;
@@ -2212,6 +2215,7 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   EXPECT_FALSE(problem.ThirdVariationIsWhole());
   Rows reference;
   problem.GetState(reference);
+  StopWatch clock;
   const auto rows = [&](real_t size, real_t phase) {
     Rows r = reference;
     VectorFunctionCoefficient u_c(3, [=](const Vector& x, Vector& u) {
@@ -2264,9 +2268,9 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   Rows T_plain, T_exact, T_other;
   problem.TangentDerivative(first, second, T_plain, plain);
   problem.TangentDerivative(first, second, T_exact, exact);
-  std::cout << "the tangent's derivative: with the elastic terms and "
-               "gravity by their own third variations it is off the "
-               "differences of the tangent by "
+  std::cout << "the tangent's derivative: with every term but the ocean's "
+               "by its own third variation it is off the differences of "
+               "the tangent by "
             << apart(T_exact, T_plain) << "\n";
   EXPECT_LT(apart(T_exact, T_plain), 1e-6);
   const real_t on_third = problem.Pair(T_exact, third);
@@ -2276,6 +2280,59 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
             << problem.Pair(T_other, second) << "\n";
   EXPECT_NEAR(problem.Pair(T_other, second), on_third,
               1e-6 * std::abs(on_third));
+
+  // Without the ocean, under a surface load: every term has its own
+  // third variation (the fluid's, the solid's and the load's in the
+  // centrifugal potential with the rate and the centre in it, and the
+  // rate's own), and no tangent is made.
+  Spinning loaded(p, true);
+  auto& whole = loaded.problem;
+  ASSERT_TRUE(whole.ThirdVariationIsWhole());
+  // (The same rows without the sea's level.)
+  const auto dry = [](Rows r) {
+    r.sea = 0.0;
+    return r;
+  };
+  const Rows a = dry(first), c = dry(second), e = dry(third);
+  whole.SetState(dry(state));
+  Rows W_plain, W_exact, W_other;
+  clock.Clear();
+  clock.Start();
+  whole.TangentDerivative(a, c, W_plain, plain);
+  const real_t by_differences = clock.RealTime();
+  const int tangents_before = whole.TangentAssemblies();
+  clock.Clear();
+  clock.Start();
+  whole.TangentDerivative(a, c, W_exact, exact);
+  const real_t by_itself = clock.RealTime();
+  EXPECT_EQ(whole.TangentAssemblies(), tangents_before);
+  const auto row_apart = [&](const Vector& x, const Vector& y) {
+    Vector d(x);
+    d -= y;
+    return d.Norml2() / y.Norml2();
+  };
+  std::cout << "without the ocean: the third variation itself (" << by_itself
+            << " s) off the differences of the tangent (" << by_differences
+            << " s) by " << apart(W_exact, W_plain) << "; by rows, the "
+            << "displacement's " << row_apart(W_exact.u, W_plain.u)
+            << ", the potential's " << row_apart(W_exact.zeta, W_plain.zeta)
+            << ", the fluid's " << row_apart(W_exact.gamma, W_plain.gamma)
+            << ", the rate's and the centre's "
+            << row_apart(W_exact.omega, W_plain.omega) << "\n";
+  EXPECT_LT(apart(W_exact, W_plain), 1e-6);
+  EXPECT_LT(row_apart(W_exact.zeta, W_plain.zeta), 1e-6);
+  // (The fluid's row has the second derivative of the table's density
+  // in it, which jumps at the table's levels: the differences do not
+  // have its value at the points.)
+  EXPECT_LT(row_apart(W_exact.gamma, W_plain.gamma), 1e-4);
+  EXPECT_LT(row_apart(W_exact.omega, W_plain.omega), 1e-6);
+  const real_t whole_on_third = whole.Pair(W_exact, e);
+  whole.TangentDerivative(c, a, W_other, exact);
+  EXPECT_NEAR(whole.Pair(W_other, e), whole_on_third,
+              1e-10 * std::abs(whole_on_third));
+  whole.TangentDerivative(a, e, W_other, exact);
+  EXPECT_NEAR(whole.Pair(W_other, c), whole_on_third,
+              1e-10 * std::abs(whole_on_third));
 }
 
 TEST(FreeRotation, TaylorTestOfTheAdjointWithAnOceanAndIce) {

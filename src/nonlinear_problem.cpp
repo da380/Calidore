@@ -458,7 +458,44 @@ struct FluidOnMesh {
   const GridFunction* potential[2] = {nullptr, nullptr};
   real_t shift[2] = {0.0, 0.0};
   int n = 0;
+  // With the rate and the centre as unknowns: the applied potential as
+  // the centrifugal one it is, and the directions' changes of the two
+  // (null: none).
+  const CentrifugalSpatialPotential* spin = nullptr;
+  const Vector* rate[2] = {nullptr, nullptr};
+  const Vector* centre[2] = {nullptr, nullptr};
 };
+
+// The gradient, in a direction more, of an applied potential's
+// derivative along the displacements (and, with the rate and the centre
+// as unknowns, their changes) of a set of none, one or two directions:
+// in the place and, with those unknowns, in the rate (the gradient in
+// the centre is minus the place's). The potential's gradient; its
+// second derivative on a displacement; its third on two.
+void PotentialJet(const SpatialPotential& psi,
+                  const CentrifugalSpatialPotential* spin, const Vector& x,
+                  int m, const Vector* const* V, const Vector* const* rate,
+                  const Vector* const* centre, Vector& in_place,
+                  Vector& in_rate) {
+  if (spin) {
+    spin->MixedGradient(x, m, V, rate, centre, in_place, in_rate);
+    return;
+  }
+  in_rate.SetSize(0);
+  if (m == 0) {
+    psi.Gradient(x, in_place);
+  } else if (m == 1) {
+    auto H = DenseMatrix(x.Size());
+    psi.Hessian(x, H);
+    in_place.SetSize(x.Size());
+    H.Mult(*V[0], in_place);
+  } else if (psi.HessianDependsOnPlace()) {
+    psi.ThirdDerivative(x, *V[0], *V[1], in_place);
+  } else {
+    in_place.SetSize(x.Size());
+    in_place = 0.0;
+  }
+}
 
 // The variations of a neutral fluid region's term -int Pi(c) J, at the
 // level c = zeta + psi(x) - gamma (psi an applied potential at the
@@ -509,10 +546,23 @@ class FluidVariationAtPoint {
     applied_ = state.applied != nullptr;
     if (applied_) {
       MappedPosition(state.map, T, ip, x_);
-      state.applied->Gradient(x_, g_);
-      H_.SetSize(dim);
-      state.applied->Hessian(x_, H_);
+      PotentialJet(*state.applied, fields_.spin, x_, 0, nullptr, nullptr,
+                   nullptr, in_place_[0], in_rate_[0]);
     }
+    // A direction on the jet of a set: on its displacement, and on its
+    // changes of the rate and of the centre.
+    const auto on = [&](int set, int i) {
+      auto sum = in_place_[set] * V_[i];
+      if (fields_.spin) {
+        if (fields_.rate[i]) {
+          sum += in_rate_[set] * *fields_.rate[i];
+        }
+        if (fields_.centre[i]) {
+          sum -= in_place_[set] * *fields_.centre[i];
+        }
+      }
+      return sum;
+    };
     for (auto i = 0; i < n; i++) {
       T.SetIntPoint(&ip);
       fields_.u[i]->GetVectorGradient(T, G_);
@@ -523,15 +573,18 @@ class FluidVariationAtPoint {
       if (applied_) {
         T.SetIntPoint(&ip);
         fields_.u[i]->GetVectorValue(T, ip, V_[i]);
-        c1_[i] += g_ * V_[i];
-        HV_[i].SetSize(dim);
-        H_.Mult(V_[i], HV_[i]);
+        c1_[i] += on(0, i);
+        const Vector* V[1] = {&V_[i]};
+        PotentialJet(*state.applied, fields_.spin, x_, 1, V, &fields_.rate[i],
+                     &fields_.centre[i], in_place_[1 << i], in_rate_[1 << i]);
       }
     }
-    c2_ = n == 2 && applied_ ? V_[0] * HV_[1] : real_t{0};
-    third_ = n == 2 && applied_ && state.applied->HessianDependsOnPlace();
-    if (third_) {
-      state.applied->ThirdDerivative(x_, V_[0], V_[1], third_on_);
+    c2_ = 0.0;
+    if (n == 2 && applied_) {
+      c2_ = on(1, 1);
+      const Vector* V[2] = {&V_[0], &V_[1]};
+      PotentialJet(*state.applied, fields_.spin, x_, 2, V, fields_.rate,
+                   fields_.centre, in_place_[3], in_rate_[3]);
     }
     T.SetIntPoint(&ip);
     // The determinant's derivatives along the sets of directions, and
@@ -590,15 +643,25 @@ class FluidVariationAtPoint {
     for (auto set = 0; set <= all; set++) {
       const auto weight = J_ * d_[all & ~set];
       for (auto in = set;; in = (in - 1) & set) {
-        const auto q = weight * Q(set & ~in, 1);
+        f.Add(weight * Q(set & ~in, 1), in_place_[in]);
         if (in == 0) {
-          f.Add(q, g_);
-        } else if (in == 3) {
-          if (third_) {
-            f.Add(q, third_on_);
-          }
-        } else {
-          f.Add(q, HV_[in == 1 ? 0 : 1]);
+          break;
+        }
+      }
+    }
+  }
+
+  // On the test changes of the rate (the first three) and of the centre
+  // (the last three), with those as unknowns.
+  void OnParameters(real_t* six) const {
+    const auto all = (1 << fields_.n) - 1;
+    for (auto set = 0; set <= all; set++) {
+      const auto weight = J_ * d_[all & ~set];
+      for (auto in = set;; in = (in - 1) & set) {
+        const auto q = weight * Q(set & ~in, 1);
+        for (auto k = 0; k < 3; k++) {
+          six[k] += q * in_rate_[in](k);
+          six[3 + k] -= q * in_place_[in](k);
         }
         if (in == 0) {
           break;
@@ -648,9 +711,10 @@ class FluidVariationAtPoint {
   FluidOnMesh fields_;
   real_t P_[4] = {0.0, 0.0, 0.0, 0.0}, J_ = 1.0, d_[4] = {1.0, 0.0, 0.0, 0.0};
   real_t c1_[2] = {0.0, 0.0}, c2_ = 0.0;
-  bool applied_ = false, third_ = false;
-  DenseMatrix Finv_, G_, K_[2], K01_, K10_, Dd_[4], H_, L_;
-  Vector x_, g_, V_[2], HV_[2], third_on_;
+  bool applied_ = false;
+  DenseMatrix Finv_, G_, K_[2], K01_, K10_, Dd_[4], L_;
+  // The applied potential's jets by the sets of directions.
+  Vector x_, V_[2], in_place_[4], in_rate_[4];
 };
 
 class FluidOnPotentialCoefficient : public Coefficient {
@@ -658,11 +722,23 @@ class FluidOnPotentialCoefficient : public Coefficient {
   explicit FluidOnPotentialCoefficient(const FluidOnMesh& fields)
       : at_(fields) {}
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
-    return at_.Set(T, ip) ? at_.OnPotential() : real_t{0};
+    held_ = at_.Set(T, ip);
+    return held_ ? at_.OnPotential() : real_t{0};
+  }
+  // At the point of the last Eval(): added to six numbers with a weight.
+  void AddOnParameters(real_t weight, real_t* six) const {
+    if (held_) {
+      real_t at_point[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      at_.OnParameters(at_point);
+      for (auto k = 0; k < 6; k++) {
+        six[k] += weight * at_point[k];
+      }
+    }
   }
 
  private:
   FluidVariationAtPoint at_;
+  bool held_ = false;
 };
 
 class FluidOnValueCoefficient : public VectorCoefficient {
@@ -702,49 +778,64 @@ class FluidOnGradientCoefficient : public MatrixCoefficient {
 };
 
 // The variations of a mass in an applied potential, weight psi(x) at
-// the point's place, along one or two displacements, on a test
-// displacement's value: weight times H V_i, or times the third
-// derivative on V_i, V_j.
+// the point's place, along one or two directions, on a test
+// displacement's value: the weight times the potential's jet along
+// them. With the rate and the centre as unknowns, the same on their
+// test changes (AddOnParameters()).
 class AppliedVariationCoefficient : public VectorCoefficient {
  public:
   AppliedVariationCoefficient(int dim, const SpatialPotential& psi,
+                              const CentrifugalSpatialPotential* spin,
                               Diffeomorphism* map, Coefficient& weight,
-                              const GridFunction* const* u, int n)
-      : VectorCoefficient(dim), psi_(&psi), map_(map), weight_(&weight), n_(n) {
-    u_[0] = u[0];
-    u_[1] = n == 2 ? u[1] : nullptr;
+                              const GridFunction* const* u,
+                              const Vector* const* rate,
+                              const Vector* const* centre, int n)
+      : VectorCoefficient(dim),
+        psi_(&psi),
+        spin_(spin),
+        map_(map),
+        weight_(&weight),
+        n_(n) {
+    for (auto i = 0; i < 2; i++) {
+      u_[i] = i < n ? u[i] : nullptr;
+      rate_[i] = i < n && rate ? rate[i] : nullptr;
+      centre_[i] = i < n && centre ? centre[i] : nullptr;
+    }
   }
   void Eval(Vector& f, ElementTransformation& T,
             const IntegrationPoint& ip) override {
-    f.SetSize(vdim);
-    f = 0.0;
-    if (n_ == 2 && !psi_->HessianDependsOnPlace()) {
-      return;
-    }
     MappedPosition(map_, T, ip, x_);
-    u_[0]->GetVectorValue(T, ip, V_[0]);
-    if (n_ == 1) {
-      H_.SetSize(vdim);
-      psi_->Hessian(x_, H_);
-      H_.Mult(V_[0], f);
-    } else {
+    const Vector* V[2] = {&V_[0], &V_[1]};
+    for (auto i = 0; i < n_; i++) {
       T.SetIntPoint(&ip);
-      u_[1]->GetVectorValue(T, ip, V_[1]);
-      psi_->ThirdDerivative(x_, V_[0], V_[1], f);
+      u_[i]->GetVectorValue(T, ip, V_[i]);
     }
+    PotentialJet(*psi_, spin_, x_, n_, V, rate_, centre_, f, in_rate_);
     T.SetIntPoint(&ip);
-    f *= weight_->Eval(T, ip);
+    weight_at_ = weight_->Eval(T, ip);
     T.SetIntPoint(&ip);
+    in_place_ = f;
+    f *= weight_at_;
+  }
+  // At the point of the last Eval(): added to six numbers with a weight.
+  void AddOnParameters(real_t weight, real_t* six) const {
+    for (auto k = 0; k < 3; k++) {
+      six[k] += weight * weight_at_ * in_rate_(k);
+      six[3 + k] -= weight * weight_at_ * in_place_(k);
+    }
   }
 
  private:
   const SpatialPotential* psi_;
+  const CentrifugalSpatialPotential* spin_;
   Diffeomorphism* map_;
   Coefficient* weight_;
   const GridFunction* u_[2];
+  const Vector* rate_[2];
+  const Vector* centre_[2];
   int n_;
-  DenseMatrix H_;
-  Vector x_, V_[2];
+  real_t weight_at_ = 0.0;
+  Vector x_, V_[2], in_place_, in_rate_;
 };
 
 class GravityPotentialRowCoefficient : public VectorCoefficient {
@@ -3917,11 +4008,6 @@ bool QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole() const {
 }
 
 bool QuasiStaticSelfGravitatingProblem::FluidsHaveThirdVariation() const {
-  // (The rate and the centre as unknowns are in the applied potential's
-  // terms and the fluids', whose own third variations are without them.)
-  if (spin_) {
-    return false;
-  }
   for (const auto& region : fluid_stratified_) {
     if (region.profile) {
       return false;
@@ -3938,28 +4024,51 @@ void QuasiStaticSelfGravitatingProblem::FluidVariation(
   auto* ball = fes_zeta_->GetMesh();
   auto on_complement = detail::MakeLinearForm(fes_buffer_);
   auto on_ball = detail::MakeLinearForm(fes_zeta_);
-  std::vector<std::unique_ptr<Coefficient>> scalars;
+  std::vector<std::unique_ptr<FluidOnPotentialCoefficient>> scalars;
   std::vector<std::unique_ptr<VectorCoefficient>> vectors;
   std::vector<std::unique_ptr<MatrixCoefficient>> matrices;
+  // With the rate and the centre as unknowns: the directions' changes
+  // of them, and their rows' sums.
+  Vector rate[2], centre[2];
+  real_t six[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  if (spin_) {
+    for (auto i = 0; i < n; i++) {
+      rate[i].SetSize(3);
+      centre[i].SetSize(3);
+      centre[i] = 0.0;
+      for (auto c = 0; c < rows[i]->omega.Size(); c++) {
+        (c < 3 ? rate[i](c) : centre[i](c - 3)) = rows[i]->omega(c);
+      }
+    }
+  }
   for (auto k = 0; k < regions; k++) {
     const auto off = fluid_offsets_[k];
     FluidOnMesh in_complement, in_ball;
     in_complement.n = in_ball.n = n;
+    if (spin_) {
+      in_complement.spin = spin_psi_.get();
+      for (auto i = 0; i < n; i++) {
+        in_complement.rate[i] = &rate[i];
+        in_complement.centre[i] = &centre[i];
+      }
+    }
     in_complement.state.profile = fluids_[k].profile;
     in_complement.state.potential = zeta_complement_.get();
     in_complement.state.gamma = &gamma_[off];
     in_complement.state.map = map_.get();
     in_complement.state.attributes = &fluid_complement_markers_[k];
     in_complement.state.applied = applied_;
-    in_ball.state = in_complement.state;
-    in_ball.state.potential = zeta_.get();
-    in_ball.state.attributes = &fluid_ball_markers_[k];
     for (auto i = 0; i < n; i++) {
       in_complement.u[i] = directions[i]->u_complement.get();
       in_complement.potential[i] = directions[i]->zeta_complement.get();
+      in_complement.shift[i] = rows[i]->gamma(off);
+    }
+    in_ball = in_complement;
+    in_ball.state.potential = zeta_.get();
+    in_ball.state.attributes = &fluid_ball_markers_[k];
+    for (auto i = 0; i < n; i++) {
       in_ball.u[i] = directions[i]->u_ball.get();
       in_ball.potential[i] = directions[i]->zeta.get();
-      in_complement.shift[i] = in_ball.shift[i] = rows[i]->gamma(off);
     }
     // The displacement's row, on the continued displacement.
     matrices.push_back(
@@ -3990,7 +4099,11 @@ void QuasiStaticSelfGravitatingProblem::FluidVariation(
         T->SetIntPoint(&ip);
         const auto value = scalars.back()->Eval(*T, ip);
         T->SetIntPoint(&ip);
-        sum += ip.weight * T->Weight() * value;
+        const auto w = ip.weight * T->Weight();
+        sum += w * value;
+        if (spin_) {
+          scalars.back()->AddOnParameters(w, six);
+        }
       }
     }
 #ifdef MFEM_USE_MPI
@@ -4000,6 +4113,17 @@ void QuasiStaticSelfGravitatingProblem::FluidVariation(
     }
 #endif
     out.gamma(off) -= sum;
+  }
+  if (spin_) {
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+      MPI_Allreduce(MPI_IN_PLACE, six, 6, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                    pfes->GetComm());
+    }
+#endif
+    for (auto c = 0; c < out.omega.Size(); c++) {
+      out.omega(c) += six[c];
+    }
   }
   on_complement->Assemble();
   on_ball->Assemble();
@@ -4019,11 +4143,29 @@ void QuasiStaticSelfGravitatingProblem::FluidVariation(
 }
 
 void QuasiStaticSelfGravitatingProblem::AppliedVariation(
-    const RowsOnMeshes* const* directions, int n, StateRows& out) {
+    const StateRows* const* rows, const RowsOnMeshes* const* directions, int n,
+    StateRows& out) {
   const auto dim = fes_u_->GetMesh()->SpaceDimension();
   const GridFunction* u[2] = {directions[0]->u.get(),
                               n == 2 ? directions[1]->u.get() : nullptr};
-  AppliedVariationCoefficient body(dim, *applied_, map_.get(), *rho_, u, n);
+  Vector rate[2], centre[2];
+  const Vector* rates[2] = {nullptr, nullptr};
+  const Vector* centres[2] = {nullptr, nullptr};
+  if (spin_) {
+    for (auto i = 0; i < n; i++) {
+      rate[i].SetSize(3);
+      centre[i].SetSize(3);
+      centre[i] = 0.0;
+      for (auto c = 0; c < rows[i]->omega.Size(); c++) {
+        (c < 3 ? rate[i](c) : centre[i](c - 3)) = rows[i]->omega(c);
+      }
+      rates[i] = &rate[i];
+      centres[i] = &centre[i];
+    }
+  }
+  auto* mesh = fes_u_->GetMesh();
+  AppliedVariationCoefficient body(dim, *applied_, spin_psi_.get(), map_.get(),
+                                   *rho_, u, rates, centres, n);
   auto form = detail::MakeLinearForm(fes_u_);
   auto* weight = new VectorDomainLFIntegrator(body);
   weight->SetIntRule(rule_);
@@ -4031,7 +4173,8 @@ void QuasiStaticSelfGravitatingProblem::AppliedVariation(
   auto surface = std::unique_ptr<AppliedVariationCoefficient>();
   if (sigma_) {
     surface = std::make_unique<AppliedVariationCoefficient>(
-        dim, *applied_, map_.get(), *sigma_, u, n);
+        dim, *applied_, spin_psi_.get(), map_.get(), *sigma_, u, rates, centres,
+        n);
     auto* pull = new VectorBoundaryLFIntegrator(*surface);
     pull->SetIntRule(surface_rule_);
     form->AddBoundaryIntegrator(pull, surface_marker_);
@@ -4040,6 +4183,106 @@ void QuasiStaticSelfGravitatingProblem::AppliedVariation(
   auto on_true = Vector();
   ToTrue(*fes_u_, *form, on_true);
   out.u += on_true;
+  if (!spin_) {
+    return;
+  }
+  // The rate's rows and the centre's: the same against the jets'
+  // gradients in them, integrated.
+  real_t six[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  auto at = Vector();
+  for (auto e = 0; e < mesh->GetNE(); e++) {
+    auto* T = mesh->GetElementTransformation(e);
+    for (auto q = 0; q < rule_->GetNPoints(); q++) {
+      const auto& ip = rule_->IntPoint(q);
+      T->SetIntPoint(&ip);
+      body.Eval(at, *T, ip);
+      T->SetIntPoint(&ip);
+      body.AddOnParameters(ip.weight * T->Weight(), six);
+    }
+  }
+  if (sigma_) {
+    for (auto be = 0; be < mesh->GetNBE(); be++) {
+      if (!surface_marker_[mesh->GetBdrAttribute(be) - 1]) {
+        continue;
+      }
+      auto* T = mesh->GetBdrElementTransformation(be);
+      for (auto q = 0; q < surface_rule_->GetNPoints(); q++) {
+        const auto& ip = surface_rule_->IntPoint(q);
+        T->SetIntPoint(&ip);
+        surface->Eval(at, *T, ip);
+        T->SetIntPoint(&ip);
+        surface->AddOnParameters(ip.weight * T->Weight(), six);
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, six, 6, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  for (auto c = 0; c < out.omega.Size(); c++) {
+    out.omega(c) += six[c];
+  }
+}
+
+// The rate's own terms, h |Omega| - M (c . Omega)^2 / 2 (what the
+// reference leaves is linear and has no part here), along one direction
+// or two, on the rate's rows and the centre's. With s = c . Omega and
+// its variations s_i = dc_i . Omega + c . dOmega_i,
+// s_ij = dc_i . dOmega_j + dc_j . dOmega_i:
+//   one:  h (dOmega - n (n . dOmega)) / |Omega| - M (s_i c + s dc_i),
+//         -M (s_i Omega + s dOmega_i);
+//   two:  -h [(a . b) n + (n . a) b + (n . b) a - 3 (n . a)(n . b) n]
+//         / |Omega|^2 - M (s_ij c + s_i dc_j + s_j dc_i),
+//         -M (s_ij Omega + s_i dOmega_j + s_j dOmega_i),
+// n the rate's direction and a, b the two changes of the rate.
+void QuasiStaticSelfGravitatingProblem::SpinVariation(
+    const StateRows* const* rows, int n, StateRows& out) {
+  Vector rate[2], centre[2];
+  for (auto i = 0; i < n; i++) {
+    rate[i].SetSize(3);
+    centre[i].SetSize(3);
+    centre[i] = 0.0;
+    for (auto c = 0; c < rows[i]->omega.Size(); c++) {
+      (c < 3 ? rate[i](c) : centre[i](c - 3)) = rows[i]->omega(c);
+    }
+  }
+  const auto size = Omega_.Norml2();
+  auto along = Vector(Omega_);
+  along /= size;
+  const auto s = centre_ * Omega_;
+  real_t s1[2] = {0.0, 0.0};
+  for (auto i = 0; i < n; i++) {
+    s1[i] = centre[i] * Omega_ + centre_ * rate[i];
+  }
+  auto on_rate = Vector(3), on_centre = Vector(3);
+  on_rate = 0.0;
+  on_centre = 0.0;
+  if (n == 1) {
+    on_rate.Add(spin_h_ / size, rate[0]);
+    on_rate.Add(-spin_h_ / size * (along * rate[0]), along);
+    on_rate.Add(-spin_mass_ * s1[0], centre_);
+    on_rate.Add(-spin_mass_ * s, centre[0]);
+    on_centre.Add(-spin_mass_ * s1[0], Omega_);
+    on_centre.Add(-spin_mass_ * s, rate[0]);
+  } else {
+    const auto na = along * rate[0], nb = along * rate[1];
+    const auto scale = -spin_h_ / (size * size);
+    on_rate.Add(scale * (rate[0] * rate[1] - 3.0 * na * nb), along);
+    on_rate.Add(scale * na, rate[1]);
+    on_rate.Add(scale * nb, rate[0]);
+    const auto s2 = centre[0] * rate[1] + centre[1] * rate[0];
+    on_rate.Add(-spin_mass_ * s2, centre_);
+    on_rate.Add(-spin_mass_ * s1[0], centre[1]);
+    on_rate.Add(-spin_mass_ * s1[1], centre[0]);
+    on_centre.Add(-spin_mass_ * s2, Omega_);
+    on_centre.Add(-spin_mass_ * s1[0], rate[1]);
+    on_centre.Add(-spin_mass_ * s1[1], rate[0]);
+  }
+  for (auto c = 0; c < out.omega.Size(); c++) {
+    out.omega(c) += c < 3 ? on_rate(c) : on_centre(c - 3);
+  }
 }
 
 void QuasiStaticSelfGravitatingProblem::ElasticVariation(
@@ -4133,13 +4376,19 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
             FluidVariation(one_rows, one, 1, own);
           }
           if (applied_) {
-            AppliedVariation(one, 1, own);
+            AppliedVariation(one_rows, one, 1, own);
+          }
+          if (spin_) {
+            SpinVariation(one_rows, 1, own);
           }
         }
         rows.u -= own.u;
         rows.zeta -= own.zeta;
         if (rows.gamma.Size() > 0) {
           rows.gamma -= own.gamma;
+        }
+        if (rows.omega.Size() > 0) {
+          rows.omega -= own.omega;
         }
       }
     };
@@ -4182,7 +4431,10 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
         FluidVariation(two_rows, two, 2, out);
       }
       if (applied_) {
-        AppliedVariation(two, 2, out);
+        AppliedVariation(two_rows, two, 2, out);
+      }
+      if (spin_) {
+        SpinVariation(two_rows, 2, out);
       }
     }
   }

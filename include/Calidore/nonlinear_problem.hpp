@@ -1182,10 +1182,12 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * gravity, the neutral fluid regions' and an applied potential's are
    * (the fluids' with the profile's
    * PressureProfile::DensitySecondDerivative(), an applied potential's
-   * with its SpatialPotential::ThirdDerivative()); a stratified
-   * region's, the terms of the rate and the centre as unknowns
-   * (SetRotation(), with which the fluids' and the potential's are left
-   * to the differences as well) and the ocean's are not yet. */
+   * with its SpatialPotential::ThirdDerivative()), with the rate and
+   * the centre as unknowns too (SetRotation(): by
+   * CentrifugalSpatialPotential::MixedGradient()); a stratified
+   * region's and the ocean's are not yet, and with a stratified region
+   * the other fluids', the potential's and the rate's are left to the
+   * differences with it. */
   bool ThirdVariationIsWhole() const;
 
   /**
@@ -1540,8 +1542,11 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   void FluidVariation(const StateRows* const* rows,
                       const RowsOnMeshes* const* directions, int n,
                       StateRows& out);
-  void AppliedVariation(const RowsOnMeshes* const* directions, int n,
+  void AppliedVariation(const StateRows* const* rows,
+                        const RowsOnMeshes* const* directions, int n,
                         StateRows& out);
+  // The rate's own terms, on the rate's rows and the centre's.
+  void SpinVariation(const StateRows* const* rows, int n, StateRows& out);
   // The gravity energy's variation at the state along one direction or
   // two, added to the rows of the displacement and of the potential.
   void GravityVariation(const RowsOnMeshes* const* directions, int n,
