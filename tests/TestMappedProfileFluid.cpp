@@ -1923,6 +1923,147 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
   }
 }
 
+// The kernel of the ice (IceKernel(), IceDerivative()) and of the mass
+// added to ice and water (AddedMassDerivative()). A kernel is minus the
+// rows it is given paired with the residual's derivative in its
+// coefficient, whatever the rows and the state: so it is held, with no
+// solve, to differences of the residual in the ice and in the mass, on
+// problems made with each moved and the state set. The change of the ice
+// lies across the shore: over the water it floats and has no part.
+TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
+  using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+  using nonlinear_test::SmoothField;
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  const auto change_at = [](const Vector& x) {
+    // About a point of the shore.
+    const real_t c = (0.1 * x[2] + 0.7 * x[0] + 0.7 * x[1]) / x.Norml2();
+    return std::exp(-3.0 * (1.0 - c));
+  };
+  real_t more_ice = 0.0, added_mass = 0.0;
+  FunctionCoefficient ice([&](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m + (0.004 + more_ice) * change_at(x);
+  });
+  FunctionCoefficient change(change_at);
+  const auto make = [&] {
+    auto q = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+        &b.fes_u, &b.fes_zeta, &b.fes_c, *p.E, spinning.law, *spinning.s.rho,
+        kG, DtNDegree(3), &p.map);
+    q->SetRotation(p.spec.AngularVelocity(3));
+    q->SetProfileFluid({{b.core, &spinning.s.profile}},
+                       spinning.s.potential->Potential());
+    q->SetOcean(depth, gravity, 0.4, b.surface, true, added_mass);
+    q->SetIce(none, ice);
+    return q;
+  };
+  auto problem = make();
+  const auto rows = [&](real_t size, real_t phase) {
+    Rows r;
+    problem->GetState(r);
+    VectorFunctionCoefficient u_c(3, [=](const Vector& x, Vector& u) {
+      SmoothField(x, u, size, phase);
+    });
+    FunctionCoefficient z_c([=](const Vector& x) {
+      return size * std::sin(1.7 * x[0] + phase) * std::cos(1.1 * x[1] - 0.2);
+    });
+    GridFunction u(&b.fes_u), z(&b.fes_zeta);
+    u.ProjectCoefficient(u_c);
+    z.ProjectCoefficient(z_c);
+    r.u = u;
+    r.zeta = z;
+    r.gamma = 0.7 * size;
+    for (int k = 0; k < r.omega.Size(); k++) {
+      r.omega(k) = size * std::cos(phase + 1.3 * k);
+    }
+    r.sea = -0.4 * size;
+    return r;
+  };
+  Rows state;
+  problem->GetState(state);
+  {
+    const Rows off = rows(2e-3, 0.3);
+    state.u += off.u;
+    state.zeta += off.zeta;
+    state.gamma += off.gamma;
+    state.omega += off.omega;
+    state.sea += off.sea;
+  }
+  const Rows along = rows(1.0, 1.9);
+  problem->SetState(state);
+
+  // The residual's slope in a number, by differences at the state.
+  const auto slope_in = [&](real_t& number, real_t eps) {
+    Rows plus, minus;
+    const real_t held = number;
+    number = held + eps;
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(plus);
+    }
+    number = held - eps;
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(minus);
+    }
+    number = held;
+    plus.u -= minus.u;
+    plus.zeta -= minus.zeta;
+    plus.gamma -= minus.gamma;
+    plus.omega -= minus.omega;
+    plus.sea -= minus.sea;
+    for (Vector* row : {&plus.u, &plus.zeta, &plus.gamma, &plus.omega}) {
+      *row *= 0.5 / eps;
+    }
+    plus.sea *= 0.5 / eps;
+    return plus;
+  };
+
+  const real_t by_kernel = problem->IceDerivative(along, change);
+  const real_t by_residual = -problem->Pair(along, slope_in(more_ice, 1e-7));
+  // The kernel as a field: its integral against the change again, and
+  // where it is and is not.
+  auto kernel = problem->IceKernel(along);
+  ProductCoefficient weighted(*kernel, change);
+  const real_t integrated = problem->SurfaceIntegral(weighted);
+  int with = 0, without = 0;
+  for (int be = 0; be < b.body.GetNBE(); be++) {
+    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = b.body.GetBdrElementTransformation(be);
+    const IntegrationPoint& centre =
+        Geometries.GetCenter(T->GetGeometryType());
+    T->SetIntPoint(&centre);
+    (kernel->Eval(*T, centre) == 0.0 ? without : with)++;
+  }
+  std::cout << "the ice: the derivative along the rows by the kernel "
+            << by_kernel << ", by the residual's differences " << by_residual
+            << " (apart by " << std::abs(by_kernel / by_residual - 1.0)
+            << "); the kernel on " << with << " of the surface's elements, "
+            << "nothing on " << without << " (the sea)\n";
+  EXPECT_NEAR(by_kernel, by_residual, 1e-6 * std::abs(by_residual));
+  EXPECT_NEAR(integrated, by_kernel, 1e-12 * std::abs(by_kernel));
+  EXPECT_GT(with, 20);
+  EXPECT_GT(without, 20);
+
+  const real_t mass_by_kernel = problem->AddedMassDerivative(along);
+  const real_t mass_by_residual =
+      -problem->Pair(along, slope_in(added_mass, 1e-6));
+  std::cout << "the mass added: " << mass_by_kernel << ", by the residual's "
+            << "differences " << mass_by_residual << "\n";
+  EXPECT_NEAR(mass_by_kernel, mass_by_residual,
+              1e-7 * std::abs(mass_by_residual));
+}
+
 // The static adjoint with everything on: the mapped body with a fluid
 // core, the rate and the centre unknowns, an ocean whose shore moves and
 // an ice cap made of its water. Two measurements, the sea's rise over a

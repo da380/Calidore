@@ -271,3 +271,73 @@ TEST(StaticAdjoint, AnObjectiveThatIsNotInvariantIsRefused) {
   EXPECT_TRUE(p->SolveTangent(d.Objective(8), adjoint));
   EXPECT_LT(p->LastTangentDefect().zeta, 1e-9);
 }
+
+// The kernel of a coefficient of the law (LawKernel()): of the two
+// moduli of a quadratic law that vary over the body. It is minus the
+// rows it is given paired with the residual's derivative in the
+// coefficient, whatever the rows: held, against a change of each modulus
+// about a place in the mantle, to differences of the residual with the
+// modulus so changed. The law is asked nothing but its stress, with the
+// modulus moved uniformly.
+TEST(StaticAdjoint, TheKernelOfAModulusIsTheResidualsDerivative) {
+  const int dim = 2;
+  HistoryBody b(dim, 2);
+  const real_t mu0 = b.mu_unrelaxed.constant,
+               lambda0 = b.lambda_unrelaxed.constant;
+  const auto about = [](const Vector& x) {
+    const real_t dx = x(0) - 0.55, dy = x(1) - 0.5;
+    return std::exp(-8.0 * (dx * dx + dy * dy));
+  };
+  // Each modulus: its value, a uniform shift, and a change about a place.
+  real_t shift[2] = {0.0, 0.0}, change[2] = {0.0, 0.0};
+  FunctionCoefficient mu([&](const Vector& x) {
+    return mu0 * (1.0 + 0.2 * x(0)) + shift[0] + change[0] * about(x);
+  });
+  FunctionCoefficient lambda([&](const Vector& x) {
+    return lambda0 * (1.0 - 0.1 * x(1)) + shift[1] + change[1] * about(x);
+  });
+  IsotropicElasticTensorCoefficient C(dim, lambda, mu);
+  QuadraticMaterialLaw law(dim, C, &b.T0);
+  FunctionCoefficient sigma([](const Vector& x) { return Load(x, 0.03); });
+  FunctionCoefficient place(about);
+  const auto make = [&] { return b.Problem(law, &sigma); };
+  auto p = make();
+  ASSERT_TRUE(p->Solve());
+  Rows state;
+  p->GetState(state);
+  // The rows: the state's own, which are nowhere nothing.
+  const Rows& along = state;
+  const char* const names[2] = {"the shear modulus", "the first Lame modulus"};
+  for (int which = 0; which < 2; which++) {
+    QuadratureFunction kernel;
+    p->LawKernel(
+        along, [&](real_t h) { shift[which] = h; }, 1e-3 * mu0, kernel);
+    const real_t by_kernel = p->LawIntegral(kernel, place);
+    const real_t eps = 1e-5 * mu0;
+    Rows plus, minus;
+    change[which] = eps;
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(plus);
+    }
+    change[which] = -eps;
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(minus);
+    }
+    change[which] = 0.0;
+    plus.u -= minus.u;
+    plus.zeta -= minus.zeta;
+    plus.gamma -= minus.gamma;
+    const real_t by_residual = -p->Pair(along, plus) / (2.0 * eps);
+    std::cout << names[which] << ": the derivative along a change about a "
+              << "place, by the kernel " << by_kernel
+              << ", by the residual's differences " << by_residual
+              << " (apart by " << std::abs(by_kernel / by_residual - 1.0)
+              << ")\n";
+    EXPECT_NEAR(by_kernel, by_residual, 1e-7 * std::abs(by_residual));
+    EXPECT_GT(std::abs(by_kernel), 0.0);
+  }
+}

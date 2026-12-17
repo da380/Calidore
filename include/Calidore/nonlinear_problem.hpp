@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -987,6 +988,77 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   mfem::real_t SeaRise(mfem::Coefficient& density);
   /** @brief The derivative of SeaRise() in the state, by rows. */
   void SeaRiseDerivative(mfem::Coefficient& density, StateRows& derivative);
+
+  /**
+   * @brief The kernel of a coefficient of the law, from an adjoint
+   * state, at the points of the law's rule (LawSpace()): the derivative
+   * of the adjoint's objective along a change @f$\delta c@f$ of the
+   * coefficient is @f$\int K\,\delta c\,dV@f$ over the mesh
+   * (LawIntegral()).
+   *
+   * A law is not asked for its derivatives in its coefficients. It is
+   * asked at the state's strain with the coefficient moved by @p step
+   * either way, by @p move, which the caller gives: @p move(h) puts the
+   * coefficient at its value plus @f$h@f$ at every point (and
+   * @p move(0) puts it back). A law takes its coefficients point by
+   * point, so the one uniform move gives the derivative at every point
+   * at once: the kernel there is minus the first Piola-Kirchhoff
+   * stress's slope in the coefficient on the gradient of the adjoint
+   * displacement. By central differences, good to the square of the
+   * step over the coefficient's size (a law that is linear in its
+   * coefficient, as the quadratic law is in its moduli, is done
+   * exactly to rounding). For a law with internal variables the stage's
+   * stress is the one differenced.
+   *
+   * For coefficients that the reference's own balance does not have in
+   * it: the moduli, not a pre-stress, whose derivative along equilibria
+   * goes through the reference's construction.
+   */
+  void LawKernel(const StateRows& adjoint,
+                 const std::function<void(mfem::real_t)>& move,
+                 mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /** @brief @f$\int K\,\delta c\,dV@f$ of a kernel at the law's points
+   * against a change, on the law's rule, summed over the ranks. */
+  mfem::real_t LawIntegral(const mfem::QuadratureFunction& kernel,
+                           mfem::Coefficient& change);
+
+  /**
+   * @brief The kernel of the ice (SetIce()'s ice as it is now, a mass on
+   * a unit of area), from an adjoint state: the derivative of the
+   * adjoint's objective along a change @f$\delta\sigma_i@f$ of the ice
+   * is @f$\int K\,\delta\sigma_i\,dA@f$ with
+   * @f[
+   *   K = \mathbb 1_{\text{aground}}\,\bigl(\gamma_w^\dagger
+   *   - \zeta^\dagger - \nabla\psi\cdot\mathbf u^\dagger
+   *   - \psi_a\,\omega_a^\dagger\bigr),
+   * @f]
+   * the variation along the adjoint state of the sea surface's level
+   * against the geopotential at the particle (@f$g@f$ times the adjoint
+   * state's sea rise): ice aground is a mass on the surface drawn from
+   * the water it shares its mass with. Ice afloat has none: its column
+   * is the water's of the whole depth. It is minus the adjoint state
+   * paired with the residual's derivative in the ice; at a grounding
+   * line the derivative is one-sided.
+   *
+   * A coefficient on the body's boundary elements, of the state and the
+   * rows as they are when it is made; to be used while the problem and
+   * its state stand.
+   */
+  std::unique_ptr<mfem::Coefficient> IceKernel(const StateRows& adjoint);
+  /** @brief @f$\int K\,\delta\sigma_i\,dA@f$ with IceKernel()'s
+   * kernel, on the ocean's rule. */
+  mfem::real_t IceDerivative(const StateRows& adjoint,
+                             mfem::Coefficient& change);
+  /** @brief The derivative of an adjoint state's objective in the mass
+   * added to the ice and the water together (SetOcean()'s
+   * @p added_mass): minus the adjoint state's sea level. */
+  mfem::real_t AddedMassDerivative(const StateRows& adjoint) const {
+    return -adjoint.sea;
+  }
+  /** @brief The integral of a density over the ocean's surface, on the
+   * ocean's rule (by the body's boundary elements, summed over the
+   * ranks): of a kernel against a change, of a weight. */
+  mfem::real_t SurfaceIntegral(mfem::Coefficient& density);
 
   /**
    * @brief A measurement of the rotation (SetRotation()): the angular

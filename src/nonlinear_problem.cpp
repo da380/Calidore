@@ -780,6 +780,89 @@ class OceanCoefficient : public Coefficient {
   Vector shape_, x_, x0_, p0_;
 };
 
+// The variation of the sea surface's level against the potential at the
+// particle along rows of the state (an adjoint state's, say):
+//   gamma_w' - zeta' - grad psi . u' - psi_a omega_a',
+// at the surface's particles, times a mask where one is given. Over g it
+// is the variation of the sea's rise. On the body's boundary elements.
+class LevelVariationCoefficient : public Coefficient {
+ public:
+  LevelVariationCoefficient(std::unique_ptr<GridFunction> u,
+                            std::unique_ptr<GridFunction> zeta_body,
+                            const Vector& omega, real_t sea,
+                            const SpatialPotential* applied,
+                            const CentrifugalSpatialPotential* spin,
+                            Diffeomorphism* map,
+                            std::unique_ptr<Coefficient> mask)
+      : u_(std::move(u)),
+        zeta_(std::move(zeta_body)),
+        omega_(omega),
+        sea_(sea),
+        applied_(applied),
+        spin_(spin),
+        map_(map),
+        mask_(std::move(mask)) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    MFEM_VERIFY(T.mesh == zeta_->FESpace()->GetMesh() &&
+                    T.ElementType == ElementTransformation::BDR_ELEMENT,
+                "The level's variation: on the body's boundary elements.");
+    real_t mask = 1.0;
+    if (mask_) {
+      T.SetIntPoint(&ip);
+      mask = mask_->Eval(T, ip);
+      if (mask == 0.0) {
+        return 0.0;
+      }
+    }
+    const FiniteElementSpace& fes = *zeta_->FESpace();
+    const FiniteElement* fe = fes.GetBE(T.ElementNo);
+    fes.GetBdrElementDofs(T.ElementNo, dofs_);
+    shape_.SetSize(dofs_.Size());
+    fe->CalcShape(ip, shape_);
+    real_t value = sea_;
+    for (int i = 0; i < dofs_.Size(); i++) {
+      value -= shape_(i) * (*zeta_)(dofs_[i]);
+    }
+    if (applied_) {
+      MappedPosition(map_, T, ip, x_);
+      applied_->Gradient(x_, g_);
+      T.SetIntPoint(&ip);
+      u_->GetVectorValue(T, ip, v_);
+      value -= g_ * v_;
+      for (int k = 0; spin_ && k < omega_.Size(); k++) {
+        value -= omega_(k) * (k < 3 ? spin_->RateDerivative(k)
+                                    : spin_->CentreDerivative(k - 3))
+                                 .Value(x_);
+      }
+    }
+    return mask * value;
+  }
+
+ private:
+  std::unique_ptr<GridFunction> u_, zeta_;
+  Vector omega_;
+  real_t sea_;
+  const SpatialPotential* applied_;
+  const CentrifugalSpatialPotential* spin_;
+  Diffeomorphism* map_;
+  std::unique_ptr<Coefficient> mask_;
+  Array<int> dofs_;
+  Vector shape_, x_, g_, v_;
+};
+
+// One less a coefficient: where the other is the ocean's function, the
+// land and the ice aground.
+class ComplementCoefficient : public Coefficient {
+ public:
+  explicit ComplementCoefficient(Coefficient& of) : of_(&of) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    return 1.0 - of_->Eval(T, ip);
+  }
+
+ private:
+  Coefficient* of_;
+};
+
 // (R - 1) y + t at the mapping's image y: what the displacement gains
 // when the configuration is turned by the rotation of vector theta and
 // shifted by t.
@@ -2533,6 +2616,135 @@ void QuasiStaticSelfGravitatingProblem::SeaRiseDerivative(
     ProductCoefficient weighted(minus, at_place);
     derivative.omega(k) = OceanIntegral(weighted);
   }
+}
+
+void QuasiStaticSelfGravitatingProblem::LawKernel(
+    const StateRows& adjoint, const std::function<void(real_t)>& move,
+    real_t step, QuadratureFunction& kernel) {
+  MFEM_VERIFY(adjoint.u.Size() == fes_u_->GetTrueVSize(),
+              "LawKernel: rows of this problem's state.");
+  MFEM_VERIFY(step > 0.0, "LawKernel: a positive step.");
+  EnsureReference();
+  SyncFields();
+  auto& space = LawSpace();
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  const auto block = dim * dim;
+  // The first Piola-Kirchhoff stress about the mesh at the points, with
+  // the coefficient moved either way: the law is asked at the state's
+  // strain, and nothing else of the residual has the law in it.
+  const auto stress_at = [&](real_t h) {
+    move(h);
+    auto points = LawAtPoints(*about_mesh_, *map_, law_base_, space);
+    auto failed = points.Evaluate(false, false);
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+      auto local = failed;
+      MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+    }
+#endif
+    MFEM_VERIFY(failed == 0,
+                "LawKernel: the law could not be evaluated at the state with "
+                "its coefficient moved.");
+    auto stress = Vector(space.GetSize() * block);
+    auto P = DenseMatrix();
+    for (auto point = 0; point < space.GetSize(); point++) {
+      points.FirstPiolaKirchhoff(point, P);
+      std::copy(P.GetData(), P.GetData() + block,
+                stress.GetData() + point * block);
+    }
+    return stress;
+  };
+  auto slope = stress_at(step);
+  slope -= stress_at(-step);
+  move(0.0);
+  slope *= 0.5 / step;
+  // Minus that slope on the gradient of the adjoint displacement, point
+  // by point.
+  auto u = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(adjoint.u);
+  kernel.SetSpace(&space, 1);
+  auto* mesh = fes_u_->GetMesh();
+  auto gradient = DenseMatrix();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      T->SetIntPoint(&rule.IntPoint(q));
+      u->GetVectorGradient(*T, gradient);
+      auto sum = real_t{0};
+      const auto* P = slope.GetData() + point * block;
+      for (auto k = 0; k < block; k++) {
+        sum += P[k] * gradient.GetData()[k];
+      }
+      kernel(point) = -sum;
+    }
+  }
+}
+
+real_t QuasiStaticSelfGravitatingProblem::LawIntegral(
+    const QuadratureFunction& kernel, Coefficient& change) {
+  auto& space = LawSpace();
+  MFEM_VERIFY(kernel.Size() == space.GetSize(),
+              "LawIntegral: a kernel at the law's points.");
+  auto* mesh = fes_u_->GetMesh();
+  auto sum = real_t{0};
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      const auto value = change.Eval(*T, ip);
+      T->SetIntPoint(&ip);
+      sum += ip.weight * T->Weight() * kernel(point) * value;
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  return sum;
+}
+
+real_t QuasiStaticSelfGravitatingProblem::SurfaceIntegral(Coefficient& density) {
+  MFEM_VERIFY(ocean_, "SurfaceIntegral: SetOcean first.");
+  EnsureReference();
+  SyncFields();
+  return OceanIntegral(density);
+}
+
+std::unique_ptr<Coefficient> QuasiStaticSelfGravitatingProblem::IceKernel(
+    const StateRows& adjoint) {
+  MFEM_VERIFY(ocean_, "IceKernel: SetOcean first.");
+  MFEM_VERIFY(adjoint.u.Size() == fes_u_->GetTrueVSize() &&
+                  adjoint.zeta.Size() == fes_zeta_->GetTrueVSize() &&
+                  adjoint.omega.Size() == (!spin_ ? 0 : free_centre_ ? 6 : 3),
+              "IceKernel: rows of this problem's state.");
+  EnsureReference();
+  SyncFields();
+  auto u = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(adjoint.u);
+  auto on_ball = detail::MakeGridFunction(fes_zeta_);
+  on_ball->SetFromTrueDofs(adjoint.zeta);
+  auto on_body = detail::MakeGridFunction(fes_zeta_body_.get());
+  ocean_injection_->MultTranspose(*on_ball, *on_body);
+  // Where the ice is aground: floating ice has no part in the problem,
+  // its column being the water's of the whole depth.
+  return std::make_unique<LevelVariationCoefficient>(
+      std::move(u), std::move(on_body), adjoint.omega, adjoint.sea, applied_,
+      spin_ ? spin_psi_.get() : nullptr, map_.get(),
+      std::make_unique<ComplementCoefficient>(*ocean_function_));
+}
+
+real_t QuasiStaticSelfGravitatingProblem::IceDerivative(
+    const StateRows& adjoint, Coefficient& change) {
+  auto kernel = IceKernel(adjoint);
+  ProductCoefficient weighted(*kernel, change);
+  return OceanIntegral(weighted);
 }
 
 namespace {
