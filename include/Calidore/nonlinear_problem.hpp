@@ -287,6 +287,35 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
    * owned by this one, its operator marked for assembly at this state. */
   LinearQuasiStaticClampedProblem& Tangent();
 
+  /**
+   * @brief One solve with the tangent made at the state, with a dual of
+   * the displacement as its load (on the displacement's dofs, as
+   * Residual() gives the residual; the clamped part has no say). With
+   * the derivative of an objective in the displacement as the load, and
+   * a law whose tangent is symmetric (TangentIsSymmetric()), the
+   * solution is the objective's adjoint displacement, and the
+   * objective's derivative along a direction of the coefficients is its
+   * own partial derivative less the residual's derivative along it on
+   * that displacement (Pair()); with minus the residual's derivative as
+   * the load, the solution is the displacement's derivative. The
+   * tangent is the exact one, made anew. At the state held.
+   */
+  bool SolveTangent(const mfem::Vector& load, mfem::Vector& solution);
+  /** @brief A dual on a field, both on the displacement's dofs, summed
+   * over the ranks. */
+  mfem::real_t Pair(const mfem::Vector& dual, const mfem::Vector& field) const;
+  bool TangentIsSymmetric() const { return law_->SymmetricTangent(); }
+  /** @brief The kernel of a coefficient of the law, from an adjoint
+   * displacement, at the points of the law's rule; as
+   * QuasiStaticSelfGravitatingProblem::LawKernel(). */
+  void LawKernel(const mfem::Vector& adjoint,
+                 const std::function<void(mfem::real_t)>& move,
+                 mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /** @brief The integral over the mesh of a kernel at the law's points
+   * against a change. */
+  mfem::real_t LawIntegral(const mfem::QuadratureFunction& kernel,
+                           mfem::Coefficient& change);
+
   /** @brief Solve from the current displacement. Returns false if the
    * iteration did not meet its tolerance or a linear solve failed. */
   bool Solve() override;
@@ -1049,6 +1078,28 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * kernel, on the ocean's rule. */
   mfem::real_t IceDerivative(const StateRows& adjoint,
                              mfem::Coefficient& change);
+  /**
+   * @brief The kernel of the surface load (SetSurfaceLoad(), with
+   * SetOcean()), from an adjoint state: as IceKernel()'s, for a mass on
+   * the surface wherever it is put, with the sea level's part where the
+   * water's mass changes by what the load takes (SetOcean()'s
+   * @p balance_load) and without it otherwise. On the body's boundary
+   * elements; to be used while the problem and its state stand.
+   *
+   * Unlike the ice's, it is the discrete residual's derivative only to
+   * the difference of two rules: the load is put on the potential's row
+   * by the linear class's own rule and has its weight in the applied
+   * potential on the ocean's, and the kernel is integrated on the
+   * ocean's (three parts in ten thousand on a coarse mesh). The
+   * residual is affine in the load, so its difference between two loads
+   * at a state is its derivative exactly, where that is wanted.
+   */
+  std::unique_ptr<mfem::Coefficient> SurfaceLoadKernel(
+      const StateRows& adjoint);
+  /** @brief @f$\int K\,\delta\sigma\,dA@f$ with SurfaceLoadKernel()'s
+   * kernel, on the ocean's rule. */
+  mfem::real_t SurfaceLoadDerivative(const StateRows& adjoint,
+                                     mfem::Coefficient& change);
   /** @brief The derivative of an adjoint state's objective in the mass
    * added to the ice and the water together (SetOcean()'s
    * @p added_mass): minus the adjoint state's sea level. */

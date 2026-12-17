@@ -39,6 +39,95 @@ bool Root(const FiniteElementSpace& fes) {
   return true;
 }
 
+// The kernel of a coefficient of a law at the points of its rule, for
+// rows whose displacement is `adjoint`: minus the slope, in the
+// coefficient moved uniformly, of the first Piola-Kirchhoff stress about
+// the mesh at the state's strain, on the gradient of that displacement.
+// The slope by central differences of the law, asked with the
+// coefficient moved either way.
+void KernelOfTheLaw(MaterialLaw& about_mesh, Diffeomorphism& map,
+                    Diffeomorphism* base, QuadratureSpace& space,
+                    FiniteElementSpace& fes, const GridFunction& adjoint,
+                    const std::function<void(real_t)>& move, real_t step,
+                    QuadratureFunction& kernel, const char* where) {
+  MFEM_VERIFY(step > 0.0, where << ": a positive step.");
+  const auto dim = fes.GetMesh()->SpaceDimension();
+  const auto block = dim * dim;
+  const auto stress_at = [&](real_t h) {
+    move(h);
+    auto points = LawAtPoints(about_mesh, map, base, space);
+    auto failed = points.Evaluate(false, false);
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(&fes)) {
+      auto local = failed;
+      MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+    }
+#endif
+    MFEM_VERIFY(failed == 0, where << ": the law could not be evaluated at "
+                                      "the state with its coefficient moved.");
+    auto stress = Vector(space.GetSize() * block);
+    auto P = DenseMatrix();
+    for (auto point = 0; point < space.GetSize(); point++) {
+      points.FirstPiolaKirchhoff(point, P);
+      std::copy(P.GetData(), P.GetData() + block,
+                stress.GetData() + point * block);
+    }
+    return stress;
+  };
+  auto slope = stress_at(step);
+  slope -= stress_at(-step);
+  move(0.0);
+  slope *= 0.5 / step;
+  kernel.SetSpace(&space, 1);
+  auto* mesh = fes.GetMesh();
+  auto gradient = DenseMatrix();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      T->SetIntPoint(&rule.IntPoint(q));
+      adjoint.GetVectorGradient(*T, gradient);
+      auto sum = real_t{0};
+      const auto* P = slope.GetData() + point * block;
+      for (auto k = 0; k < block; k++) {
+        sum += P[k] * gradient.GetData()[k];
+      }
+      kernel(point) = -sum;
+    }
+  }
+}
+
+// The integral over the mesh of a field at the points of a rule against
+// a coefficient, on that rule, summed over the ranks.
+real_t IntegralAtPoints(QuadratureSpace& space, FiniteElementSpace& fes,
+                        const QuadratureFunction& field, Coefficient& against,
+                        const char* where) {
+  MFEM_VERIFY(field.Size() == space.GetSize(),
+              where << ": a field at the law's points.");
+  auto* mesh = fes.GetMesh();
+  auto sum = real_t{0};
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      const auto value = against.Eval(*T, ip);
+      T->SetIntPoint(&ip);
+      sum += ip.weight * T->Weight() * field(point) * value;
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(&fes)) {
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  return sum;
+}
+
 // The pairing of a dual vector assembled as a linear form with a field.
 real_t Pair(LinearForm& b, GridFunction& u) {
 #ifdef MFEM_USE_MPI
@@ -319,6 +408,53 @@ LinearQuasiStaticClampedProblem& QuasiStaticClampedProblem::Tangent() {
   EvaluatePoints(false, true, "Tangent", true);
   tangent_->MarkOperatorDirty();
   return *tangent_;
+}
+
+bool QuasiStaticClampedProblem::SolveTangent(const Vector& load,
+                                             Vector& solution) {
+  MFEM_VERIFY(load.Size() == fes_->GetVSize(),
+              "SolveTangent: a load on the displacement's dofs, as "
+              "Residual() gives the residual.");
+  // As Solve() loads its linear problems, the load where minus the
+  // residual goes; the tangent made at the state.
+  auto& at = Tangent();
+  at.AssembleForce(time_);
+  at.AddForce(load);
+  const auto solved = at.Solve();
+  solution = at.Displacement();
+  return solved;
+}
+
+real_t QuasiStaticClampedProblem::Pair(const Vector& dual,
+                                       const Vector& field) const {
+  MFEM_VERIFY(dual.Size() == fes_->GetVSize() && field.Size() == dual.Size(),
+              "Pair: a dual and a field on the displacement's dofs.");
+  // (A dual as assembled, each rank's part, on a field with its shared
+  // values: the sum over the ranks is the pairing.)
+  auto sum = dual * field;
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_)) {
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  return sum;
+}
+
+void QuasiStaticClampedProblem::LawKernel(
+    const Vector& adjoint, const std::function<void(real_t)>& move, real_t step,
+    QuadratureFunction& kernel) {
+  MFEM_VERIFY(adjoint.Size() == fes_->GetVSize(),
+              "LawKernel: an adjoint displacement on the displacement's dofs.");
+  auto u = detail::MakeGridFunction(fes_);
+  *u = adjoint;
+  KernelOfTheLaw(*about_mesh_, *map_, base_, LawSpace(), *fes_, *u, move, step,
+                 kernel, "LawKernel");
+}
+
+real_t QuasiStaticClampedProblem::LawIntegral(const QuadratureFunction& kernel,
+                                              Coefficient& change) {
+  return IntegralAtPoints(LawSpace(), *fes_, kernel, change, "LawIntegral");
 }
 
 real_t QuasiStaticClampedProblem::FreeNorm(const Vector& residual) {
@@ -2623,91 +2759,18 @@ void QuasiStaticSelfGravitatingProblem::LawKernel(
     real_t step, QuadratureFunction& kernel) {
   MFEM_VERIFY(adjoint.u.Size() == fes_u_->GetTrueVSize(),
               "LawKernel: rows of this problem's state.");
-  MFEM_VERIFY(step > 0.0, "LawKernel: a positive step.");
   EnsureReference();
   SyncFields();
-  auto& space = LawSpace();
-  const auto dim = fes_u_->GetMesh()->SpaceDimension();
-  const auto block = dim * dim;
-  // The first Piola-Kirchhoff stress about the mesh at the points, with
-  // the coefficient moved either way: the law is asked at the state's
-  // strain, and nothing else of the residual has the law in it.
-  const auto stress_at = [&](real_t h) {
-    move(h);
-    auto points = LawAtPoints(*about_mesh_, *map_, law_base_, space);
-    auto failed = points.Evaluate(false, false);
-#ifdef MFEM_USE_MPI
-    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
-      auto local = failed;
-      MPI_Allreduce(&local, &failed, 1, MPI_INT, MPI_SUM, pfes->GetComm());
-    }
-#endif
-    MFEM_VERIFY(failed == 0,
-                "LawKernel: the law could not be evaluated at the state with "
-                "its coefficient moved.");
-    auto stress = Vector(space.GetSize() * block);
-    auto P = DenseMatrix();
-    for (auto point = 0; point < space.GetSize(); point++) {
-      points.FirstPiolaKirchhoff(point, P);
-      std::copy(P.GetData(), P.GetData() + block,
-                stress.GetData() + point * block);
-    }
-    return stress;
-  };
-  auto slope = stress_at(step);
-  slope -= stress_at(-step);
-  move(0.0);
-  slope *= 0.5 / step;
-  // Minus that slope on the gradient of the adjoint displacement, point
-  // by point.
   auto u = detail::MakeGridFunction(fes_u_);
   u->SetFromTrueDofs(adjoint.u);
-  kernel.SetSpace(&space, 1);
-  auto* mesh = fes_u_->GetMesh();
-  auto gradient = DenseMatrix();
-  auto point = 0;
-  for (auto element = 0; element < mesh->GetNE(); element++) {
-    auto* T = mesh->GetElementTransformation(element);
-    const auto& rule = space.GetIntRule(element);
-    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
-      T->SetIntPoint(&rule.IntPoint(q));
-      u->GetVectorGradient(*T, gradient);
-      auto sum = real_t{0};
-      const auto* P = slope.GetData() + point * block;
-      for (auto k = 0; k < block; k++) {
-        sum += P[k] * gradient.GetData()[k];
-      }
-      kernel(point) = -sum;
-    }
-  }
+  // (Nothing else of the residual has the law in it.)
+  KernelOfTheLaw(*about_mesh_, *map_, law_base_, LawSpace(), *fes_u_, *u, move,
+                 step, kernel, "LawKernel");
 }
 
 real_t QuasiStaticSelfGravitatingProblem::LawIntegral(
     const QuadratureFunction& kernel, Coefficient& change) {
-  auto& space = LawSpace();
-  MFEM_VERIFY(kernel.Size() == space.GetSize(),
-              "LawIntegral: a kernel at the law's points.");
-  auto* mesh = fes_u_->GetMesh();
-  auto sum = real_t{0};
-  auto point = 0;
-  for (auto element = 0; element < mesh->GetNE(); element++) {
-    auto* T = mesh->GetElementTransformation(element);
-    const auto& rule = space.GetIntRule(element);
-    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
-      const auto& ip = rule.IntPoint(q);
-      T->SetIntPoint(&ip);
-      const auto value = change.Eval(*T, ip);
-      T->SetIntPoint(&ip);
-      sum += ip.weight * T->Weight() * kernel(point) * value;
-    }
-  }
-#ifdef MFEM_USE_MPI
-  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
-    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM,
-                  pfes->GetComm());
-  }
-#endif
-  return sum;
+  return IntegralAtPoints(LawSpace(), *fes_u_, kernel, change, "LawIntegral");
 }
 
 real_t QuasiStaticSelfGravitatingProblem::SurfaceIntegral(Coefficient& density) {
@@ -2743,6 +2806,38 @@ std::unique_ptr<Coefficient> QuasiStaticSelfGravitatingProblem::IceKernel(
 real_t QuasiStaticSelfGravitatingProblem::IceDerivative(
     const StateRows& adjoint, Coefficient& change) {
   auto kernel = IceKernel(adjoint);
+  ProductCoefficient weighted(*kernel, change);
+  return OceanIntegral(weighted);
+}
+
+std::unique_ptr<Coefficient>
+QuasiStaticSelfGravitatingProblem::SurfaceLoadKernel(const StateRows& adjoint) {
+  MFEM_VERIFY(ocean_ && sigma_,
+              "SurfaceLoadKernel: with SetSurfaceLoad and SetOcean (the "
+              "surface's forms here are the ocean's).");
+  MFEM_VERIFY(adjoint.u.Size() == fes_u_->GetTrueVSize() &&
+                  adjoint.zeta.Size() == fes_zeta_->GetTrueVSize() &&
+                  adjoint.omega.Size() == (!spin_ ? 0 : free_centre_ ? 6 : 3),
+              "SurfaceLoadKernel: rows of this problem's state.");
+  EnsureReference();
+  SyncFields();
+  auto u = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(adjoint.u);
+  auto on_ball = detail::MakeGridFunction(fes_zeta_);
+  on_ball->SetFromTrueDofs(adjoint.zeta);
+  auto on_body = detail::MakeGridFunction(fes_zeta_body_.get());
+  ocean_injection_->MultTranspose(*on_ball, *on_body);
+  // A mass on the surface wherever it is put; drawn from the water where
+  // the water's mass changes by what the load takes.
+  return std::make_unique<LevelVariationCoefficient>(
+      std::move(u), std::move(on_body), adjoint.omega,
+      ocean_balance_ ? adjoint.sea : real_t{0}, applied_,
+      spin_ ? spin_psi_.get() : nullptr, map_.get(), nullptr);
+}
+
+real_t QuasiStaticSelfGravitatingProblem::SurfaceLoadDerivative(
+    const StateRows& adjoint, Coefficient& change) {
+  auto kernel = SurfaceLoadKernel(adjoint);
   ProductCoefficient weighted(*kernel, change);
   return OceanIntegral(weighted);
 }

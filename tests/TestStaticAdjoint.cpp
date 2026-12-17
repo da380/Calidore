@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "GravitatingHistoryTestCommon.hpp"
+#include "NonlinearTestCommon.hpp"
 #include "TestCommon.hpp"
 
 /*
@@ -340,4 +341,124 @@ TEST(StaticAdjoint, TheKernelOfAModulusIsTheResidualsDerivative) {
     EXPECT_NEAR(by_kernel, by_residual, 1e-7 * std::abs(by_residual));
     EXPECT_GT(std::abs(by_kernel), 0.0);
   }
+}
+
+// The clamped class (QuasiStaticClampedProblem::SolveTangent(),
+// LawKernel()): a square clamped below and pulled above, with a law of
+// third order in the strain. The objective is the displacement of the
+// top against a weight. Its derivative in the shear modulus about a
+// place, by the adjoint displacement with the law's kernel and with
+// differences of the residual, and in the traction's size; each against
+// the objective at states found again.
+TEST(StaticAdjoint, TheClampedClass) {
+  using nonlinear_test::MakeBody;
+  using nonlinear_test::Marker;
+  using nonlinear_test::TopAttribute;
+  using nonlinear_test::TopTraction;
+  const int dim = 2;
+  Mesh mesh = MakeBody(dim, 0, 4);
+  H1_FECollection fec(2, dim);
+  FiniteElementSpace fes(&mesh, &fec, dim);
+  const auto about = [](const Vector& x) {
+    const real_t dx = x(0) - 0.5, dy = x(1) - 0.6;
+    return std::exp(-8.0 * (dx * dx + dy * dy));
+  };
+  real_t shift = 0.0, change = 0.0, pull = 0.05;
+  FunctionCoefficient lambda([](const Vector& x) { return 1.0 + 0.3 * x[0]; });
+  FunctionCoefficient mu([&](const Vector& x) {
+    return 0.8 + 0.2 * x[1] + shift + change * about(x);
+  });
+  IsotropicElasticTensorCoefficient C(dim, lambda, mu);
+  QuadraticMaterialLaw quadratic(dim, C);
+  ConstantCoefficient nu1(3.0), nu2(0.8), nu3(-0.5);
+  ThirdOrderIsotropicLaw law(quadratic, nu1, nu2, nu3);
+  VectorFunctionCoefficient traction(dim, [&](const Vector&, Vector& t) {
+    t = TopTraction(dim, pull);
+  });
+  const Array<int> bottom = Marker(mesh, 1), top = Marker(mesh, TopAttribute(dim));
+  const auto make = [&] {
+    auto q = std::make_unique<QuasiStaticClampedProblem>(&fes, law, bottom,
+                                                         traction, top);
+    q->Options().rel_tol = 1e-12;
+    q->Options().refresh_contraction = 0.0;
+    return q;
+  };
+  FunctionCoefficient place(about);
+  // The objective: the top's displacement against a weight.
+  VectorFunctionCoefficient weight(dim, [](const Vector& x, Vector& w) {
+    w(0) = std::sin(3.0 * x(0));
+    w(1) = 1.0 + x(0);
+  });
+  LinearForm objective(&fes);
+  objective.AddBoundaryIntegrator(new VectorBoundaryLFIntegrator(weight),
+                                  const_cast<Array<int>&>(top));
+  objective.Assemble();
+
+  auto p = make();
+  ASSERT_TRUE(p->Solve());
+  ASSERT_TRUE(p->TangentIsSymmetric());
+  const Vector u(p->Displacement());
+  const real_t J0 = p->Pair(objective, u);
+  Vector adjoint;
+  ASSERT_TRUE(p->SolveTangent(objective, adjoint));
+
+  // The residual's slope in a number, at the state held.
+  const auto slope_in = [&](real_t& number, real_t eps) {
+    const real_t held = number;
+    Vector plus, minus;
+    number = held + eps;
+    {
+      auto q = make();
+      q->Displacement() = u;
+      q->Residual(plus);
+    }
+    number = held - eps;
+    {
+      auto q = make();
+      q->Displacement() = u;
+      q->Residual(minus);
+    }
+    number = held;
+    plus -= minus;
+    plus *= 0.5 / eps;
+    return plus;
+  };
+  const auto taylor = [&](real_t& number, real_t size, real_t predicted,
+                          const char* name) {
+    const real_t held = number;
+    const real_t steps[2] = {0.04 * size, 0.02 * size};
+    real_t remainder[2], gained[2];
+    for (int k = 0; k < 2; k++) {
+      number = held + steps[k];
+      auto q = make();
+      EXPECT_TRUE(q->Solve());
+      gained[k] = q->Pair(objective, q->Displacement()) - J0;
+      remainder[k] = std::abs(gained[k] - steps[k] * predicted);
+    }
+    number = held;
+    const real_t order = std::log2(remainder[0] / remainder[1]);
+    std::cout << name << ": the adjoint's derivative " << predicted
+              << ", the change over the step " << gained[1] / steps[1]
+              << "; the remainder over the change "
+              << remainder[1] / std::abs(gained[1]) << ", its order " << order
+              << "\n";
+    EXPECT_GT(order, 1.7);
+    EXPECT_LT(order, 2.3);
+  };
+
+  // The shear modulus about a place: by the law's kernel and by the
+  // residual's differences, which agree; and against states found again.
+  QuadratureFunction kernel;
+  p->LawKernel(
+      adjoint, [&](real_t h) { shift = h; }, 1e-4, kernel);
+  const real_t by_kernel = p->LawIntegral(kernel, place);
+  const real_t by_residual = -p->Pair(slope_in(change, 1e-6), adjoint);
+  std::cout << "the objective " << J0 << "; in the shear modulus about a "
+            << "place: by the kernel " << by_kernel
+            << ", by the residual's differences " << by_residual << "\n";
+  EXPECT_NEAR(by_kernel, by_residual, 1e-6 * std::abs(by_residual));
+  taylor(change, 1.0, by_kernel, "the shear modulus about a place");
+  // The traction's size.
+  taylor(pull, 0.05, -p->Pair(slope_in(pull, 1e-7), adjoint),
+         "the traction's size");
 }

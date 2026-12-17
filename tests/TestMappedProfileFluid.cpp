@@ -1923,8 +1923,9 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
   }
 }
 
-// The kernel of the ice (IceKernel(), IceDerivative()) and of the mass
-// added to ice and water (AddedMassDerivative()). A kernel is minus the
+// The kernel of the ice (IceKernel(), IceDerivative()), of the mass
+// added to ice and water (AddedMassDerivative()) and of a surface load
+// (SurfaceLoadKernel()). A kernel is minus the
 // rows it is given paired with the residual's derivative in its
 // coefficient, whatever the rows and the state: so it is held, with no
 // solve, to differences of the residual in the ice and in the mass, on
@@ -2062,6 +2063,60 @@ TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
             << "differences " << mass_by_residual << "\n";
   EXPECT_NEAR(mass_by_kernel, mass_by_residual,
               1e-7 * std::abs(mass_by_residual));
+
+  // The same ice as a surface load whose mass the ocean gives
+  // (SetSurfaceLoad(), SurfaceLoadKernel()): a mass wherever it is put,
+  // over the sea as on the land.
+  {
+    real_t more_load = 0.0;
+    FunctionCoefficient load([&](const Vector& x) {
+      const real_t m =
+          std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+      return 0.02 * m * m + (0.004 + more_load) * change_at(x);
+    });
+    const auto make_loaded = [&] {
+      auto q = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+          &b.fes_u, &b.fes_zeta, &b.fes_c, *p.E, spinning.law, *spinning.s.rho,
+          kG, DtNDegree(3), &p.map);
+      q->SetRotation(p.spec.AngularVelocity(3));
+      q->SetProfileFluid({{b.core, &spinning.s.profile}},
+                         spinning.s.potential->Potential());
+      q->SetSurfaceLoad(load, b.surface);
+      q->SetOcean(depth, gravity, 0.4, b.surface);
+      return q;
+    };
+    auto loaded = make_loaded();
+    loaded->SetState(state);
+    const real_t load_by_kernel = loaded->SurfaceLoadDerivative(along, change);
+    Rows plus, minus;
+    const real_t eps = 1e-7;
+    more_load = eps;
+    {
+      auto q = make_loaded();
+      q->SetState(state);
+      q->Residual(plus);
+    }
+    more_load = -eps;
+    {
+      auto q = make_loaded();
+      q->SetState(state);
+      q->Residual(minus);
+    }
+    more_load = 0.0;
+    plus.u -= minus.u;
+    plus.zeta -= minus.zeta;
+    plus.gamma -= minus.gamma;
+    plus.omega -= minus.omega;
+    plus.sea -= minus.sea;
+    const real_t load_by_residual = -loaded->Pair(along, plus) / (2.0 * eps);
+    std::cout << "the surface load: by the kernel " << load_by_kernel
+              << ", by the residual's differences " << load_by_residual
+              << " (apart by "
+              << std::abs(load_by_kernel / load_by_residual - 1.0) << ")\n";
+    // (To the difference of the two rules the load is integrated on.)
+    EXPECT_NEAR(load_by_kernel, load_by_residual,
+                2e-3 * std::abs(load_by_residual));
+  }
 }
 
 // The static adjoint with everything on: the mapped body with a fluid
