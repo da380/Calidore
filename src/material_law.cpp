@@ -116,6 +116,32 @@ int MaterialLaw::EvaluateAtPoints(const QuadratureFunction& strain,
   return 0;
 }
 
+void MaterialLaw::TangentDerivative(ElementTransformation& T,
+                                    const IntegrationPoint& ip, const Vector& e,
+                                    const Vector& direction,
+                                    DenseMatrix& derivative) {
+  derivative.SetSize(size_);
+  derivative = 0.0;
+  const auto along = direction.Norml2();
+  if (!(along > 0.0)) {
+    return;
+  }
+  // The strain moved either way along the unit direction.
+  const auto h = 1e-5 * (1.0 + e.Norml2());
+  auto moved = Vector(size_);
+  auto minus = DenseMatrix();
+  moved = e;
+  moved.Add(h / along, direction);
+  T.SetIntPoint(&ip);
+  Evaluate(T, ip, moved, nullptr, &derivative);
+  moved = e;
+  moved.Add(-h / along, direction);
+  T.SetIntPoint(&ip);
+  Evaluate(T, ip, moved, nullptr, &minus);
+  derivative -= minus;
+  derivative *= 0.5 * along / h;
+}
+
 QuadraticMaterialLaw::QuadraticMaterialLaw(int dim, MatrixCoefficient& Xi,
                                            MatrixCoefficient* T0)
     : MaterialLaw(dim), Xi_(&Xi), T0_(T0) {
@@ -147,6 +173,14 @@ real_t QuadraticMaterialLaw::Evaluate(ElementTransformation& T,
     *tangent = Xi_q_;
   }
   return energy;
+}
+
+void QuadraticMaterialLaw::TangentDerivative(ElementTransformation&,
+                                             const IntegrationPoint&,
+                                             const Vector&, const Vector&,
+                                             DenseMatrix& derivative) {
+  derivative.SetSize(StrainSize());
+  derivative = 0.0;
 }
 
 ThirdOrderIsotropicLaw::ThirdOrderIsotropicLaw(MaterialLaw& base,
@@ -187,38 +221,62 @@ real_t ThirdOrderIsotropicLaw::Evaluate(ElementTransformation& T,
     *S += column_;
   }
   if (tangent) {
-    // On a symmetric H: nu1 j1 tr(H) 1
-    //   + nu2 (2 tr(E H) 1 + 2 tr(H) E + 2 j1 H) + 4 nu3 (E H + H E),
-    // column by column on the Mandel basis.
-    const auto size = StrainSize();
-    unit_.SetSize(size);
-    D_.SetSize(dim);
-    for (auto a = 0; a < size; a++) {
-      unit_ = 0.0;
-      unit_[a] = 1.0;
-      MandelToMatrix(dim, unit_, H_);
-      const auto trH = H_.Trace();
-      auto trEH = real_t{0};
-      for (auto i = 0; i < dim; i++) {
-        for (auto j = 0; j < dim; j++) {
-          trEH += E_(i, j) * H_(j, i);
-        }
-      }
-      mfem::Mult(E_, H_, D_);
-      D_.Symmetrize();
-      D_ *= 8.0 * nu3;
-      D_.Add(2.0 * nu2 * trH, E_);
-      D_.Add(2.0 * nu2 * j1, H_);
-      for (auto i = 0; i < dim; i++) {
-        D_(i, i) += nu1 * j1 * trH + 2.0 * nu2 * trEH;
-      }
-      MatrixToMandel(D_, column_);
-      for (auto b = 0; b < size; b++) {
-        (*tangent)(b, a) += column_[b];
-      }
-    }
+    AddTangent(nu1, nu2, nu3, e, *tangent);
   }
   return energy;
+}
+
+void ThirdOrderIsotropicLaw::AddTangent(real_t nu1, real_t nu2, real_t nu3,
+                                        const Vector& e, DenseMatrix& tangent) {
+  // On a symmetric H: nu1 j1 tr(H) 1
+  //   + nu2 (2 tr(E H) 1 + 2 tr(H) E + 2 j1 H) + 4 nu3 (E H + H E),
+  // column by column on the Mandel basis. It is linear in E.
+  const auto dim = SpaceDim();
+  const auto size = StrainSize();
+  MandelToMatrix(dim, e, E_);
+  const auto j1 = E_.Trace();
+  unit_.SetSize(size);
+  D_.SetSize(dim);
+  for (auto a = 0; a < size; a++) {
+    unit_ = 0.0;
+    unit_[a] = 1.0;
+    MandelToMatrix(dim, unit_, H_);
+    const auto trH = H_.Trace();
+    auto trEH = real_t{0};
+    for (auto i = 0; i < dim; i++) {
+      for (auto j = 0; j < dim; j++) {
+        trEH += E_(i, j) * H_(j, i);
+      }
+    }
+    mfem::Mult(E_, H_, D_);
+    D_.Symmetrize();
+    D_ *= 8.0 * nu3;
+    D_.Add(2.0 * nu2 * trH, E_);
+    D_.Add(2.0 * nu2 * j1, H_);
+    for (auto i = 0; i < dim; i++) {
+      D_(i, i) += nu1 * j1 * trH + 2.0 * nu2 * trEH;
+    }
+    MatrixToMandel(D_, column_);
+    for (auto b = 0; b < size; b++) {
+      tangent(b, a) += column_[b];
+    }
+  }
+}
+
+void ThirdOrderIsotropicLaw::TangentDerivative(ElementTransformation& T,
+                                               const IntegrationPoint& ip,
+                                               const Vector& e,
+                                               const Vector& direction,
+                                               DenseMatrix& derivative) {
+  derivative.SetSize(StrainSize());
+  derivative = 0.0;
+  if (base_->TangentDependsOnStrain()) {
+    base_->TangentDerivative(T, ip, e, direction, derivative);
+  }
+  T.SetIntPoint(&ip);
+  const auto nu1 = nu_[0]->Eval(T, ip), nu2 = nu_[1]->Eval(T, ip),
+             nu3 = nu_[2]->Eval(T, ip);
+  AddTangent(nu1, nu2, nu3, direction, derivative);
 }
 
 MappedMaterialLaw::MappedMaterialLaw(MaterialLaw& law,
@@ -278,6 +336,28 @@ real_t MappedMaterialLaw::Evaluate(ElementTransformation& T,
     *tangent *= J;
   }
   return J * energy;
+}
+
+void MappedMaterialLaw::TangentDerivative(ElementTransformation& T,
+                                          const IntegrationPoint& ip,
+                                          const Vector& e,
+                                          const Vector& direction,
+                                          DenseMatrix& derivative) {
+  // C^ = J Q^T C(Q e^ + e0) Q, so along d^ it is J Q^T C'[Q d^] Q.
+  const auto size = StrainSize();
+  const auto J = Congruence(T, ip);
+  e_.SetSize(size);
+  Q_.Mult(e, e_);
+  e_ += e0_;
+  d_.SetSize(size);
+  Q_.Mult(direction, d_);
+  T.SetIntPoint(&ip);
+  law_->TangentDerivative(T, ip, e_, d_, D_);
+  QtD_.SetSize(size);
+  MultAtB(Q_, D_, QtD_);
+  derivative.SetSize(size);
+  Mult(QtD_, Q_, derivative);
+  derivative *= J;
 }
 
 int MappedMaterialLaw::EvaluateAtPoints(const QuadratureFunction& strain,

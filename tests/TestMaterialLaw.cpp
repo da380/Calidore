@@ -142,6 +142,80 @@ TEST_P(MaterialLawTest, StressAndTangentAreDerivatives) {
   }
 }
 
+// The tangent's derivative along a strain (the third derivative of an
+// energy on a direction): a law's own against differences of its
+// tangent, which is the default the base class has; nothing for the
+// quadratic law; symmetric in the direction and what it is put on.
+TEST_P(MaterialLawTest, TheTangentsDerivativeAlongAStrain) {
+  const auto dim = GetParam();
+  auto point = Point(dim);
+  auto material = Material(dim);
+  const auto e = Strain(dim);
+  const auto n = material.quadratic.StrainSize();
+  auto d1 = Vector(n), d2 = Vector(n);
+  for (auto a = 0; a < n; a++) {
+    d1[a] = 0.7 * std::cos(2.0 + 1.3 * a);
+    d2[a] = 0.4 * std::sin(0.5 + 2.1 * a);
+  }
+  auto equilibrium = CallableDiffeomorphism(
+      dim,
+      [](const Vector& x, Vector& y) {
+        y = x;
+        y[0] += 0.2 * x[x.Size() - 1];
+        y *= 1.1;
+      },
+      [dim](const Vector&, DenseMatrix& F) {
+        F = 0.0;
+        for (auto i = 0; i < dim; i++) {
+          F(i, i) = 1.1;
+        }
+        F(0, dim - 1) += 0.22;
+      });
+  auto mapped = MappedMaterialLaw(material.cubic, equilibrium);
+  auto mapped_quadratic = MappedMaterialLaw(material.quadratic, equilibrium);
+
+  EXPECT_FALSE(material.quadratic.TangentDependsOnStrain());
+  EXPECT_FALSE(mapped_quadratic.TangentDependsOnStrain());
+  EXPECT_TRUE(material.cubic.TangentDependsOnStrain());
+  EXPECT_TRUE(mapped.TangentDependsOnStrain());
+  auto none = DenseMatrix();
+  material.quadratic.TangentDerivative(*point.T, point.ip, e, d1, none);
+  EXPECT_EQ(none.Height(), n);
+  EXPECT_EQ(none.MaxMaxNorm(), 0.0);
+  // (The quadratic law's by differences is nothing to rounding.)
+  material.quadratic.MaterialLaw::TangentDerivative(*point.T, point.ip, e, d1,
+                                                    none);
+  EXPECT_LT(none.MaxMaxNorm(), 1e-9);
+
+  for (MaterialLaw* law : {static_cast<MaterialLaw*>(&material.cubic),
+                           static_cast<MaterialLaw*>(&mapped)}) {
+    auto own = DenseMatrix(), by_differences = DenseMatrix();
+    law->TangentDerivative(*point.T, point.ip, e, d1, own);
+    law->MaterialLaw::TangentDerivative(*point.T, point.ip, e, d1,
+                                        by_differences);
+    const auto size = own.MaxMaxNorm();
+    EXPECT_GT(size, 0.1);
+    by_differences -= own;
+    std::cout << "dimension " << dim
+              << ": the law's own derivative of its tangent and the "
+                 "differences of its tangent apart by "
+              << by_differences.MaxMaxNorm() / size << " of its size\n";
+    EXPECT_LT(by_differences.MaxMaxNorm(), 1e-8 * size);
+    // Symmetric as a matrix, and in the direction and a vector it is on.
+    auto transposed = own;
+    transposed.Transpose();
+    transposed -= own;
+    EXPECT_LT(transposed.MaxMaxNorm(), 1e-13 * size);
+    auto other = DenseMatrix();
+    law->TangentDerivative(*point.T, point.ip, e, d2, other);
+    auto on_second = Vector(n), on_first = Vector(n);
+    own.Mult(d2, on_second);
+    other.Mult(d1, on_first);
+    on_first -= on_second;
+    EXPECT_LT(on_first.Normlinf(), 1e-13 * size);
+  }
+}
+
 // The mapped law is the law at the strain from equilibrium, per unit
 // volume of the mesh: with F^ the gradient from the mesh and F_e the
 // equilibrium's, J_e W(E(F^ F_e^-1)); and at F^ = F_e its first

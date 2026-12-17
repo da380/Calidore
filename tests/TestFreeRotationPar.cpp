@@ -118,6 +118,8 @@ struct Found {
   // size by the adjoint state and by the state's derivative.
   bool adjoint_solved = false, tangent_solved = false;
   real_t sea_rise = 0.0, by_adjoint = 0.0, by_tangent = 0.0;
+  real_t third = 0.0;
+  bool state_kept = false;
 };
 
 Found Run(MPI_Comm comm) {
@@ -282,6 +284,23 @@ Found Run(MPI_Comm comm) {
     Rows derivative;
     found.tangent_solved = problem.SolveTangent(slope, derivative);
     found.by_tangent = problem.Pair(measured, derivative) / (2.0 * eps);
+
+    // The tangent's derivative along the state's derivative on the
+    // adjoint state, paired with the state's derivative: the third
+    // variation on the three, with every border in it; the elastic
+    // terms by their own third variation and the rest by differences of
+    // the tangent, so that both are gone through. (The two routes are
+    // held together in TestStaticSecondOrder.)
+    Rows third;
+    ThirdVariationOptions how;
+    how.method = ThirdVariationOptions::Method::Exact;
+    problem.TangentDerivative(derivative, adjoint, third, how);
+    found.third = problem.Pair(third, derivative);
+    Rows after;
+    problem.GetState(after);
+    after.u -= state.u;
+    after.zeta -= state.zeta;
+    found.state_kept = after.u.Normlinf() == 0.0 && after.zeta.Normlinf() == 0.0;
   }
   return found;
 }
@@ -343,6 +362,16 @@ int main(int argc, char* argv[]) {
         "derivative");
   Check(RelErr(together.by_adjoint, alone.by_adjoint), 1e-5,
         "its derivative in the ice's size: against the serial problem's");
+  Check(together.state_kept && alone.state_kept ? 0.0 : 1.0, 0.0,
+        "the tangent's derivative leaves the state as it was");
+  Check(RelErr(together.third, alone.third), 1e-5,
+        "the tangent's derivative on three: against the serial problem's");
+  Check(std::abs(together.third) > 0.0 ? 0.0 : 1.0, 0.0,
+        "the tangent's derivative on three: not nothing");
+  if (Mpi::Root()) {
+    std::cout << "the tangent's derivative on three: " << together.third
+              << "; the serial problem's " << alone.third << "\n";
+  }
   if (Mpi::Root()) {
     std::cout << "the sea's rise over the patch " << together.sea_rise
               << "; its derivative in the ice's size, by the adjoint "

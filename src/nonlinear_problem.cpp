@@ -99,6 +99,180 @@ void KernelOfTheLaw(MaterialLaw& about_mesh, Diffeomorphism& map,
   }
 }
 
+// The variations of the first Piola-Kirchhoff stress about the mesh,
+// P = F S(E), at the deformation of a mapping, along displacements whose
+// gradients are A and B, with e_X = sym(F^T X) and C the law's tangent:
+//   first   A S + F (C e_A),
+//   second  A (C e_B) + B (C e_A) + F (C sym(A^T B)) + F ((C'[e_B]) e_A),
+// C' the tangent's derivative along a strain: the law's own, or by
+// differences of the law's tangent. On the gradient of a test function,
+// the first is the tangent on a field and the second the tangent's
+// derivative along one field on another: the elastic part of the third
+// variation, exactly.
+class StressVariationCoefficient : public MatrixCoefficient {
+ public:
+  StressVariationCoefficient(MaterialLaw& law, Diffeomorphism& map,
+                             const GridFunction& a,
+                             const GridFunction* b = nullptr,
+                             bool law_by_differences = false)
+      : MatrixCoefficient(law.SpaceDim()),
+        law_(&law),
+        map_(&map),
+        a_(&a),
+        b_(b),
+        law_by_differences_(law_by_differences) {}
+
+  void Eval(DenseMatrix& P, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    const auto dim = law_->SpaceDim();
+    T.SetIntPoint(&ip);
+    map_->EvalGradient(F_, T, ip);
+    GreenStrain(F_, e_);
+    T.SetIntPoint(&ip);
+    law_->Evaluate(T, ip, e_, b_ ? nullptr : &s_, &C_);
+    T.SetIntPoint(&ip);
+    a_->GetVectorGradient(T, A_);
+    FtA_.SetSize(dim);
+    MultAtB(F_, A_, FtA_);
+    MatrixToMandel(FtA_, ea_);
+    cea_.SetSize(ea_.Size());
+    C_.Mult(ea_, cea_);
+    P.SetSize(dim);
+    if (!b_) {
+      // A S + F (C e_A).
+      MandelToMatrix(dim, s_, S_);
+      mfem::Mult(A_, S_, P);
+      MandelToMatrix(dim, cea_, S_);
+      AddMult(F_, S_, P);
+      return;
+    }
+    T.SetIntPoint(&ip);
+    b_->GetVectorGradient(T, B_);
+    MultAtB(F_, B_, FtA_);
+    MatrixToMandel(FtA_, eb_);
+    ceb_.SetSize(eb_.Size());
+    C_.Mult(eb_, ceb_);
+    // A (C e_B) + B (C e_A).
+    MandelToMatrix(dim, ceb_, S_);
+    mfem::Mult(A_, S_, P);
+    MandelToMatrix(dim, cea_, S_);
+    AddMult(B_, S_, P);
+    // F (C sym(A^T B) + C'[e_B] e_A).
+    MultAtB(A_, B_, FtA_);
+    MatrixToMandel(FtA_, eab_);
+    C_.Mult(eab_, cea_);
+    if (law_->TangentDependsOnStrain()) {
+      T.SetIntPoint(&ip);
+      if (law_by_differences_) {
+        law_->MaterialLaw::TangentDerivative(T, ip, e_, eb_, dC_);
+      } else {
+        law_->TangentDerivative(T, ip, e_, eb_, dC_);
+      }
+      dC_.AddMult(ea_, cea_);
+    }
+    MandelToMatrix(dim, cea_, S_);
+    AddMult(F_, S_, P);
+    T.SetIntPoint(&ip);
+  }
+
+ private:
+  MaterialLaw* law_;
+  Diffeomorphism* map_;
+  const GridFunction* a_;
+  const GridFunction* b_;
+  bool law_by_differences_;
+  DenseMatrix F_, A_, B_, FtA_, C_, dC_, S_;
+  Vector e_, s_, ea_, eb_, eab_, cea_, ceb_;
+};
+
+// The slope (order 1) or the second derivative (order 2) of a matrix at
+// a point in a coefficient of a law that the caller moves uniformly, by
+// central differences; times a weight where one is given.
+class SlopeInCoefficient : public MatrixCoefficient {
+ public:
+  SlopeInCoefficient(MatrixCoefficient& inner,
+                     const std::function<void(real_t)>& move, real_t step,
+                     int order = 1, Coefficient* weight = nullptr)
+      : MatrixCoefficient(inner.GetHeight(), inner.GetWidth()),
+        inner_(&inner),
+        move_(&move),
+        step_(step),
+        order_(order),
+        weight_(weight) {}
+
+  void Eval(DenseMatrix& M, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    (*move_)(step_);
+    T.SetIntPoint(&ip);
+    inner_->Eval(M, T, ip);
+    (*move_)(-step_);
+    T.SetIntPoint(&ip);
+    inner_->Eval(minus_, T, ip);
+    (*move_)(0.0);
+    if (order_ == 1) {
+      M -= minus_;
+      M *= 0.5 / step_;
+    } else {
+      M += minus_;
+      T.SetIntPoint(&ip);
+      inner_->Eval(minus_, T, ip);
+      M.Add(-2.0, minus_);
+      M *= 1.0 / (step_ * step_);
+    }
+    if (weight_) {
+      T.SetIntPoint(&ip);
+      M *= weight_->Eval(T, ip);
+    }
+    T.SetIntPoint(&ip);
+  }
+
+ private:
+  MatrixCoefficient* inner_;
+  const std::function<void(real_t)>* move_;
+  real_t step_;
+  int order_;
+  Coefficient* weight_;
+  DenseMatrix minus_;
+};
+
+// At the points of a rule: minus a matrix on the gradient of a field.
+void MinusOnGradientAtPoints(QuadratureSpace& space, FiniteElementSpace& fes,
+                             MatrixCoefficient& matrix,
+                             const GridFunction& field,
+                             QuadratureFunction& out) {
+  out.SetSpace(&space, 1);
+  auto* mesh = fes.GetMesh();
+  auto gradient = DenseMatrix(), M = DenseMatrix();
+  auto point = 0;
+  for (auto element = 0; element < mesh->GetNE(); element++) {
+    auto* T = mesh->GetElementTransformation(element);
+    const auto& rule = space.GetIntRule(element);
+    for (auto q = 0; q < rule.GetNPoints(); q++, point++) {
+      const auto& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      matrix.Eval(M, *T, ip);
+      T->SetIntPoint(&ip);
+      field.GetVectorGradient(*T, gradient);
+      auto sum = real_t{0};
+      for (auto k = 0; k < M.Height() * M.Width(); k++) {
+        sum += M.GetData()[k] * gradient.GetData()[k];
+      }
+      out(point) = -sum;
+    }
+  }
+}
+
+// The linear form of a matrix on the gradient of a test function, on a
+// rule; on the dofs, each rank's part.
+void OnGradientForm(FiniteElementSpace& fes, MatrixCoefficient& matrix,
+                    const IntegrationRule* rule, Vector& out) {
+  auto form = detail::MakeLinearForm(&fes);
+  form->AddDomainIntegrator(
+      new DomainLFDeformationGradientIntegrator(matrix, rule));
+  form->Assemble();
+  out = *form;
+}
+
 // The integral over the mesh of a field at the points of a rule against
 // a coefficient, on that rule, summed over the ranks.
 real_t IntegralAtPoints(QuadratureSpace& space, FiniteElementSpace& fes,
@@ -127,6 +301,34 @@ real_t IntegralAtPoints(QuadratureSpace& space, FiniteElementSpace& fes,
   }
 #endif
   return sum;
+}
+
+// The diagonal of the box about a mesh, the whole mesh's.
+real_t SizeOfMesh(Mesh& mesh) {
+  auto low = Vector(), high = Vector();
+#ifdef MFEM_USE_MPI
+  if (auto* pmesh = dynamic_cast<ParMesh*>(&mesh)) {
+    pmesh->GetBoundingBox(low, high, 1);
+    high -= low;
+    return high.Norml2();
+  }
+#endif
+  mesh.GetBoundingBox(low, high, 1);
+  high -= low;
+  return high.Norml2();
+}
+
+// The greatest size of a vector's entries, over the ranks.
+real_t Greatest(const FiniteElementSpace& fes, const Vector& v) {
+  auto most = v.Size() > 0 ? v.Normlinf() : real_t{0};
+#ifdef MFEM_USE_MPI
+  if (const auto* pfes = dynamic_cast<const ParFiniteElementSpace*>(&fes)) {
+    MPI_Allreduce(MPI_IN_PLACE, &most, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX,
+                  pfes->GetComm());
+  }
+#endif
+  (void)fes;
+  return most;
 }
 
 // The pairing of a dual vector assembled as a linear form with a field.
@@ -456,6 +658,111 @@ void QuasiStaticClampedProblem::LawKernel(
 real_t QuasiStaticClampedProblem::LawIntegral(const QuadratureFunction& kernel,
                                               Coefficient& change) {
   return IntegralAtPoints(LawSpace(), *fes_, kernel, change, "LawIntegral");
+}
+
+void QuasiStaticClampedProblem::ApplyTangent(const Vector& x, Vector& y) {
+  MFEM_VERIFY(x.Size() == fes_->GetVSize(),
+              "ApplyTangent: a field on the displacement's dofs.");
+  auto field = detail::MakeGridFunction(fes_);
+  *field = x;
+  StressVariationCoefficient first(*about_mesh_, *map_, *field);
+  OnGradientForm(*fes_, first, nullptr, y);
+}
+
+void QuasiStaticClampedProblem::TangentDerivative(
+    const Vector& direction, const Vector& on, Vector& out,
+    const ThirdVariationOptions& options) {
+  MFEM_VERIFY(direction.Size() == fes_->GetVSize() &&
+                  on.Size() == direction.Size(),
+              "TangentDerivative: fields on the displacement's dofs.");
+  if (options.method == ThirdVariationOptions::Method::Exact) {
+    auto a = detail::MakeGridFunction(fes_), b = detail::MakeGridFunction(fes_);
+    *a = on;
+    *b = direction;
+    StressVariationCoefficient second(*about_mesh_, *map_, *a, b.get(),
+                                      options.law_by_differences);
+    OnGradientForm(*fes_, second, nullptr, out);
+    return;
+  }
+  // The tangent on the field at the state moved either way.
+  const auto most = Greatest(*fes_, direction);
+  out.SetSize(direction.Size());
+  out = 0.0;
+  if (!(most > 0.0)) {
+    return;
+  }
+  MFEM_VERIFY(options.step > 0.0, "TangentDerivative: a positive step.");
+  const auto h = options.step * SizeOfMesh(*fes_->GetMesh()) / most;
+  const auto kept = Vector(*u_);
+  const auto central = [&](real_t distance, Vector& slope) {
+    auto minus = Vector();
+    u_->Add(distance, direction);
+    ApplyTangent(on, slope);
+    *u_ = kept;
+    u_->Add(-distance, direction);
+    ApplyTangent(on, minus);
+    *u_ = kept;
+    slope -= minus;
+    slope *= 0.5 / distance;
+  };
+  central(h, out);
+  if (options.extrapolate) {
+    auto half = Vector();
+    central(0.5 * h, half);
+    out *= -1.0 / 3.0;
+    out.Add(4.0 / 3.0, half);
+  }
+}
+
+void QuasiStaticClampedProblem::LawKernelDerivative(
+    const Vector& adjoint, const Vector& direction,
+    const std::function<void(real_t)>& move, real_t step,
+    QuadratureFunction& kernel) {
+  MFEM_VERIFY(adjoint.Size() == fes_->GetVSize() &&
+                  direction.Size() == adjoint.Size() && step > 0.0,
+              "LawKernelDerivative: fields on the displacement's dofs, and a "
+              "positive step.");
+  auto u = detail::MakeGridFunction(fes_), d = detail::MakeGridFunction(fes_);
+  *u = adjoint;
+  *d = direction;
+  StressVariationCoefficient first(*about_mesh_, *map_, *d);
+  SlopeInCoefficient slope(first, move, step);
+  MinusOnGradientAtPoints(LawSpace(), *fes_, slope, *u, kernel);
+}
+
+void QuasiStaticClampedProblem::LawKernelCurvature(
+    const Vector& adjoint, const std::function<void(real_t)>& move, real_t step,
+    QuadratureFunction& kernel) {
+  MFEM_VERIFY(adjoint.Size() == fes_->GetVSize() && step > 0.0,
+              "LawKernelCurvature: an adjoint displacement on the "
+              "displacement's dofs, and a positive step.");
+  auto u = detail::MakeGridFunction(fes_);
+  *u = adjoint;
+  FirstPiolaKirchhoffStressCoefficient stress(*about_mesh_, *map_, base_);
+  SlopeInCoefficient second(stress, move, step, 2);
+  MinusOnGradientAtPoints(LawSpace(), *fes_, second, *u, kernel);
+}
+
+void QuasiStaticClampedProblem::LawLoad(const std::function<void(real_t)>& move,
+                                        real_t step, Coefficient& change,
+                                        Vector& out) {
+  MFEM_VERIFY(step > 0.0, "LawLoad: a positive step.");
+  FirstPiolaKirchhoffStressCoefficient stress(*about_mesh_, *map_, base_);
+  SlopeInCoefficient slope(stress, move, step, 1, &change);
+  OnGradientForm(*fes_, slope, nullptr, out);
+}
+
+void QuasiStaticClampedProblem::LawTangentLoad(
+    const Vector& on, const std::function<void(real_t)>& move, real_t step,
+    Coefficient& change, Vector& out) {
+  MFEM_VERIFY(on.Size() == fes_->GetVSize() && step > 0.0,
+              "LawTangentLoad: a field on the displacement's dofs, and a "
+              "positive step.");
+  auto field = detail::MakeGridFunction(fes_);
+  *field = on;
+  StressVariationCoefficient first(*about_mesh_, *map_, *field);
+  SlopeInCoefficient slope(first, move, step, 1, &change);
+  OnGradientForm(*fes_, slope, nullptr, out);
 }
 
 real_t QuasiStaticClampedProblem::FreeNorm(const Vector& residual) {
@@ -2821,6 +3128,226 @@ void QuasiStaticSelfGravitatingProblem::LawKernel(
 real_t QuasiStaticSelfGravitatingProblem::LawIntegral(
     const QuadratureFunction& kernel, Coefficient& change) {
   return IntegralAtPoints(LawSpace(), *fes_u_, kernel, change, "LawIntegral");
+}
+
+void QuasiStaticSelfGravitatingProblem::CheckRows(const StateRows& rows,
+                                                  const char* where) const {
+  MFEM_VERIFY(rows.u.Size() == fes_u_->GetTrueVSize() &&
+                  rows.zeta.Size() == fes_zeta_->GetTrueVSize() &&
+                  rows.gamma.Size() == (fluids_.empty() ? 0 : gamma_.Size()) &&
+                  rows.omega.Size() == (!spin_ ? 0 : free_centre_ ? 6 : 3),
+              where << ": rows of this problem's state.");
+}
+
+void QuasiStaticSelfGravitatingProblem::NoRows(StateRows& rows) const {
+  rows.u.SetSize(fes_u_->GetTrueVSize());
+  rows.u = 0.0;
+  rows.zeta.SetSize(fes_zeta_->GetTrueVSize());
+  rows.zeta = 0.0;
+  rows.gamma.SetSize(fluids_.empty() ? 0 : gamma_.Size());
+  rows.gamma = 0.0;
+  rows.omega.SetSize(!spin_ ? 0 : free_centre_ ? 6 : 3);
+  rows.omega = 0.0;
+  rows.sea = 0.0;
+}
+
+void QuasiStaticSelfGravitatingProblem::ApplyTangent(const StateRows& x,
+                                                     StateRows& y) {
+  CheckRows(x, "ApplyTangent");
+  auto& at = Tangent();
+  // The borders in the linear class's order: the fluids', the rate's
+  // and the centre's, the water's.
+  const auto nf = x.gamma.Size(), nq = x.omega.Size();
+  auto border = Vector(nf + nq + (ocean_ ? 1 : 0)), on_border = Vector();
+  for (int k = 0; k < nf; k++) {
+    border(k) = x.gamma(k);
+  }
+  for (int k = 0; k < nq; k++) {
+    border(nf + k) = x.omega(k);
+  }
+  if (ocean_) {
+    border(nf + nq) = x.sea;
+  }
+  at.ApplyBorderedOperator(x.u, x.zeta, border, y.u, y.zeta, on_border);
+  y.gamma.SetSize(nf);
+  for (int k = 0; k < nf; k++) {
+    y.gamma(k) = on_border(k);
+  }
+  y.omega.SetSize(nq);
+  for (int k = 0; k < nq; k++) {
+    y.omega(k) = on_border(nf + k);
+  }
+  y.sea = ocean_ ? on_border(nf + nq) : real_t{0};
+}
+
+void QuasiStaticSelfGravitatingProblem::ElasticVariation(
+    const StateRows& on, const StateRows* direction, bool law_by_differences,
+    Vector& out) {
+  auto a = detail::MakeGridFunction(fes_u_);
+  a->SetFromTrueDofs(on.u);
+  auto b = std::unique_ptr<GridFunction>();
+  if (direction) {
+    b = detail::MakeGridFunction(fes_u_);
+    b->SetFromTrueDofs(direction->u);
+  }
+  StressVariationCoefficient variation(*about_mesh_, *map_, *a, b.get(),
+                                       law_by_differences);
+  auto on_dofs = Vector();
+  OnGradientForm(*fes_u_, variation, rule_, on_dofs);
+  ToTrue(*fes_u_, on_dofs, out);
+}
+
+real_t QuasiStaticSelfGravitatingProblem::StepAlong(const StateRows& direction,
+                                                    real_t step) {
+  MFEM_VERIFY(step > 0.0, "TangentDerivative: a positive step.");
+  // Each row's greatest value against the state's scale in that row: the
+  // body's size, the reference potential's greatest value, the rate.
+  const auto size = SizeOfMesh(*fes_u_->GetMesh());
+  auto potential = Greatest(*fes_zeta_, *zeta0_);
+  if (!(potential > 0.0)) {
+    potential = 1.0;
+  }
+  auto ratio = std::max(Greatest(*fes_u_, direction.u) / size,
+                        Greatest(*fes_zeta_, direction.zeta) / potential);
+  if (direction.gamma.Size() > 0) {
+    ratio = std::max(ratio, direction.gamma.Normlinf() / potential);
+  }
+  for (int k = 0; k < direction.omega.Size(); k++) {
+    const auto scale = k < 3 ? Omega_.Norml2() : size;
+    ratio = std::max(ratio, std::abs(direction.omega(k)) / scale);
+  }
+  ratio = std::max(ratio, std::abs(direction.sea) / potential);
+  return ratio > 0.0 ? step / ratio : real_t{0};
+}
+
+void QuasiStaticSelfGravitatingProblem::TangentDerivative(
+    const StateRows& direction, const StateRows& on, StateRows& out,
+    const ThirdVariationOptions& options) {
+  CheckRows(direction, "TangentDerivative");
+  CheckRows(on, "TangentDerivative");
+  EnsureReference();
+  SyncFields();
+  const auto exact = options.method == ThirdVariationOptions::Method::Exact;
+  const auto h = StepAlong(direction, options.step);
+  if (!(h > 0.0)) {
+    NoRows(out);
+    return;
+  }
+  // The tangent on the rows at the state moved either way; with the
+  // exact route, less its elastic part, which is then put in exactly.
+  auto kept = StateRows(), moved = StateRows(), minus = StateRows();
+  GetState(kept);
+  const auto at = [&](real_t distance, StateRows& rows) {
+    moved = kept;
+    moved.u.Add(distance, direction.u);
+    moved.zeta.Add(distance, direction.zeta);
+    if (moved.gamma.Size() > 0) {
+      moved.gamma.Add(distance, direction.gamma);
+    }
+    if (moved.omega.Size() > 0) {
+      moved.omega.Add(distance, direction.omega);
+    }
+    moved.sea += distance * direction.sea;
+    SetState(moved);
+    ApplyTangent(on, rows);
+    if (exact) {
+      auto elastic = Vector();
+      ElasticVariation(on, nullptr, false, elastic);
+      rows.u -= elastic;
+    }
+  };
+  const auto combine = [](real_t a, StateRows& rows, real_t b,
+                          const StateRows& other) {
+    for (auto [row, with] : {std::pair<Vector*, const Vector*>{&rows.u, &other.u},
+                             {&rows.zeta, &other.zeta},
+                             {&rows.gamma, &other.gamma},
+                             {&rows.omega, &other.omega}}) {
+      if (row->Size() > 0) {
+        *row *= a;
+        row->Add(b, *with);
+      }
+    }
+    rows.sea = a * rows.sea + b * other.sea;
+  };
+  const auto central = [&](real_t distance, StateRows& slope) {
+    at(distance, slope);
+    at(-distance, minus);
+    combine(0.5 / distance, slope, -0.5 / distance, minus);
+  };
+  central(h, out);
+  if (options.extrapolate) {
+    auto half = StateRows();
+    central(0.5 * h, half);
+    combine(-1.0 / 3.0, out, 4.0 / 3.0, half);
+  }
+  SetState(kept);
+  if (exact) {
+    auto elastic = Vector();
+    ElasticVariation(on, &direction, options.law_by_differences, elastic);
+    out.u += elastic;
+  }
+}
+
+void QuasiStaticSelfGravitatingProblem::LawKernelDerivative(
+    const StateRows& adjoint, const StateRows& direction,
+    const std::function<void(real_t)>& move, real_t step,
+    QuadratureFunction& kernel) {
+  CheckRows(adjoint, "LawKernelDerivative");
+  CheckRows(direction, "LawKernelDerivative");
+  MFEM_VERIFY(step > 0.0, "LawKernelDerivative: a positive step.");
+  EnsureReference();
+  SyncFields();
+  auto u = detail::MakeGridFunction(fes_u_), d = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(adjoint.u);
+  d->SetFromTrueDofs(direction.u);
+  StressVariationCoefficient first(*about_mesh_, *map_, *d);
+  SlopeInCoefficient slope(first, move, step);
+  MinusOnGradientAtPoints(LawSpace(), *fes_u_, slope, *u, kernel);
+}
+
+void QuasiStaticSelfGravitatingProblem::LawKernelCurvature(
+    const StateRows& adjoint, const std::function<void(real_t)>& move,
+    real_t step, QuadratureFunction& kernel) {
+  CheckRows(adjoint, "LawKernelCurvature");
+  MFEM_VERIFY(step > 0.0, "LawKernelCurvature: a positive step.");
+  EnsureReference();
+  SyncFields();
+  auto u = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(adjoint.u);
+  FirstPiolaKirchhoffStressCoefficient stress(*about_mesh_, *map_, law_base_);
+  SlopeInCoefficient second(stress, move, step, 2);
+  MinusOnGradientAtPoints(LawSpace(), *fes_u_, second, *u, kernel);
+}
+
+void QuasiStaticSelfGravitatingProblem::LawLoad(
+    const std::function<void(real_t)>& move, real_t step, Coefficient& change,
+    StateRows& out) {
+  MFEM_VERIFY(step > 0.0, "LawLoad: a positive step.");
+  EnsureReference();
+  SyncFields();
+  NoRows(out);
+  FirstPiolaKirchhoffStressCoefficient stress(*about_mesh_, *map_, law_base_);
+  SlopeInCoefficient slope(stress, move, step, 1, &change);
+  auto on_dofs = Vector();
+  OnGradientForm(*fes_u_, slope, rule_, on_dofs);
+  ToTrue(*fes_u_, on_dofs, out.u);
+}
+
+void QuasiStaticSelfGravitatingProblem::LawTangentLoad(
+    const StateRows& on, const std::function<void(real_t)>& move, real_t step,
+    Coefficient& change, StateRows& out) {
+  CheckRows(on, "LawTangentLoad");
+  MFEM_VERIFY(step > 0.0, "LawTangentLoad: a positive step.");
+  EnsureReference();
+  SyncFields();
+  NoRows(out);
+  auto field = detail::MakeGridFunction(fes_u_);
+  field->SetFromTrueDofs(on.u);
+  StressVariationCoefficient first(*about_mesh_, *map_, *field);
+  SlopeInCoefficient slope(first, move, step, 1, &change);
+  auto on_dofs = Vector();
+  OnGradientForm(*fes_u_, slope, rule_, on_dofs);
+  ToTrue(*fes_u_, on_dofs, out.u);
 }
 
 real_t QuasiStaticSelfGravitatingProblem::SurfaceIntegral(Coefficient& density) {

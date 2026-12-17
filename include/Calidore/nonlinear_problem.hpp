@@ -100,6 +100,47 @@ struct NewtonOptions {
 };
 
 /**
+ * @brief How the derivative of a tangent along a direction of the state
+ * is made (TangentDerivative() of the nonlinear classes): the third
+ * variation of the functional, which the second order of a derivative
+ * asks for.
+ */
+struct ThirdVariationOptions {
+  enum class Method {
+    /** By central differences of the exact tangent: the tangent made at
+     * the state moved either way along the direction, on the field. It
+     * covers every term a class has. Its error falls as the square of
+     * the step until rounding, which grows as the step falls, has it: on
+     * the tests' disc with a fluid core, 2.6e-4 of the derivative's size
+     * at a step of 1e-3, 2.6e-8 at 1e-5, 1.7e-9 at 1e-6 and 1.8e-8 at
+     * 1e-7, where rounding has taken over. */
+    Differences,
+    /** By the third variation itself, for the terms whose own is
+     * written, and those only: the elastic terms (the law's and the
+     * strain's), which is the whole of the clamped class. On the
+     * self-gravitating class the other terms (the gravity's, the
+     * fluids', an applied potential's and the rate's, the ocean's) are
+     * by differences of their part of the tangent still. */
+    Exact
+  };
+  Method method = Method::Differences;
+  /** Of the differences: the state is moved either way by the direction
+   * scaled so that its greatest value is this part of the state's scale
+   * (the body's size for a displacement; for the other rows, the
+   * reference potential's greatest value, the rate). */
+  mfem::real_t step = 1e-5;
+  /** Of the differences: Richardson's extrapolation, the differences at
+   * the step and at half of it combined to the fourth order of the
+   * step, for four tangents where two were. With it a step of 1e-3 or
+   * 1e-4 does (on that disc, from 1e-3, 1.6e-8). */
+  bool extrapolate = false;
+  /** With Method::Exact: the law's tangent's derivative by differences
+   * of its tangent (MaterialLaw::TangentDerivative() as the base class
+   * has it) where the law has its own. */
+  bool law_by_differences = false;
+};
+
+/**
  * @brief What an evolution in time asks of a static problem at finite
  * strain whose law holds a history (a StageLaw): the solve from the
  * state, the loads at a time, and the law's points.
@@ -315,6 +356,41 @@ class QuasiStaticClampedProblem : public QuasiStaticProblem {
    * against a change. */
   mfem::real_t LawIntegral(const mfem::QuadratureFunction& kernel,
                            mfem::Coefficient& change);
+
+  /** @brief The tangent at the state on a field: the residual's
+   * derivative along it, on the displacement's dofs as Residual() gives
+   * the residual (the clamped part is not taken out). No matrix is
+   * made. */
+  void ApplyTangent(const mfem::Vector& x, mfem::Vector& y);
+  /** @brief The derivative of the tangent along a direction of the
+   * displacement, on a field: the third variation of the functional on
+   * the two, a dual on the displacement's dofs. Symmetric in the two and
+   * in what it is paired with, for a law with an energy. As
+   * QuasiStaticSelfGravitatingProblem::TangentDerivative(); here the
+   * exact route is the whole of it. */
+  void TangentDerivative(const mfem::Vector& direction, const mfem::Vector& on,
+                         mfem::Vector& out,
+                         const ThirdVariationOptions& options = {});
+  /** @brief The derivative of LawKernel() along a direction of the
+   * displacement; as QuasiStaticSelfGravitatingProblem's. */
+  void LawKernelDerivative(const mfem::Vector& adjoint,
+                           const mfem::Vector& direction,
+                           const std::function<void(mfem::real_t)>& move,
+                           mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /** @brief The derivative of LawKernel() in the coefficient itself. */
+  void LawKernelCurvature(const mfem::Vector& adjoint,
+                          const std::function<void(mfem::real_t)>& move,
+                          mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /** @brief The residual's derivative along a change of a coefficient of
+   * the law, on the displacement's dofs. */
+  void LawLoad(const std::function<void(mfem::real_t)>& move, mfem::real_t step,
+               mfem::Coefficient& change, mfem::Vector& out);
+  /** @brief The derivative along a change of a coefficient of the law of
+   * the tangent on a field. */
+  void LawTangentLoad(const mfem::Vector& on,
+                      const std::function<void(mfem::real_t)>& move,
+                      mfem::real_t step, mfem::Coefficient& change,
+                      mfem::Vector& out);
 
   /** @brief Solve from the current displacement. Returns false if the
    * iteration did not meet its tolerance or a linear solve failed. */
@@ -1052,6 +1128,85 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
                            mfem::Coefficient& change);
 
   /**
+   * @brief The tangent at the state on rows, @f$K x@f$: the residual's
+   * derivative along them, row by row, borders and all, at any state (an
+   * equilibrium or not). The tangent is made anew.
+   */
+  void ApplyTangent(const StateRows& x, StateRows& y);
+
+  /**
+   * @brief The derivative of the tangent along a direction of the state,
+   * on rows: @f$\partial_s (K x)\,\delta s@f$, the third variation of
+   * the functional on the two, as rows. For a law with an energy it is
+   * symmetric in the two, and in what it is paired with.
+   *
+   * It is what the second order of a derivative needs beside the
+   * tangent. With @f$s^\dagger@f$ the adjoint state of an objective
+   * @f$J@f$ (@f$K s^\dagger = \partial_s J@f$) and a direction
+   * @f$\delta c@f$ of a coefficient, the objective's second derivative
+   * on that direction (a Hessian on a vector) is two solves more:
+   * - the state's derivative, @f$K\,\delta s = -\partial_c r\,\delta c@f$;
+   * - the adjoint state's,
+   *   @f$K\,\delta s^\dagger = \partial_s^2 J\,\delta s
+   *   - \partial_s(K s^\dagger)\,\delta s
+   *   - \partial_c(K s^\dagger)\,\delta c@f$, the second term this;
+   * - and then, as a kernel, the first order's kernel with
+   *   @f$\delta s^\dagger@f$ for the adjoint state, plus the kernel's
+   *   own derivatives along @f$\delta s@f$ and @f$\delta c@f$ with
+   *   @f$s^\dagger@f$.
+   * For a coefficient of the law the pieces are LawLoad(),
+   * LawTangentLoad(), LawKernel(), LawKernelDerivative() and
+   * LawKernelCurvature().
+   *
+   * By ThirdVariationOptions::Method::Differences, the tangent made at
+   * the state moved either way: two tangents, no solve. By
+   * Method::Exact, the elastic terms by their own third variation (with
+   * the law's MaterialLaw::TangentDerivative()), the others by the same
+   * differences of their part of the tangent. At the state held, which
+   * is put back.
+   */
+  void TangentDerivative(const StateRows& direction, const StateRows& on,
+                         StateRows& out,
+                         const ThirdVariationOptions& options = {});
+
+  /**
+   * @brief The derivative of LawKernel() along a direction of the state:
+   * the kernel of the coefficient with the stress's slope taken of the
+   * stress's variation along the direction, at the law's points.
+   */
+  void LawKernelDerivative(const StateRows& adjoint, const StateRows& direction,
+                           const std::function<void(mfem::real_t)>& move,
+                           mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /**
+   * @brief The derivative of LawKernel() in the coefficient itself: the
+   * objective's second derivative along changes @f$\delta c@f$,
+   * @f$\delta c'@f$ of the coefficient at the state held has
+   * @f$\int K_2\,\delta c\,\delta c'\,dV@f$ of it. By second
+   * differences of the law with the coefficient moved; nothing, to
+   * rounding over the square of the step, for a law that is linear in
+   * the coefficient.
+   */
+  void LawKernelCurvature(const StateRows& adjoint,
+                          const std::function<void(mfem::real_t)>& move,
+                          mfem::real_t step, mfem::QuadratureFunction& kernel);
+  /**
+   * @brief The residual's derivative along a change of a coefficient of
+   * the law, @f$\partial_c r\,\delta c@f$, as rows (the displacement's
+   * alone has any of it); the coefficient moved as for LawKernel().
+   * Minus it is the load of the state's derivative (SolveTangent()).
+   */
+  void LawLoad(const std::function<void(mfem::real_t)>& move, mfem::real_t step,
+               mfem::Coefficient& change, StateRows& out);
+  /**
+   * @brief The derivative along a change of a coefficient of the law of
+   * the tangent on rows, @f$\partial_c(K x)\,\delta c@f$, as rows.
+   */
+  void LawTangentLoad(const StateRows& on,
+                      const std::function<void(mfem::real_t)>& move,
+                      mfem::real_t step, mfem::Coefficient& change,
+                      StateRows& out);
+
+  /**
    * @brief The kernel of the ice (SetIce()'s ice as it is now, a mass on
    * a unit of area), from an adjoint state: the derivative of the
    * adjoint's objective along a change @f$\delta\sigma_i@f$ of the ice
@@ -1334,6 +1489,16 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
                    mfem::Vector* momentum);
   void PartMarker(const mfem::Array<int>& solid_attributes,
                   mfem::Array<int>& marker, const char* where);
+  // Rows of this problem's state, or an abort; and rows of nothing.
+  void CheckRows(const StateRows& rows, const char* where) const;
+  void NoRows(StateRows& rows) const;
+  // The elastic terms' variation at the state, on the displacement's
+  // true dofs: the tangent's elastic part on rows, or with a direction
+  // its derivative along it.
+  void ElasticVariation(const StateRows& on, const StateRows* direction,
+                        bool law_by_differences, mfem::Vector& out);
+  // The distance to move the state along a direction for differences.
+  mfem::real_t StepAlong(const StateRows& direction, mfem::real_t step);
   struct ExteriorHarmonics;
   std::unique_ptr<ExteriorHarmonics> exterior_;
   ExteriorHarmonics& Exterior();

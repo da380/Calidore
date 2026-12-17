@@ -109,6 +109,38 @@ class MaterialLaw {
                                mfem::QuadratureFunction* tangent);
 
   /**
+   * @brief The derivative of the tangent of Evaluate() along a direction
+   * of the strain: the Mandel matrix
+   * @f$\partial^2\mathbf S/\partial\mathbf E^2 : \mathbf D@f$, the third
+   * derivative of an energy on one direction, which the second order of
+   * a derivative (a Hessian on a vector) asks for.
+   *
+   * A law need not write it. Here it is by central differences of the
+   * tangent Evaluate() returns, the strain moved either way along the
+   * direction by 1e-5 of one more than the strain's size: good to some
+   * 1e-9 of the tangent's change over a strain of order one. A law that
+   * has it in closed form overrides this; the two are then held together
+   * by a test. To ask for the differences of a law that has its own:
+   * `law.MaterialLaw::TangentDerivative(...)`.
+   *
+   * @param e The Green strain, a Mandel vector.
+   * @param direction @f$\mathbf D@f$, a Mandel vector.
+   * @param derivative The Mandel matrix, resized.
+   */
+  virtual void TangentDerivative(mfem::ElementTransformation& T,
+                                 const mfem::IntegrationPoint& ip,
+                                 const mfem::Vector& e,
+                                 const mfem::Vector& direction,
+                                 mfem::DenseMatrix& derivative);
+
+  /**
+   * @brief Whether the tangent of Evaluate() changes with the strain. A
+   * law whose stress is affine in the strain says no, and is then not
+   * asked for TangentDerivative(), which is nothing.
+   */
+  virtual bool TangentDependsOnStrain() const { return true; }
+
+  /**
    * @brief Whether the tangent of Evaluate() is a symmetric matrix, as
    * the derivative of a stress that is the derivative of an energy is.
    * A law whose stress has no energy says no here: the problems that
@@ -157,6 +189,12 @@ class QuadraticMaterialLaw : public MaterialLaw {
                         const mfem::IntegrationPoint& ip,
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
+  /** @brief Nothing: the stress is affine in the strain. */
+  void TangentDerivative(mfem::ElementTransformation& T,
+                         const mfem::IntegrationPoint& ip, const mfem::Vector& e,
+                         const mfem::Vector& direction,
+                         mfem::DenseMatrix& derivative) override;
+  bool TangentDependsOnStrain() const override { return false; }
 
  private:
   mfem::MatrixCoefficient* Xi_;
@@ -200,8 +238,19 @@ class ThirdOrderIsotropicLaw : public MaterialLaw {
                         const mfem::IntegrationPoint& ip,
                         const mfem::Vector& e, mfem::Vector* S,
                         mfem::DenseMatrix* tangent) override;
+  /** @brief In closed form: the terms of third order have a tangent that
+   * is linear in the strain, whose derivative along a direction is that
+   * tangent at the direction; with the base law's. */
+  void TangentDerivative(mfem::ElementTransformation& T,
+                         const mfem::IntegrationPoint& ip, const mfem::Vector& e,
+                         const mfem::Vector& direction,
+                         mfem::DenseMatrix& derivative) override;
 
  private:
+  // The tangent of the terms of third order at a strain, added.
+  void AddTangent(mfem::real_t nu1, mfem::real_t nu2, mfem::real_t nu3,
+                  const mfem::Vector& e, mfem::DenseMatrix& tangent);
+
   MaterialLaw* base_;
   mfem::Coefficient* nu_[3];
   mfem::DenseMatrix E_, E2_, H_, D_;
@@ -251,6 +300,15 @@ class MappedMaterialLaw : public MaterialLaw {
                        mfem::QuadratureFunction* stress,
                        mfem::QuadratureFunction* tangent) override;
   bool SymmetricTangent() const override { return law_->SymmetricTangent(); }
+  /** @brief The inner law's, along the direction taken to the
+   * equilibrium's strain, brought back as the tangent is. */
+  void TangentDerivative(mfem::ElementTransformation& T,
+                         const mfem::IntegrationPoint& ip, const mfem::Vector& e,
+                         const mfem::Vector& direction,
+                         mfem::DenseMatrix& derivative) override;
+  bool TangentDependsOnStrain() const override {
+    return law_->TangentDependsOnStrain();
+  }
   /** @brief The inner law's reference law about the same equilibrium. */
   MaterialLaw& ReferenceLaw() override;
 
@@ -264,7 +322,7 @@ class MappedMaterialLaw : public MaterialLaw {
   std::unique_ptr<MappedMaterialLaw> reference_;
   MaterialLaw* reference_of_ = nullptr;
   mfem::DenseMatrix G_, GtG_, Q_, D_, QtD_, s1_, s2_, s3_;
-  mfem::Vector e0_, e_, s_;
+  mfem::Vector e0_, e_, s_, d_;
   // The inner law's fields of EvaluateAtPoints(), and the congruence of
   // each point between the two passes.
   mfem::QuadratureFunction inner_strain_, inner_stress_, inner_tangent_;

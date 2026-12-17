@@ -504,6 +504,11 @@ target_link_libraries(TestRadialRelaxation PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRadialRelaxation SLOW
     Dims/RadialRelaxation.AHeldLoadStepByStep/*)
 
+add_executable(TestStaticSecondOrder TestStaticSecondOrder.cpp)
+target_link_libraries(TestStaticSecondOrder PRIVATE Calidore gtest_main)
+calidore_discover_tests(TestStaticSecondOrder SLOW
+    StaticSecondOrder.TheSecondDerivativeOnADiscWithAFluidCore)
+
 add_executable(TestStaticAdjoint TestStaticAdjoint.cpp)
 target_link_libraries(TestStaticAdjoint PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestStaticAdjoint SLOW
