@@ -161,6 +161,7 @@ meshes_add(earth_coastlines.py earth_coastlines
                                ARGS --field earth
                                DEPENDS ice7g_topography_lmax64.npz)
 meshes_add(earth_coastlines.py fingerprint_ring_3d ARGS --field analytic)
+meshes_add(earth_analytic_shore.py earth_fluidcore_shore_3d)
 meshes_add(layered_earth.py    earth_fluidcore_2d
                                earth_innercore_2d
                                earth_fluidcore_3d

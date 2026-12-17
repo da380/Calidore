@@ -28,7 +28,18 @@ struct NewtonOptions {
   /// in its units (as a root mean square over the body: a length for the
   /// centre, times the reference's gravity for a potential or a level,
   /// over the body's radius and times the rate for the rate).
-  mfem::real_t rel_tol = 1e-10;
+  ///
+  /// The default is of a correction, and Newton's method proper squares
+  /// its corrections: a state whose last correction was a millionth of
+  /// the displacement is right to far less. It is not tighter because of
+  /// the floor of rounding (floor_tol below): on a body of the Earth's
+  /// size in units of its radius the corrections stop falling at 1e-14
+  /// or so of the radius, and under a load whose displacement is of
+  /// metres, 1e-7 of the radius, a tolerance much below 1e-6 is never
+  /// met. With the tangent kept (refresh_contraction) the corrections
+  /// fall by a constant factor, and what is left is of the size of the
+  /// last one: a solve that must be tighter asks for it here.
+  mfem::real_t rel_tol = 1e-6;
   mfem::real_t abs_tol = 0.0;
   /// The floor of rounding. The corrections of a solve stop falling at
   /// a size that the arithmetic sets and the tolerance does not know: a

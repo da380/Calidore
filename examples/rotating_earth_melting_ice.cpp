@@ -29,11 +29,13 @@ the state:
 - SetIce: ice that rests on the land or the sea floor, or floats, by its
   weight against the water's; what it loses the ocean gains.
 
-Newton's method stops at the floor of rounding
-(NewtonOptions::floor_tol). In these units the corrections stop falling
-at a few parts in 1e15 of the radius, and a displacement of metres is a
-part in 1e7 of it: a tolerance of 1e-10 of the displacement, the
-class's default, is below the floor.
+Newton's method stops when a correction is a millionth of the
+displacement, the class's default. In these units the corrections stop
+falling at a part in 1e14 or so of the radius, the floor of rounding,
+and a displacement of metres is a part in 1e7 of it: the default is met
+with a margin. Under a much smaller load (a sheet of centimetres) the
+floor is above the tolerance, and the solve stops at the floor
+(NewtonOptions::floor_tol, set here to a thousandth) and says so.
 
 What is printed: the change of the sea surface's level, of the ocean's
 area, of the length of the day and of the axis (against the mantle, by
@@ -63,6 +65,10 @@ radius).
 Options (defaults in brackets):
   -m     mesh [../data/earth_fluidcore_3d.msh]: a ball with three
          attributes, the core, the mantle and a buffer.
+         ../data/earth_fluidcore_shore_3d.msh is refined at the shore
+         and over the sheet (meshes/earth_analytic_shore.py, which lists
+         finer ones with what they cost: to three million unknowns in
+         twenty minutes on 32 ranks at order 3).
   -o     polynomial order [2]. Order 3 on the default mesh agrees with
          order 2 on that mesh refined once to a part in a thousand, in a
          quarter of the time.
@@ -70,7 +76,7 @@ Options (defaults in brackets):
   -ice   height of the southern sheet at its centre, m [2500: 30 m of
          sea level].
   -melt  the fraction of it melted [1].
-  -floor Newton's floor of rounding, NewtonOptions::floor_tol [1e-6].
+  -floor Newton's floor of rounding, NewtonOptions::floor_tol [1e-3].
   -elim  eliminate the fluid's, the rate's and the water's borders in a
          small block [on].
   -again a further solve from the state found, as a check [on].
@@ -138,7 +144,7 @@ int main(int argc, char* argv[]) {
   const char* mesh_file = "../data/earth_fluidcore_3d.msh";
   const char* output = "";
   earth_like::ReferenceOptions options;
-  real_t ice_height = 2500.0, melt = 1.0, floor_tol = 1e-6;
+  real_t ice_height = 2500.0, melt = 1.0, floor_tol = 1e-3;
   bool eliminate = true, again = true, print = true;
   OptionsParser args(argc, argv);
   args.AddOption(&mesh_file, "-m", "--mesh", "Mesh file.");

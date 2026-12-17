@@ -946,16 +946,21 @@ TEST(ThinOcean, TheWaterIsALoadAndItsMassIsKept) {
   });
   FunctionCoefficient depth(Depth);
 
-  // With the borders eliminated and not, the same state.
+  // With the borders eliminated and not, the same state. (To 1e-8: with
+  // the tangent kept the corrections fall by a constant factor and what
+  // is left is of the last one's size, so these ask for a tolerance
+  // below the default.)
   {
     CoreBody b(dim, 1);
     ConstantCoefficient gravity(SurfaceGravity(b));
     auto bordered = b.Problem(&ice);
     bordered->SetOcean(depth, gravity, rho_w, b.surface);
+    bordered->Options().rel_tol = 1e-10;
     ASSERT_TRUE(bordered->Solve());
     auto eliminated = b.Problem(&ice);
     eliminated->SetOcean(depth, gravity, rho_w, b.surface);
     eliminated->Options().eliminate_fluid_border = true;
+    eliminated->Options().rel_tol = 1e-10;
     ASSERT_TRUE(eliminated->Solve());
     // And by Newton's method proper, the tangent made at every state:
     // the semismooth method on the shoreline.
@@ -963,6 +968,7 @@ TEST(ThinOcean, TheWaterIsALoadAndItsMassIsKept) {
     newton->SetOcean(depth, gravity, rho_w, b.surface);
     newton->Options().eliminate_fluid_border = true;
     newton->Options().refresh_contraction = 0.0;
+    newton->Options().rel_tol = 1e-10;
     ASSERT_TRUE(newton->Solve());
     const real_t du =
         RelDiff(eliminated->Displacement(), bordered->Displacement());

@@ -35,6 +35,7 @@ SCRIPTS = [
     ["aspherical_body.py", "--all"],
     ["earth_coastlines.py", "--field", "earth"],
     ["earth_coastlines.py", "--field", "analytic"],
+    ["earth_analytic_shore.py"],
 ]
 
 

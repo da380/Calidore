@@ -399,6 +399,11 @@ TEST(RigidPartners, TheGeneralClassWithAFluidCore) {
   for (int k = 0; k < 2; k++) {
     auto p = b.Problem(law, &sigma);
     p->SetRigidPartners(k == 1);
+    // (To the tolerance the comparisons below were made at: the two
+    // states are held to 1e-3 of each other's small numbers, and the
+    // last tangent's parts start from parts made a correction of 1e-10
+    // before.)
+    p->Options().rel_tol = 1e-10;
     ASSERT_TRUE(p->Solve());
     u[k] = p->Displacement();
     shift[k] = p->LevelShifts()(0);

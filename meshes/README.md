@@ -100,6 +100,7 @@ gitignored. Pass `--out <build>/data` to replace the canned meshes.
 | | `aspherical_fluid_core_buffer_{2d,3d}.mesh` (fluid core and mantle, both stretched, buffer) and `spherical_fluid_core_buffer_{2d,3d}.mesh` (the same unstretched) | slipping_interface |
 | `earth_coastlines.py --field earth` | `earth_coastlines.msh` (the ball in a thin buffer, surface-refined along the real shorelines of the committed lmax-64 ICE-7G topography; see below) | ice_age_loading and sea_level_fingerprint through `-m` |
 | `earth_coastlines.py --field analytic` | `fingerprint_ring_3d.msh` (the same ball, refined in a ring about the analytic shoreline of the fingerprint example's default state) | sea_level_fingerprint (its default mesh) |
+| `earth_analytic_shore.py` | `earth_fluidcore_shore_3d.msh` (the two-layer Earth in its buffer, refined in a band about the shore of the examples' analytic geography and over its ice sheet; finer rungs by `--h` and `--coast-size`, listed in the script) | rotating_earth_melting_ice through `-m` |
 | `make_all.py` | runs every script above, the `--all` forms included: the set the build makes | |
 
 The benchmarks mesh
