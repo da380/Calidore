@@ -17,7 +17,8 @@
   is the ocean's lost: the sea level, the ocean's area and the fields
   against the serial problem's; and the same in a frame that turns at a
   given rate, where the water's forms have their parts on the
-  displacement. And the material Maxwell law in time at a small load:
+  displacement; and with the ice as SetIce() has it, a cap that grounds
+  and floats. And the material Maxwell law in time at a small load:
   against the serial problem, and against the linear layer in time on
   the mixed class in parallel. And the rigid motions' parts in the
   potential (SetRigidPartners()): the tangent on each rigid motion with
@@ -389,8 +390,12 @@ void RunRelabelled(const std::string& label) {
 // the north. In parallel the ocean's forms are assembled on the ball's
 // interior faces and on the body's boundary, on ranks that need not
 // hold both sides.
+//
+// With `floating_ice` the ice is SetIce()'s, a wider cap that reaches
+// over the water: grounded on the land and on the shallows, afloat
+// beyond, with the grounding line where the solve puts it.
 void RunOcean(const std::string& label, bool buffer_rank = false,
-              bool turning = false) {
+              bool turning = false, bool floating_ice = false) {
   Mesh smesh("../data/ball_buffer_coarse_3d.msh", 1, 1);
   Array<int> body_attr({1}), buffer_attr({2});
   Vector lo, hi;
@@ -414,6 +419,10 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   FunctionCoefficient depth(
       [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
   ConstantCoefficient gravity(g);
+  FunctionCoefficient wide_ice([](const Vector& x) {
+    return 0.012 * std::exp(-2.0 * (1.0 - x[2] / x.Norml2()));
+  });
+  FunctionCoefficient no_ice([](const Vector&) { return 0.0; });
   CentrifugalSpatialPotential psi(3, Vector({0.2, 0.1, 0.8}));
 
   double u_ref = 0.0, z_ref = 0.0, sea_ref = 0.0, area_ref = 0.0;
@@ -432,8 +441,13 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
     if (turning) {
       serial.SetAppliedPotential(psi);
     }
-    serial.SetSurfaceLoad(ice, surface);
-    serial.SetOcean(depth, gravity, 0.4, surface);
+    if (floating_ice) {
+      serial.SetOcean(depth, gravity, 0.4, surface);
+      serial.SetIce(no_ice, wide_ice);
+    } else {
+      serial.SetSurfaceLoad(ice, surface);
+      serial.SetOcean(depth, gravity, 0.4, surface);
+    }
     serial.Options().refresh_contraction = 0.0;
     Check(serial.Solve() ? 0.0 : 1.0, 0.0, label + " serial solve");
     u_ref = L2Norm(serial.Displacement());
@@ -471,8 +485,13 @@ void RunOcean(const std::string& label, bool buffer_rank = false,
   if (turning) {
     problem.SetAppliedPotential(psi);
   }
-  problem.SetSurfaceLoad(ice, surface);
-  problem.SetOcean(depth, gravity, 0.4, surface);
+  if (floating_ice) {
+    problem.SetOcean(depth, gravity, 0.4, surface);
+    problem.SetIce(no_ice, wide_ice);
+  } else {
+    problem.SetSurfaceLoad(ice, surface);
+    problem.SetOcean(depth, gravity, 0.4, surface);
+  }
   problem.Options().refresh_contraction = 0.0;
   Check(problem.Solve() ? 0.0 : 1.0, 0.0, label + " solve");
   Vector r_u, r_zeta;
@@ -726,6 +745,8 @@ int main(int argc, char* argv[]) {
   }
   RunOcean("a thin ocean");
   RunOcean("a thin ocean in a turning frame", false, true);
+  RunOcean("a thin ocean under ice that grounds and floats", false, false,
+           true);
   if (Mpi::WorldSize() > 1) {
     RunOcean("a thin ocean, a rank with the buffer alone", true);
     RunOcean("a thin ocean in a turning frame, a rank with the buffer alone",

@@ -856,3 +856,4 @@ function(calidore_example_test example)
 endfunction()
 
 calidore_example_test(rotating_reference_state SLOW_IN_SERIAL)
+calidore_example_test(rotating_earth_melting_ice SLOW)
