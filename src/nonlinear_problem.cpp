@@ -1826,6 +1826,7 @@ QuasiStaticSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
       linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
     }
     linear->SetRelTol(options_.linear_rel_tol);
+    linear->SetRigidPartnerTolerance(partner_tol_);
     if (rigid_partners_) {
       linear->SetRigidPartners(true);
       linear->SetRigidPartnerStart(partners_kept_);
@@ -1847,6 +1848,7 @@ QuasiStaticSelfGravitatingProblem::NewLinear(bool reference, bool with_fluid,
     linear->SetWaterLoad(*ocean_weight_, *ocean_none_, ocean_marker_);
   }
   linear->SetRelTol(options_.linear_rel_tol);
+  linear->SetRigidPartnerTolerance(partner_tol_);
   if (rigid_partners_) {
     linear->SetRigidPartners(true);
     linear->SetRigidPartnerStart(partners_kept_);

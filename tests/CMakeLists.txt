@@ -506,7 +506,8 @@ calidore_discover_tests(TestRadialRelaxation SLOW
 
 add_executable(TestRigidPartners TestRigidPartners.cpp)
 target_link_libraries(TestRigidPartners PRIVATE Calidore gtest_main)
-gtest_discover_tests(TestRigidPartners)
+calidore_discover_tests(TestRigidPartners SLOW
+    RigidPartners.TheGeneralClassWithAnOcean)
 
 add_executable(TestRelaxationAgainstLinearLayer TestRelaxationAgainstLinearLayer.cpp)
 target_link_libraries(TestRelaxationAgainstLinearLayer PRIVATE Calidore gtest_main)

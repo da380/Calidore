@@ -5478,11 +5478,9 @@ bool InvertSmall(const DenseMatrix& A, DenseMatrix& inverse) {
 
 }  // namespace
 
-bool LinearQuasiStaticReferentialSelfGravitatingProblem::
-    SolveCondensedProfileBorder(const Vector& B, Vector& X, bool& done) {
-  // The borders that are eliminated here: the profile fluids' and, with
-  // the rate of rotation an unknown, the rate's (and the centre's), with
-  // their block against the fluids'.
+void LinearQuasiStaticReferentialSelfGravitatingProblem::EliminatedBorders(
+    std::vector<Vector>& cols_u, std::vector<Vector>& cols_z, DenseMatrix& D,
+    Vector& r, Vector& no_u) {
   const int nf = profile_enabled_ ? profile_Db_.Height() : 0;
   const int nq = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
   const int ns = sea_enabled_ ? 1 : 0;  // the water's, last
@@ -5490,16 +5488,16 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
   if (spin_enabled_) {
     BuildSpinBorder();
   }
-  std::vector<Vector> cols_u(np), cols_z(np);
-  DenseMatrix D(np);
+  cols_u.assign(np, Vector());
+  cols_z.assign(np, Vector());
+  D.SetSize(np);
   D = 0.0;
-  Vector r(np), s(np);
+  r.SetSize(np);
   r = 0.0;
-  Vector no_u;
   if (sea_enabled_) {
     // The water's column has no part in the displacement, but with an
     // applied potential.
-    no_u.SetSize(B.Size());
+    no_u.SetSize(fes_->GetTrueVSize());
     no_u = 0.0;
     Vector& water_u = sea_cu_.Size() > 0 ? sea_cu_ : no_u;
     cols_u[nf + nq].MakeRef(water_u, 0, water_u.Size());
@@ -5535,6 +5533,20 @@ bool LinearQuasiStaticReferentialSelfGravitatingProblem::
       D(nf + k, i) = D(i, nf + k) = spin_cross_(k, i);
     }
   }
+}
+
+bool LinearQuasiStaticReferentialSelfGravitatingProblem::
+    SolveCondensedProfileBorder(const Vector& B, Vector& X, bool& done) {
+  // The borders that are eliminated here: the profile fluids' and, with
+  // the rate of rotation an unknown, the rate's (and the centre's), with
+  // their block against the fluids'.
+  const int nf = profile_enabled_ ? profile_Db_.Height() : 0;
+  const int nq = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
+  const int np = nf + nq + (sea_enabled_ ? 1 : 0);  // the water's, last
+  std::vector<Vector> cols_u, cols_z;
+  DenseMatrix D;
+  Vector r, s(np), no_u;
+  EliminatedBorders(cols_u, cols_z, D, r, no_u);
   // The borders' block and its inverse, where it has one to rounding.
   DenseMatrix D_inverse;
   done = InvertSmall(D, D_inverse);
@@ -5938,7 +5950,7 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::PotentialPartner(
   }
   solver->SetKDim(200);
   solver->SetRelTol(0.0);
-  solver->SetAbsTol(1e-11 * size);
+  solver->SetAbsTol(partner_tol_ * size);
   solver->SetMaxIter(2000);
   solver->SetPrintLevel(-1);
   solver->iterative_mode = warm;
@@ -6058,6 +6070,23 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::SetRigidPartners(
   MarkOperatorDirty();
 }
 
+void LinearQuasiStaticReferentialSelfGravitatingProblem::
+    SetRigidPartnerTolerance(real_t tol) {
+  MFEM_VERIFY(tol > 0.0, "SetRigidPartnerTolerance: a positive tolerance.");
+  if (tol == partner_tol_) {
+    return;
+  }
+  partner_tol_ = tol;
+  // The parts there are become the start of the next making.
+  rigid_partner_version_ = -1;
+  if (rigid_partners_) {
+    // (As in SetRigidPartners(): what was solved with the projector of
+    // the parts before is not to be used again.)
+    rigid_pairs_version_ = -1;
+    MarkOperatorDirty();
+  }
+}
+
 void LinearQuasiStaticReferentialSelfGravitatingProblem::EnsureRigidPairs() {
   if (!rigid_partners_ ||
       (block_projector_pairs_ && rigid_pairs_version_ == OperatorVersion())) {
@@ -6161,6 +6190,50 @@ void LinearQuasiStaticReferentialSelfGravitatingProblem::ApplyBlockOperator(
   block_op_->Mult(n, r);
   r_u = r.GetBlock(0);
   r_z = r.GetBlock(1);
+}
+
+void LinearQuasiStaticReferentialSelfGravitatingProblem::ApplyBorderedOperator(
+    const Vector& u_true, const Vector& z_true, const Vector& border,
+    Vector& r_u, Vector& r_z, Vector& r_border) {
+  MFEM_VERIFY(!rot_enabled_ && !level_enabled_,
+              "ApplyBorderedOperator: not built with the older rotation "
+              "borders or a level border.");
+  EnsureOperator();
+  std::vector<Vector> cols_u, cols_z;
+  DenseMatrix D;
+  Vector data, no_u;
+  EliminatedBorders(cols_u, cols_z, D, data, no_u);
+  const int nb = D.Height();
+  MFEM_VERIFY(border.Size() == nb,
+              "ApplyBorderedOperator: the borders have "
+                  << nb << " unknowns here, and " << border.Size()
+                  << " were given.");
+  ApplyBlockOperator(u_true, z_true, r_u, r_z);
+  r_border.SetSize(nb);
+  D.Mult(border, r_border);
+  for (int k = 0; k < nb; k++) {
+    r_u.Add(border(k), cols_u[k]);
+    r_z.Add(border(k), cols_z[k]);
+    r_border(k) += Dot(cols_u[k], u_true) + Dot(cols_z[k], z_true);
+  }
+}
+
+Vector LinearQuasiStaticReferentialSelfGravitatingProblem::BorderUnknowns()
+    const {
+  const int nf = profile_enabled_ ? profile_Db_.Height() : 0;
+  const int nq = !spin_enabled_ ? 0 : spin_free_centre_ ? 6 : 3;
+  Vector y(nf + nq + (sea_enabled_ ? 1 : 0));
+  y = 0.0;
+  for (int k = 0; k < nf && k < profile_gamma_.Size(); k++) {
+    y(k) = profile_gamma_(k);
+  }
+  for (int k = 0; k < nq; k++) {
+    y(nf + k) = k < 3 ? spin_omega_(k) : spin_centre_(k - 3);
+  }
+  if (sea_enabled_) {
+    y(nf + nq) = phi_g_;
+  }
+  return y;
 }
 
 void LinearQuasiStaticReferentialSelfGravitatingProblem::ApplyPotentialColumn(

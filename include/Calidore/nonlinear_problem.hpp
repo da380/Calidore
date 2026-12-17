@@ -626,12 +626,29 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * (LinearQuasiStaticReferentialSelfGravitatingProblem::
    * SetRigidPartners()); off by default. Each tangent makes its parts
    * from the last tangent's. Not with soft regions' deflation.
+   *
+   * An option, and not a better default as measured. Each correction's
+   * displacement is cleared of rigid motions by taking pairs out, and a
+   * pair is null to the mesh's error only: the iteration then converges
+   * at a rate that error sets (in three dimensions on a coarse mesh,
+   * six iterations for four at order 2 and ten for four at order 1; in
+   * two dimensions at order 2 the same count). What is left of the
+   * residual at the state found, which is along the vectors projected,
+   * has a part in the potential's row, where with the displacements
+   * projected the potential's row is solved and all of it is in the
+   * displacement's. The two states agree to the mesh's error.
    */
   void SetRigidPartners(bool on) { rigid_partners_ = on; }
   bool RigidPartners() const { return rigid_partners_; }
   /** @brief The potential's solves' iterations in making the parts for
    * the last tangent solved. */
   int RigidPartnerIterations() const { return partner_iterations_; }
+  /** @brief The tolerance of the potential's solves that make the parts
+   * of the tangents' rigid motions and of MoveToFrame()'s move
+   * (LinearQuasiStaticReferentialSelfGravitatingProblem::
+   * SetRigidPartnerTolerance()); 1e-11 unless set. */
+  void SetRigidPartnerTolerance(mfem::real_t tol) { partner_tol_ = tol; }
+  mfem::real_t RigidPartnerTolerance() const { return partner_tol_; }
   /** @brief The residual with the rate's rows:
    * @f$-\mathbf I\boldsymbol\Omega + h\,\boldsymbol\Omega/|
    * \boldsymbol\Omega|@f$ at the state (less the reference's, if that
@@ -1042,6 +1059,7 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   bool rigid_partners_ = false;
   std::vector<mfem::Vector> partners_kept_;
   int partner_iterations_ = 0;
+  mfem::real_t partner_tol_ = 1e-11;
   int tangents_ = 0;
   std::vector<mfem::real_t> corrections_, steps_;
   bool at_floor_ = false;

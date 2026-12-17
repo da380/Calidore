@@ -1,6 +1,7 @@
 #include <chrono>
 
 #include "EquilibriumPotentialTestCommon.hpp"
+#include "FrameMoveTestCommon.hpp"
 #include "MixedProblemTestCommon.hpp"
 #include "NonlinearTestCommon.hpp"
 #include "TestCommon.hpp"
@@ -1278,7 +1279,20 @@ TEST(FreeRotation, TheStateConservesTheAngularMomentum) {
   // displacement then has no net rotation, the rate's axial change is
   // what it was, and its equatorial change is another (the frame's).
   const Vector in_class_frame(linear.SpinChange());
+  const auto as_solved = frame_move_test::StateOf(linear);
   const Vector theta = linear.SpinSolutionToFrame(b.body_attr);
+  const auto rows = frame_move_test::RowsOfTheMove(linear, as_solved);
+  std::cout << "the linear class's move to the mantle's frame: " << rows
+            << "\n";
+  // The move is a null vector of the linear system with its borders, to
+  // the mesh's error: with its part in the potential the potential's row
+  // is nothing, and the displacement's a small part of what it is
+  // without; the rate's and the centre's rows likewise small.
+  EXPECT_LT(rows.zeta, 1e-10);
+  EXPECT_GT(rows.zeta_alone, 1e-4);
+  EXPECT_LT(rows.u, 0.1 * rows.u_alone);
+  EXPECT_LT(rows.u, 2e-3);
+  EXPECT_LT(rows.border, 1e-4);
   Vector relative(3);
   relative = 0.0;
   real_t scale = 0.0;

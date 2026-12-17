@@ -31,6 +31,8 @@
     core, through the general class.
   - The general class: a state found with the pairs projected is the
     state found without, and the parts of one tangent start the next's.
+  - The general class in three dimensions with a fluid core, a thin
+    ocean and ice: the same, with what the pairs cost there.
 */
 
 namespace {
@@ -278,6 +280,44 @@ TEST(RigidPartners, NoPartWithoutATaperedExtension) {
   }
 }
 
+// The tolerance of the parts' solves (SetRigidPartnerTolerance()): a
+// looser one takes fewer iterations and gives the parts to about that
+// tolerance; set tighter afterwards, the parts are made again from those
+// there are.
+TEST(RigidPartners, TheToleranceOfTheParts) {
+  Plain b(2, 2);
+  auto tight = b.Problem();
+  auto loose = b.Problem();
+  EXPECT_EQ(loose->RigidPartnerTolerance(), 1e-11);
+  loose->SetRigidPartnerTolerance(1e-5);
+  const auto apart = [&] {
+    real_t worst = 0.0;
+    for (int j = 0; j < tight->NumRigidMotions(); j++) {
+      Vector d(loose->RigidMotionPartner(j));
+      d -= tight->RigidMotionPartner(j);
+      worst = std::max(worst,
+                       d.Norml2() / tight->RigidMotionPartner(0).Norml2());
+    }
+    return worst;
+  };
+  const real_t at_loose = apart();
+  const int tight_iterations = tight->RigidPartnerIterations();
+  const int loose_iterations = loose->RigidPartnerIterations();
+  loose->SetRigidPartnerTolerance(1e-11);
+  const real_t at_tight = apart();
+  const int further = loose->RigidPartnerIterations();
+  std::cout << "the parts to 1e-11: " << tight_iterations
+            << " iterations; to 1e-5: " << loose_iterations
+            << ", apart from the others by " << at_loose
+            << " of a translation's; then to 1e-11 from those: " << further
+            << " more, apart by " << at_tight << "\n";
+  EXPECT_LT(loose_iterations, 0.7 * tight_iterations);
+  EXPECT_GT(at_loose, 1e-9);
+  EXPECT_LT(at_loose, 1e-3);
+  EXPECT_LT(further, tight_iterations);
+  EXPECT_LT(at_tight, 1e-8);
+}
+
 // A solve under a load with the pairs projected and with the
 // displacements alone.
 TEST(RigidPartners, TheSolveWithThePairsProjected) {
@@ -421,4 +461,177 @@ TEST(RigidPartners, TheGeneralClassWithAFluidCore) {
             << RelDiff(skew[1], skew[0]) << "\n";
   EXPECT_EQ(skew_iterations[0], skew_iterations[1]);
   EXPECT_LT(RelDiff(skew[1], skew[0]), 1e-5);
+}
+
+// The general class with a fluid core, a thin ocean and ice, in three
+// dimensions: the water's terms are in the potential's row, and the part
+// follows them. The tangent's rigid motions with their parts are nearer
+// null than alone, and near null in the fluid's and the water's rows
+// (whose unknowns have no part in a rigid motion); and the state found
+// with the pairs projected is the state found without to the mesh's
+// error, the water's mass and the fluid's kept alike.
+//
+// What the pairs cost here, which two dimensions did not show: the
+// solution's displacement is cleared of rigid motions by taking pairs
+// out, and a pair is null to the mesh's error only, so Newton's method
+// converges at a rate that error sets (six iterations for four here; at
+// order 1 on this mesh, where the rotations are null to 1e-3 with or
+// without their parts, ten for four and the states 6e-3 apart). And what
+// is left of the residual at the state found, which is along the vectors
+// projected, has a part in the potential's row where with the
+// displacements projected it is in the displacement's alone.
+TEST(RigidPartners, TheGeneralClassWithAnOcean) {
+  const int dim = 3;
+  HistoryBody b(dim, 2);
+  const real_t g = b.model.q.back() / (kR * kR);
+  FunctionCoefficient depth([](const Vector& x) {
+    const real_t r = x.Norml2();
+    return 0.03 * (-x[2] / r + 0.3 * x[0] * x[1] / (r * r));
+  });
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  FunctionCoefficient cap([](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m;
+  });
+  QuadraticMaterialLaw law(dim, b.C_unrelaxed, &b.T0);
+  const auto make = [&] {
+    auto p = b.Problem(law);
+    p->SetOcean(depth, gravity, 0.4, b.surface);
+    p->SetIce(none, cap);
+    return p;
+  };
+  // The ice's mass, by the surface's rule of the mesh.
+  real_t ice_mass = 0.0;
+  for (int be = 0; be < b.body.GetNBE(); be++) {
+    if (!b.surface[b.body.GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = b.body.GetBdrElementTransformation(be);
+    const IntegrationRule& rule = IntRules.Get(T->GetGeometryType(), 8);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const IntegrationPoint& ip = rule.IntPoint(q);
+      T->SetIntPoint(&ip);
+      ice_mass += ip.weight * T->Weight() * cap.Eval(*T, ip);
+    }
+  }
+
+  // The tangent at the reference, with the fluid's border and the
+  // water's (the last). The fluid's row on a pair is measured against
+  // the same on a stretch of the body of the motion's size, which is no
+  // null vector; the water's, which has no column on the displacement,
+  // against the same on a uniform potential of the part's greatest
+  // value.
+  {
+    auto p = make();
+    auto& tangent = p->Tangent();
+    const int borders = tangent.BorderUnknowns().Size();
+    ASSERT_EQ(borders, tangent.ProfileFluidShifts().Size() + 1);
+    const int water = borders - 1;
+    Vector no_border(borders), no_potential(b.fes_zeta.GetTrueVSize());
+    Vector no_displacement(b.fes_u.GetTrueVSize());
+    Vector uniform(b.fes_zeta.GetTrueVSize());
+    no_border = 0.0;
+    no_potential = 0.0;
+    no_displacement = 0.0;
+    uniform = 1.0;
+    GridFunction stretch(&b.fes_u);
+    VectorFunctionCoefficient radial(dim,
+                                     [](const Vector& x, Vector& v) { v = x; });
+    stretch.ProjectCoefficient(radial);
+    Vector r_u, r_zeta, on_stretch, on_uniform, on_pair;
+    tangent.ApplyBorderedOperator(stretch, no_potential, no_border, r_u, r_zeta,
+                                  on_stretch);
+    tangent.ApplyBorderedOperator(no_displacement, uniform, no_border, r_u,
+                                  r_zeta, on_uniform);
+    ASSERT_GT(std::abs(on_uniform(water)), 0.0);
+    real_t worst_alone = 0.0, worst_pair = 0.0, worst_fluid = 0.0,
+           worst_water = 0.0;
+    for (int j = 0; j < tangent.NumRigidMotions(); j++) {
+      real_t alone, pair;
+      tangent.RigidMotionResidual(j, alone, pair);
+      worst_alone = std::max(worst_alone, alone);
+      worst_pair = std::max(worst_pair, pair);
+      EXPECT_LT(pair, 0.5 * alone) << "rigid motion " << j;
+      const Vector& z = tangent.RigidMotion(j);
+      const Vector& part = tangent.RigidMotionPartner(j);
+      tangent.ApplyBorderedOperator(z, part, no_border, r_u, r_zeta, on_pair);
+      for (int k = 0; k < water; k++) {
+        ASSERT_GT(std::abs(on_stretch(k)), 0.0);
+        worst_fluid = std::max(worst_fluid, std::abs(on_pair(k)) *
+                                                stretch.Norml2() /
+                                                (std::abs(on_stretch(k)) *
+                                                 z.Norml2()));
+      }
+      worst_water =
+          std::max(worst_water, std::abs(on_pair(water)) /
+                                    (std::abs(on_uniform(water)) *
+                                     part.Normlinf()));
+    }
+    std::cout << "with a fluid core and an ocean, the tangent on its "
+              << tangent.NumRigidMotions() << " rigid motions: alone at most "
+              << worst_alone << ", with their parts " << worst_pair
+              << "; on the pairs, the fluid's row over the same on a stretch "
+              << worst_fluid << ", the water's over the same on a uniform "
+                                "potential "
+              << worst_water << "; " << tangent.RigidPartnerIterations()
+              << " iterations of the potential's solves\n";
+    EXPECT_EQ(tangent.NumRigidMotions(), 6);
+    EXPECT_LT(worst_pair, 0.1 * worst_alone);
+    EXPECT_LT(worst_fluid, 1e-2);
+    // (The part on the wet surface, where it should be nothing, is the
+    // mesh's error in it: a few hundredths of its greatest value in the
+    // buffer here, and most of it at order 1.)
+    EXPECT_LT(worst_water, 0.1);
+  }
+
+  GridFunction u[2] = {GridFunction(&b.fes_u), GridFunction(&b.fes_u)};
+  real_t sea[2], area[2], shift[2], left_u[2], left_zeta[2];
+  int iterations[2];
+  for (int k = 0; k < 2; k++) {
+    auto p = make();
+    p->SetRigidPartners(k == 1);
+    ASSERT_TRUE(p->Solve());
+    u[k] = p->Displacement();
+    sea[k] = p->SeaLevel();
+    area[k] = p->OceanArea();
+    shift[k] = p->LevelShifts()(0);
+    iterations[k] = p->Iterations();
+    Vector r_u, r_zeta, r_gamma;
+    p->Residual(r_u, r_zeta, r_gamma);
+    left_u[k] = r_u.Norml2();
+    left_zeta[k] = r_zeta.Norml2();
+    const real_t water = p->SeaResidual() / ice_mass;
+    const real_t fluid = r_gamma(0) / p->FluidMasses()(0);
+    std::cout << (k ? "the pairs projected: " : "the displacements projected: ")
+              << iterations[k] << " iterations; the sea level's change over g "
+              << sea[k] / g << ", the ocean's area " << area[k]
+              << "; the residual at the state found: displacement "
+              << left_u[k] << ", potential " << left_zeta[k]
+              << ", the water's row over the ice's mass " << water
+              << ", the fluid's over its mass " << fluid;
+    if (k == 1) {
+      std::cout << "; the last tangent's parts took "
+                << p->RigidPartnerIterations()
+                << " iterations of the potential's solves";
+      EXPECT_GT(p->RigidPartnerIterations(), 0);
+    }
+    std::cout << "\n";
+    EXPECT_LT(std::abs(water), 1e-9);
+    EXPECT_LT(std::abs(fluid), 1e-9);
+  }
+  std::cout << "the two states apart by " << RelDiff(u[1], u[0])
+            << " in the displacement, " << sea[1] / sea[0] - 1.0
+            << " in the sea level, " << area[1] / area[0] - 1.0
+            << " in the ocean's area, " << (shift[1] - shift[0]) / sea[0]
+            << " of the sea level's change in the fluid's shift\n";
+  EXPECT_LE(iterations[1], iterations[0] + 3);
+  EXPECT_LT(RelDiff(u[1], u[0]), 1e-3);
+  EXPECT_NEAR(sea[1], sea[0], 2e-3 * std::abs(sea[0]));
+  EXPECT_NEAR(area[1], area[0], 1e-3 * area[0]);
+  EXPECT_NEAR(shift[1], shift[0], 1e-3 * std::abs(sea[0]));
+  // With the displacements projected the potential's row is solved (with
+  // the pairs what is left has a part in it, which is printed).
+  EXPECT_LT(left_zeta[0], 1e-6 * left_u[0]);
 }

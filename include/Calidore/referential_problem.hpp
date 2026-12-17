@@ -1395,9 +1395,28 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * likewise. Not built with the older rotation borders
    * (SetRotation()) or with deflated soft modes
    * (AddSoftRegionMotions()), where it is refused.
+   *
+   * The solution then satisfies the projected system only to the mesh's
+   * error in the pairs: taking a pair out of the solution adds the
+   * operator on the pair to the residual. With the displacements
+   * projected the vectors taken out of the load and out of the solution
+   * are the same, and the projected system is solved to the solve's
+   * tolerance.
    */
   void SetRigidPartners(bool on);
   bool RigidPartners() const { return rigid_partners_; }
+
+  /**
+   * @brief The tolerance of the solves of the potential's row that make
+   * a part (PotentialPartner(): the rigid motions' parts, a frame
+   * move's): of the row's load, in the norm of the preconditioned
+   * residual; 1e-11 unless set. A pair is null in the displacement's row
+   * to the mesh's error whatever this is; it sets how near null the pair
+   * is in the potential's row. With parts made already, they are made
+   * again from those at the next use.
+   */
+  void SetRigidPartnerTolerance(mfem::real_t tol);
+  mfem::real_t RigidPartnerTolerance() const { return partner_tol_; }
 
   /** @brief The rigid motions the class projects, as made: the
    * translations along the axes, the rotations about them (of the
@@ -1432,6 +1451,28 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   void RigidMotionResidual(int j, mfem::real_t& alone,
                            mfem::real_t& with_partner);
 
+  /**
+   * @brief Diagnostic: the linear system's operator with its borders on
+   * a vector. The block operator's two rows on (@p u_true, @p z_true)
+   * with the borders' columns on @p border, and the borders' own rows.
+   * The borders are those eliminated about the block solve, in the
+   * order: the profile fluids' coefficients (ProfileFluidShifts()); the
+   * rate's three (SpinChange()) and, with a free centre, the centre's
+   * three (SpinCentreChange()); the water's (UniformPotentialTerm()).
+   * On the difference of two solutions of one load it is of the solves'
+   * tolerance, and on a null vector of the mesh's error: so a solution
+   * moved to another frame (SpinSolutionToFrame()) is measured by it on
+   * the move. Not built with the older rotation borders (SetRotation())
+   * or a level border.
+   */
+  void ApplyBorderedOperator(const mfem::Vector& u_true,
+                             const mfem::Vector& z_true,
+                             const mfem::Vector& border, mfem::Vector& r_u,
+                             mfem::Vector& r_z, mfem::Vector& r_border);
+  /** @brief The borders' unknowns of the solution as it stands, in
+   * ApplyBorderedOperator()'s order. */
+  mfem::Vector BorderUnknowns() const;
+
   void AssembleForce(mfem::real_t t) override;
   void RegisterFields(mfem::DataCollection& dc) override;
 
@@ -1445,6 +1486,14 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
    * where the border's block has no inverse and nothing was solved. */
   bool SolveCondensedProfileBorder(const mfem::Vector& B, mfem::Vector& X,
                                    bool& done);
+  /** @brief The borders eliminated about the block solve, in the order
+   * of ApplyBorderedOperator(): their columns (references to the
+   * class's; @p no_u stands for a column without a displacement's part
+   * and must outlive them), their block and their rows' data. */
+  void EliminatedBorders(std::vector<mfem::Vector>& cols_u,
+                         std::vector<mfem::Vector>& cols_z,
+                         mfem::DenseMatrix& D, mfem::Vector& data,
+                         mfem::Vector& no_u);
 
  protected:
   // Protected (not private) so that the slip-interface subclass can reuse
@@ -1797,6 +1846,7 @@ class LinearQuasiStaticReferentialSelfGravitatingProblem
   int rigid_partner_version_ = -1, rigid_pairs_version_ = -1;
   bool rigid_partners_ = false, block_projector_pairs_ = false;
   int partner_iterations_ = 0, partner_iterations_total_ = 0;
+  mfem::real_t partner_tol_ = 1e-11;
   std::unique_ptr<mfem::IdentityOperator> disp_identity_;
   std::unique_ptr<mfem::BlockOperator> disp_gauge_block_;
   void RigidBorderPart(int j, mfem::Vector& n) const;
