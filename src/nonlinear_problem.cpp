@@ -15,6 +15,7 @@
 #include "Calidore/detail/fem_factory.hpp"
 #include "Calidore/fluid_forms.hpp"
 #include "Calidore/lininteg.hpp"
+#include "Calidore/spherical_harmonics.hpp"
 
 namespace Calidore {
 
@@ -644,6 +645,17 @@ QuasiStaticSelfGravitatingProblem::QuasiStaticSelfGravitatingProblem(
 }
 #endif
 
+// The exterior potential's harmonics on the outer sphere, and what a
+// rigid motion of the reference does to them there: made once.
+struct QuasiStaticSelfGravitatingProblem::ExteriorHarmonics {
+  std::unique_ptr<BoundaryHarmonicCoefficients> analysis;
+  Vector reference;          // the reference potential's coefficients
+  DenseMatrix translation;   // coefficients of d zeta0 / d x_k, by k
+  DenseMatrix rotation;      // coefficients of (e_k x y) . grad zeta0, by k
+  DenseMatrix centre_block;  // the degree-one block of `translation`
+  int first[3];              // the indices of degree one
+};
+
 QuasiStaticSelfGravitatingProblem::~QuasiStaticSelfGravitatingProblem() =
     default;
 
@@ -997,6 +1009,44 @@ class ComplementCoefficient : public Coefficient {
 
  private:
   Coefficient* of_;
+};
+
+// On a sphere about the origin outside the body, a component of the
+// gradient of the exterior potential whose values on that sphere are
+// sum_i c_i Y_i (so that outside it is sum_i c_i Y_i (b / r)^(l_i + 1)):
+// along a coordinate axis, or of the rotation about one, (e_k x y) . grad.
+class ExteriorGradientCoefficient : public Coefficient {
+ public:
+  ExteriorGradientCoefficient(const SurfaceHarmonics& basis, const Vector& c,
+                              int axis, bool rotation)
+      : basis_(&basis), c_(c), axis_(axis), rotation_(rotation) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    T.Transform(ip, x_);
+    const real_t r = x_.Norml2();
+    basis_->EvalWithGradient(x_, Y_, gradY_);
+    g_.SetSize(3);
+    g_ = 0.0;
+    for (int i = 0; i < c_.Size(); i++) {
+      const real_t radial = -(basis_->Degree(i) + 1) * Y_(i) / r;
+      for (int k = 0; k < 3; k++) {
+        g_(k) += c_(i) * (radial * x_(k) / r + gradY_(k, i) / r);
+      }
+    }
+    if (!rotation_) {
+      return g_(axis_);
+    }
+    // (e x y) . g = e . (y x g).
+    x_.cross3D(g_, turned_);
+    return turned_(axis_);
+  }
+
+ private:
+  const SurfaceHarmonics* basis_;
+  Vector c_;
+  int axis_;
+  bool rotation_;
+  Vector x_, Y_, g_, turned_;
+  DenseMatrix gradY_;
 };
 
 // (R - 1) y + t at the mapping's image y: what the displacement gains
@@ -2876,6 +2926,179 @@ class PartRotationCoefficient : public VectorCoefficient {
 };
 
 }  // namespace
+
+QuasiStaticSelfGravitatingProblem::ExteriorHarmonics&
+QuasiStaticSelfGravitatingProblem::Exterior() {
+  if (exterior_) {
+    return *exterior_;
+  }
+  MFEM_VERIFY(fes_u_->GetMesh()->SpaceDimension() == 3,
+              "The exterior potential's coefficients: three dimensions.");
+  MFEM_VERIFY(dtn_degree_ >= 2,
+              "The exterior potential's coefficients: an outer condition of "
+              "degree two or more.");
+  EnsureReference();
+  exterior_ = std::make_unique<ExteriorHarmonics>();
+  auto& e = *exterior_;
+  auto* ball = fes_zeta_->GetMesh();
+  Array<int> outer(ball->bdr_attributes.Max());
+  outer = 0;
+  outer[ball->bdr_attributes.Max() - 1] = 1;
+  e.analysis = std::make_unique<BoundaryHarmonicCoefficients>(
+      *fes_zeta_, outer, dtn_degree_,
+      BoundaryHarmonicCoefficients::Component::Scalar);
+  e.analysis->Coefficients(*zeta0_, e.reference);
+  const auto& basis = e.analysis->Basis();
+  const int n = basis.Size();
+  e.translation.SetSize(n, 3);
+  e.rotation.SetSize(n, 3);
+  Vector c;
+  for (int k = 0; k < 3; k++) {
+    for (const bool turning : {false, true}) {
+      ExteriorGradientCoefficient field(basis, e.reference, k, turning);
+      e.analysis->Coefficients(field, c);
+      (turning ? e.rotation : e.translation).SetCol(k, c);
+    }
+  }
+  e.centre_block.SetSize(3);
+  for (int j = 0; j < 3; j++) {
+    e.first[j] = basis.Index(1, j - 1);
+    for (int k = 0; k < 3; k++) {
+      e.centre_block(j, k) = e.translation(e.first[j], k);
+    }
+  }
+  return e;
+}
+
+void QuasiStaticSelfGravitatingProblem::ExteriorWeights(
+    int l, int m, real_t reference_radius, Vector& on_potential,
+    Vector& on_rotation, real_t& scale) {
+  auto& e = Exterior();
+  const auto& basis = e.analysis->Basis();
+  MFEM_VERIFY(l >= 2 && l <= dtn_degree_ && std::abs(m) <= l,
+              "The exterior potential's coefficients: a degree from two (in "
+              "the centre of mass's frame degree one is nothing, and the "
+              "mass is kept) to the outer condition's ("
+                  << dtn_degree_
+                  << "), above which the potential on the outer sphere is "
+                     "not the exterior one; and an order within it.");
+  const int i = basis.Index(l, m);
+  // In the frame of the centre of mass: the coefficient, less what the
+  // shift that takes the degree-one coefficients away does to it. With
+  // p the degree-one coefficients, the shift is tau = -A^{-1} p (a
+  // shift tau of the body changes the coefficients by -T tau), and the
+  // coefficient in the frame is Phi_i + T_i . tau.
+  Vector row(3), q(3);
+  for (int k = 0; k < 3; k++) {
+    row(k) = e.translation(i, k);
+  }
+  // q = A^{-T} T_i.
+  DenseMatrix transposed(e.centre_block);
+  transposed.Transpose();
+  DenseMatrixInverse inverse(transposed);
+  inverse.Mult(row, q);
+  on_potential.SetSize(basis.Size());
+  on_potential = 0.0;
+  on_potential(i) = 1.0;
+  for (int j = 0; j < 3; j++) {
+    on_potential(e.first[j]) -= q(j);
+  }
+  // And the part's net rotation beta undone: Phi + R beta, everywhere
+  // the coefficients enter.
+  on_rotation.SetSize(3);
+  for (int k = 0; k < 3; k++) {
+    on_rotation(k) = 0.0;
+    for (int j = 0; j < basis.Size(); j++) {
+      on_rotation(k) += on_potential(j) * e.rotation(j, k);
+    }
+  }
+  // As a Stokes coefficient: over the monopole's value on the sphere,
+  // carried to the reference radius.
+  Vector at_pole(3), Y;
+  at_pole = 0.0;
+  at_pole(2) = 1.0;
+  basis.Eval(at_pole, Y);
+  scale = std::pow(e.analysis->Radius() / reference_radius, l) /
+          (e.reference(0) * Y(0));
+}
+
+real_t QuasiStaticSelfGravitatingProblem::ExteriorPotential(
+    int l, int m, const Array<int>& solid_attributes,
+    real_t reference_radius) {
+  EnsureReference();
+  SyncFields();
+  Vector on_potential, on_rotation;
+  real_t scale;
+  ExteriorWeights(l, m, reference_radius, on_potential, on_rotation, scale);
+  auto& e = Exterior();
+  auto change = detail::MakeGridFunction(fes_zeta_);
+  *change = *zeta_;
+  *change -= *zeta0_;
+  Vector c;
+  e.analysis->Coefficients(*change, c);
+  Array<int> marker;
+  PartMarker(solid_attributes, marker, "ExteriorPotential");
+  DenseMatrix inertia;
+  Vector momentum, beta(3);
+  PartInertia(marker, inertia, &momentum);
+  inertia.Mult(momentum, beta);
+  return scale * (on_potential * c + on_rotation * beta);
+}
+
+void QuasiStaticSelfGravitatingProblem::ExteriorPotentialDerivative(
+    int l, int m, const Array<int>& solid_attributes, StateRows& derivative,
+    real_t reference_radius) {
+  EnsureReference();
+  SyncFields();
+  Vector on_potential, on_rotation;
+  real_t scale;
+  ExteriorWeights(l, m, reference_radius, on_potential, on_rotation, scale);
+  auto& e = Exterior();
+  // On the potential: the analysis's transpose on the weights.
+  Vector load;
+  on_potential *= scale;
+  e.analysis->LoadVector(on_potential, load);
+  load *= std::pow(e.analysis->Radius(), -2);
+  ToTrue(*fes_zeta_, load, derivative.zeta);
+  // On the displacement, through the part's net rotation
+  // beta = I^{-1} int rho x0 x v: the form int rho (c x x0) . v with
+  // c = I^{-1} (the weights on the rotation).
+  Array<int> marker;
+  PartMarker(solid_attributes, marker, "ExteriorPotentialDerivative");
+  DenseMatrix inertia;
+  PartInertia(marker, inertia, nullptr);
+  Vector c(3);
+  on_rotation *= -scale;
+  inertia.Mult(on_rotation, c);
+  PartRotationCoefficient weight(*rho_, base_map_, marker, c);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* integrator = new VectorDomainLFIntegrator(weight);
+  const IntegrationRule* rule =
+      rule_ ? rule_
+            : &IntRules.Get(fes_u_->GetMesh()->GetElementGeometry(0),
+                            2 * fes_u_->GetMaxElementOrder() + 2);
+  integrator->SetIntRule(rule);
+  form->AddDomainIntegrator(integrator);
+  form->Assemble();
+  ToTrue(*fes_u_, *form, derivative.u);
+  derivative.gamma.SetSize(gamma_.Size());
+  derivative.gamma = 0.0;
+  derivative.omega.SetSize(!spin_ ? 0 : free_centre_ ? 6 : 3);
+  derivative.omega = 0.0;
+  derivative.sea = 0.0;
+}
+
+void QuasiStaticSelfGravitatingProblem::PartMarker(
+    const Array<int>& solid_attributes, Array<int>& marker, const char* where) {
+  Mesh* mesh = fes_u_->GetMesh();
+  marker.SetSize(mesh->attributes.Max());
+  marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= marker.Size(),
+                where << ": no such attribute of the body's mesh.");
+    marker[a - 1] = 1;
+  }
+}
 
 // The part's mass density's inertia about the origin in the reference,
 // inverted, and (asked) the angular momentum of its displacement, on the

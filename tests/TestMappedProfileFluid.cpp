@@ -1766,8 +1766,10 @@ TEST(FreeRotation, WithAHistoryTheAngularMomentumIsKeptAtEveryStep) {
 
 // Measurements of the state and their derivatives in it, with the rate
 // and the centre unknowns, an ocean and ice: the sea surface's rise
-// against the solid's over a patch (SeaRise()), and the angular velocity
-// as the mantle has it (RateAgainstPart()). At a state off the
+// against the solid's over a patch (SeaRise()), the angular velocity as
+// the mantle has it (RateAgainstPart()), and coefficients of the
+// exterior potential in the centre of mass's frame without the mantle's
+// net rotation (ExteriorPotential()). At a state off the
 // reference, each derivative against differences of its own value along
 // a direction with a part in every row; and against the rigid motions of
 // the whole with their parts in the potential, the rate and the centre,
@@ -1840,6 +1842,8 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
     std::string name;
     std::function<real_t()> value;
     std::function<void(Rows&)> derivative;
+    // What its derivative may have on the rigid motions, of its size.
+    real_t on_rigid = 1e-3;
   };
   std::vector<Measurement> measurements;
   measurements.push_back(
@@ -1857,9 +1861,25 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
          }});
   }
 
-  // The rigid motions of the whole as the tangent has them, with their
-  // parts in the potential and in the rate's border.
-  problem.SetState(state);
+  // And coefficients of the exterior potential, in the frame of the
+  // centre of mass and of the mantle's no net rotation.
+  for (const auto& [l, m] :
+       std::vector<std::pair<int, int>>{{2, 1}, {2, -2}, {4, 0}}) {
+    measurements.push_back(
+        {"the exterior potential's coefficient (" + std::to_string(l) + ", " +
+             std::to_string(m) + ")",
+         [&, l = l, m = m] {
+           return problem.ExteriorPotential(l, m, b.body_attr);
+         },
+         [&, l = l, m = m](Rows& d) {
+           problem.ExteriorPotentialDerivative(l, m, b.body_attr, d);
+         }});
+  }
+
+  // The rigid motions of the whole as the tangent has them at the
+  // reference, with their parts in the potential and in the rate's
+  // border.
+  problem.SetState(reference);
   std::vector<Rows> rigid;
   {
     auto& tangent = problem.Tangent();
@@ -1900,7 +1920,40 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
               << "); on the rigid motions of the whole at most " << along_rigid
               << " of its size\n";
     EXPECT_NEAR(predicted, by_differences, 1e-6 * std::abs(by_differences));
-    EXPECT_LT(along_rigid, 1e-3);
+    EXPECT_LT(along_rigid, m.on_rigid);
+  }
+  // The exterior potential's coefficients at the reference, where their
+  // frame is exact to first order: on the rigid motions made there,
+  // nothing but the mesh's; and the coefficient of degree two and order
+  // one without the mantle's turn undone, which a turn of this body
+  // changes by its flattening.
+  {
+    problem.SetState(reference);
+    const auto on_rigid = [&](const Rows& d) {
+      real_t most = 0.0;
+      for (const auto& n : rigid) {
+        most = std::max(most, std::abs(problem.Pair(d, n)) /
+                                  std::sqrt(problem.Pair(d, d) *
+                                            problem.Pair(n, n)));
+      }
+      return most;
+    };
+    for (const auto& [l, m] :
+         std::vector<std::pair<int, int>>{{2, 1}, {3, 1}}) {
+      Rows d;
+      problem.ExteriorPotentialDerivative(l, m, b.body_attr, d);
+      const real_t with = on_rigid(d);
+      d.u = 0.0;
+      const real_t without = on_rigid(d);
+      std::cout << "at the reference, the coefficient (" << l << ", " << m
+                << ") on the rigid motions: " << with
+                << " of its size; without the mantle's turn undone " << without
+                << "\n";
+      EXPECT_LT(with, 2e-4);
+      if (l == 2 && m == 1) {
+        EXPECT_GT(without, 20.0 * with);
+      }
+    }
   }
   // The rate's own component is turned by a rotation of the whole: no
   // objective.

@@ -1112,6 +1112,54 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   mfem::real_t SurfaceIntegral(mfem::Coefficient& density);
 
   /**
+   * @brief A measurement of gravity: the change from the reference of a
+   * coefficient of the exterior gravitational potential, in the frame
+   * whose origin is the centre of mass of the whole (the body with its
+   * water and ice) and in which a part of the solid has no net rotation.
+   *
+   * The exterior potential is @f$\sum_i \Phi_i\,Y_i\,(b/r)^{l_i+1}@f$
+   * outside a sphere that holds the body, and the coefficients are read
+   * where it is that: on the outer sphere of the mesh, radius
+   * @f$b@f$, where the mapping is the identity and the class's potential
+   * is the potential in space (the applied potential is no part of it;
+   * a load's own attraction is). No statement is made on the body's
+   * surface, which is not a sphere. A rigid motion of the whole changes
+   * the coefficients at fixed places at first order, degree one by the
+   * monopole and a shift, degree two and order one by the reference's
+   * flattening and a turn; so they are no objective as the solve leaves
+   * them, and are taken to a frame: the shift that takes the degree-one
+   * coefficients away (the centre of mass's, whose frame it then is:
+   * degree one is nothing there, and is refused), and the part's net
+   * rotation @f$\mathbf I^{-1}\int\tilde\rho\,\boldsymbol\varphi_e
+   * \times\mathbf u@f$ undone, each at first order by the reference
+   * potential's gradient on the outer sphere.
+   *
+   * The value is a Stokes coefficient: over the monopole's value and
+   * carried to @p reference_radius, @f$\Delta C_i = (\Phi_i / \Phi_0
+   * Y_0)\,(b/a)^{l_i}@f$, so that the exterior potential's change is
+   * @f$(GM/r)\sum_i (a/r)^{l_i}\Delta C_i Y_i@f$; times the radius it
+   * is the geoid's height. In the class's harmonics (SurfaceHarmonics:
+   * real, of unit norm on the unit sphere; the geodesists' fully
+   * normalised ones are these times @f$\sqrt{4\pi}@f$).
+   *
+   * Degrees from two to the outer condition's: above it the outer
+   * sphere has a condition of no flux and the potential on it is not
+   * the exterior one. Three dimensions.
+   *
+   * @param solid_attributes The part without net rotation (the mantle),
+   * by the body's domain attributes.
+   */
+  mfem::real_t ExteriorPotential(int l, int m,
+                                 const mfem::Array<int>& solid_attributes,
+                                 mfem::real_t reference_radius = 1.0);
+  /** @brief The derivative of ExteriorPotential() in the state, by
+   * rows. */
+  void ExteriorPotentialDerivative(int l, int m,
+                                   const mfem::Array<int>& solid_attributes,
+                                   StateRows& derivative,
+                                   mfem::real_t reference_radius = 1.0);
+
+  /**
    * @brief A measurement of the rotation (SetRotation()): the angular
    * velocity as a part of the solid has it,
    * @f$\boldsymbol\Omega + \boldsymbol\theta\times\boldsymbol\Omega@f$
@@ -1284,6 +1332,14 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   TangentDefect tangent_defect_;
   void PartInertia(const mfem::Array<int>& marker, mfem::DenseMatrix& inverse,
                    mfem::Vector* momentum);
+  void PartMarker(const mfem::Array<int>& solid_attributes,
+                  mfem::Array<int>& marker, const char* where);
+  struct ExteriorHarmonics;
+  std::unique_ptr<ExteriorHarmonics> exterior_;
+  ExteriorHarmonics& Exterior();
+  void ExteriorWeights(int l, int m, mfem::real_t reference_radius,
+                       mfem::Vector& on_potential, mfem::Vector& on_rotation,
+                       mfem::real_t& scale);
   bool spin_ = false;
   std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;
   mfem::Vector Omega_, spin_c0_, centre_, spin_cc0_;
