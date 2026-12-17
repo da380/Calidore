@@ -828,3 +828,31 @@ calidore_discover_tests(TestMixedProblemGauged SLOW
 add_executable(TestLevelBorderSources TestLevelBorderSources.cpp)
 target_link_libraries(TestLevelBorderSources PRIVATE Calidore gtest_main)
 gtest_discover_tests(TestLevelBorderSources)
+
+# The examples that check themselves, as tests: a small case each, run
+# where the tests run (for ../data), on four ranks in a parallel build.
+function(calidore_example_test example)
+    if(NOT TARGET ${example})
+        return()
+    endif()
+    cmake_parse_arguments(arg "SLOW;SLOW_IN_SERIAL" "" "" ${ARGN})
+    if(USE_MPI)
+        add_test(NAME example_${example}_np4
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4
+                         $<TARGET_FILE:${example}>
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        if(arg_SLOW)
+            set_tests_properties(example_${example}_np4
+                                 PROPERTIES LABELS "slow")
+        endif()
+    else()
+        add_test(NAME example_${example}
+                 COMMAND $<TARGET_FILE:${example}>
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        if(arg_SLOW OR arg_SLOW_IN_SERIAL)
+            set_tests_properties(example_${example} PROPERTIES LABELS "slow")
+        endif()
+    endif()
+endfunction()
+
+calidore_example_test(rotating_reference_state SLOW_IN_SERIAL)

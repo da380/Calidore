@@ -9,6 +9,11 @@
   serial problem's shape, coefficient by coefficient. The projections
   are sums over the ranks' elements and each sweep a parallel solve of
   the potential on the mapped body, which is what these runs exercise.
+
+  And in three dimensions, the figure a rotating body has: the ball with
+  a core of falling density under a uniform mantle, turning about the
+  last axis, its shape in the zonal harmonics of degrees two and four,
+  against the serial problem's.
 */
 
 #include <mpi.h>
@@ -138,6 +143,77 @@ void RunCase(bool layered) {
   }
 }
 
+// The ball with a core, turning: the centrifugal potential of a rate
+// whose square is a twentieth of G times the mantle's density.
+template <typename MeshT, typename SpaceT>
+Result RunTurning(MeshT& mesh, real_t r_outer) {
+  using namespace equilibrium_potential_test;
+  const int dim = 3, max_degree = 4;
+  const real_t omega2 = 0.05;
+  H1_FECollection fec(2, dim);
+  SpaceT fes(&mesh, &fec);
+  FunctionCoefficient falling(
+      [](const Vector& x) { return CoreDensity(x.Norml2()); });
+  ConstantCoefficient mantle(kRhoM), none(0.0);
+  Array<int> attributes({1, 2, 3});
+  Array<Coefficient*> pieces;
+  pieces.Append(&falling);
+  pieces.Append(&mantle);
+  pieces.Append(&none);
+  PWCoefficient rho0(attributes, pieces);
+  HydrostaticFigureOptions options;
+  options.max_degree = max_degree;
+  SurfaceHarmonics harmonics(dim, max_degree);
+  for (int l = 2; l <= max_degree; l += 2) {
+    options.harmonics.push_back(harmonics.Index(l, 0));
+  }
+  options.radial_degree = 3;
+  options.uniform_layers = {0, 1};
+  HydrostaticFigure figure(fes, rho0, {0.0, kRc, 1.0},
+                           Array<int>({0, 1, -1}), r_outer, 1.0, options);
+  figure.SetAppliedPotential([omega2](const Vector& x) {
+    return -0.5 * omega2 * (x(0) * x(0) + x(1) * x(1));
+  });
+  const bool ok = figure.Solve();
+  MFEM_VERIFY(ok, "the figure");
+  Result r;
+  r.shape = figure.Mapping().Coefficients();
+  r.iterations = figure.Report().iterations;
+  r.misfit = figure.Report().misfits.back();
+  Vector ex(3), ez(3);
+  ex = 0.0;
+  ez = 0.0;
+  ex(0) = 1.0;
+  ez(2) = 1.0;
+  r.along_x = 1.0 + figure.Mapping().Shift(1.0, ex);
+  r.along_y = 1.0 + figure.Mapping().Shift(1.0, ez);
+  return r;
+}
+
+void RunTurningCase() {
+  const std::string label = "turning ball";
+  Mesh smesh("../data/spherical_fluid_core_buffer_3d.mesh", 1, 1);
+  Vector lo, hi;
+  smesh.GetBoundingBox(lo, hi);
+  const real_t r_outer = hi.Normlinf();
+  ParMesh pmesh(MPI_COMM_WORLD, smesh);
+  const Result par =
+      RunTurning<ParMesh, ParFiniteElementSpace>(pmesh, r_outer);
+  const Result ser = RunTurning<Mesh, FiniteElementSpace>(smesh, r_outer);
+  DenseMatrix difference(par.shape);
+  difference -= ser.shape;
+  Check(difference.MaxMaxNorm() / ser.shape.MaxMaxNorm(), 1e-7,
+        label + ": the shape against the serial problem's");
+  Check(par.misfit, 1e-8, label + ": the level misfit at the end");
+  Check(par.iterations - ser.iterations, 2.5,
+        label + ": the iterations against the serial problem's");
+  // Flattened at the poles, by an amount of the rate's order.
+  const double flattening = 1.0 - par.along_y / par.along_x;
+  Check(flattening > 5e-3 && flattening < 5e-2 ? 0.0 : 1.0, 0.0,
+        label + ": flattened at the poles (" + std::to_string(flattening) +
+            ")");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -145,6 +221,7 @@ int main(int argc, char* argv[]) {
   Hypre::Init();
   RunCase(false);
   RunCase(true);
+  RunTurningCase();
   if (Mpi::Root()) {
     std::cout << num_checks << " checks, " << num_failures << " failures\n";
   }

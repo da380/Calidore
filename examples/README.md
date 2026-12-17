@@ -15,8 +15,11 @@ Each program will solve one problem or show one feature, check itself
 against a closed form or a second formulation, and run a small case
 under the test suite.
 
-Nothing of the new set is here yet, and `-DBUILD_EXAMPLES=ON` builds
-nothing for the moment.
+The set so far (`-DBUILD_EXAMPLES=ON` builds it):
+
+| program | what it shows |
+|---|---|
+| `rotating_reference_state` | The reference state of an Earth-like body of two layers turning at the Earth's rate, made whole: its hydrostatic figure, the potential, the stress that holds the mantle, and the general class of deformation set up on them. Checked against Clairaut's equation. The body is `earth_like_model.hpp`, the steps `earth_like_reference.hpp`, which later programs start from. |
 
 The former set is in [`parked/`](parked/README.md). It is not built and
 not maintained: its sources are kept as they were on the day they were
