@@ -1,4 +1,6 @@
 #include <chrono>
+#include <memory>
+#include <functional>
 
 #include "EquilibriumPotentialTestCommon.hpp"
 #include "FrameMoveTestCommon.hpp"
@@ -1759,6 +1761,298 @@ TEST(FreeRotation, WithAHistoryTheAngularMomentumIsKeptAtEveryStep) {
     // The relaxation is seen by the rotation.
     EXPECT_GT(moved.Norml2() / omega.Norml2(), 1e-3);
     last = omega;
+  }
+}
+
+// Measurements of the state and their derivatives in it, with the rate
+// and the centre unknowns, an ocean and ice: the sea surface's rise
+// against the solid's over a patch (SeaRise()), and the angular velocity
+// as the mantle has it (RateAgainstPart()). At a state off the
+// reference, each derivative against differences of its own value along
+// a direction with a part in every row; and against the rigid motions of
+// the whole with their parts in the potential, the rate and the centre,
+// which change neither (where the rate's own components, which are no
+// objective, are turned).
+TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
+  using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+  using nonlinear_test::SmoothField;
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& problem = spinning.problem;
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  FunctionCoefficient cap([](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m;
+  });
+  problem.SetOcean(depth, gravity, 0.4, b.surface);
+  problem.SetIce(none, cap);
+
+  // A state off the reference, and a direction, with a part in every
+  // row.
+  const auto rows = [&](real_t size, real_t phase) {
+    Rows r;
+    problem.GetState(r);
+    VectorFunctionCoefficient u_c(3, [=](const Vector& x, Vector& u) {
+      SmoothField(x, u, size, phase);
+    });
+    FunctionCoefficient z_c([=](const Vector& x) {
+      return size * std::sin(1.7 * x[0] + phase) * std::cos(1.1 * x[1] - 0.2);
+    });
+    GridFunction u(&b.fes_u), z(&b.fes_zeta);
+    u.ProjectCoefficient(u_c);
+    z.ProjectCoefficient(z_c);
+    r.u = u;
+    r.zeta = z;
+    r.gamma = 0.7 * size;
+    for (int k = 0; k < r.omega.Size(); k++) {
+      r.omega(k) = size * std::cos(phase + 1.3 * k);
+    }
+    r.sea = -0.4 * size;
+    return r;
+  };
+  Rows reference;
+  problem.GetState(reference);
+  ASSERT_EQ(reference.omega.Size(), 6);
+  const auto add = [](const Rows& a, real_t factor, const Rows& d) {
+    Rows r = a;
+    r.u.Add(factor, d.u);
+    r.zeta.Add(factor, d.zeta);
+    r.gamma.Add(factor, d.gamma);
+    r.omega.Add(factor, d.omega);
+    r.sea += factor * d.sea;
+    return r;
+  };
+  const Rows state = add(reference, 1.0, rows(2e-3, 0.3));
+  const Rows direction = rows(1.0, 1.9);
+
+  // The measurements: the sea over a patch about a point of the ocean,
+  // and the three components of the rate as the mantle has it.
+  FunctionCoefficient patch([](const Vector& x) {
+    const real_t c = (-0.8 * x[2] + 0.6 * x[1]) / x.Norml2();
+    return std::exp(-6.0 * (1.0 - c));
+  });
+  struct Measurement {
+    std::string name;
+    std::function<real_t()> value;
+    std::function<void(Rows&)> derivative;
+  };
+  std::vector<Measurement> measurements;
+  measurements.push_back(
+      {"the sea's rise over a patch", [&] { return problem.SeaRise(patch); },
+       [&](Rows& d) { problem.SeaRiseDerivative(patch, d); }});
+  for (int k = 0; k < 3; k++) {
+    Vector e(3);
+    e = 0.0;
+    e(k) = 1.0;
+    measurements.push_back(
+        {"the rate against the mantle, component " + std::to_string(k),
+         [&, k] { return problem.RateAgainstPart(b.body_attr)(k); },
+         [&, e](Rows& d) {
+           problem.RateAgainstPartDerivative(b.body_attr, e, d);
+         }});
+  }
+
+  // The rigid motions of the whole as the tangent has them, with their
+  // parts in the potential and in the rate's border.
+  problem.SetState(state);
+  std::vector<Rows> rigid;
+  {
+    auto& tangent = problem.Tangent();
+    for (int j = 0; j < tangent.NumRigidMotions(); j++) {
+      Rows n;
+      n.u = tangent.RigidMotion(j);
+      n.zeta = tangent.RigidMotionPartner(j);
+      n.gamma.SetSize(reference.gamma.Size());
+      n.gamma = 0.0;
+      n.omega = tangent.RigidMotionBorder(j);
+      n.sea = 0.0;
+      rigid.push_back(n);
+    }
+  }
+  ASSERT_EQ(rigid.size(), 6u);
+
+  const real_t eps = 1e-6;
+  for (const auto& m : measurements) {
+    problem.SetState(state);
+    Rows d;
+    m.derivative(d);
+    const real_t predicted = problem.Pair(d, direction);
+    problem.SetState(add(state, eps, direction));
+    const real_t plus = m.value();
+    problem.SetState(add(state, -eps, direction));
+    const real_t minus = m.value();
+    const real_t by_differences = (plus - minus) / (2.0 * eps);
+    real_t along_rigid = 0.0;
+    for (const auto& n : rigid) {
+      along_rigid = std::max(along_rigid,
+                             std::abs(problem.Pair(d, n)) /
+                                 std::sqrt(problem.Pair(d, d) *
+                                           problem.Pair(n, n)));
+    }
+    std::cout << m.name << ": the derivative along the direction " << predicted
+              << ", by differences " << by_differences << " (apart by "
+              << std::abs(predicted / by_differences - 1.0)
+              << "); on the rigid motions of the whole at most " << along_rigid
+              << " of its size\n";
+    EXPECT_NEAR(predicted, by_differences, 1e-6 * std::abs(by_differences));
+    EXPECT_LT(along_rigid, 1e-3);
+  }
+  // The rate's own component is turned by a rotation of the whole: no
+  // objective.
+  {
+    Rows d = rows(0.0, 0.0);
+    d.u = 0.0;
+    d.zeta = 0.0;
+    d.omega = 0.0;
+    d.omega(0) = 1.0;
+    real_t along_rigid = 0.0;
+    for (const auto& n : rigid) {
+      along_rigid = std::max(along_rigid,
+                             std::abs(problem.Pair(d, n)) /
+                                 std::sqrt(problem.Pair(d, d) *
+                                           problem.Pair(n, n)));
+    }
+    std::cout << "the rate's own first component on the rigid motions: "
+              << along_rigid << "\n";
+    EXPECT_GT(along_rigid, 1e-2);
+  }
+}
+
+// The static adjoint with everything on: the mapped body with a fluid
+// core, the rate and the centre unknowns, an ocean whose shore moves and
+// an ice cap made of its water. Two measurements, the sea's rise over a
+// patch and the rate as the mantle has it across the axis (the axis's
+// movement); each one's derivative in the ice's size by its adjoint
+// state, against the measurement at states found again with more ice:
+// the remainder falls as the square of the step.
+TEST(FreeRotation, TaylorTestOfTheAdjointWithAnOceanAndIce) {
+  using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  real_t ice_size = 0.02;
+  FunctionCoefficient cap([&ice_size](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return ice_size * m * m;
+  });
+  // Problems on the one reference, the ice as it stands when each is
+  // made.
+  const auto make = [&] {
+    auto q = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+        &b.fes_u, &b.fes_zeta, &b.fes_c, *p.E, spinning.law, *spinning.s.rho,
+        kG, DtNDegree(3), &p.map);
+    q->SetRotation(p.spec.AngularVelocity(3));
+    q->SetProfileFluid({{b.core, &spinning.s.profile}},
+                       spinning.s.potential->Potential());
+    q->SetOcean(depth, gravity, 0.4, b.surface);
+    q->SetIce(none, cap);
+    q->Options().refresh_contraction = 0.0;
+    q->Options().eliminate_fluid_border = true;
+    q->Options().rel_tol = 1e-11;
+    return q;
+  };
+  FunctionCoefficient patch([](const Vector& x) {
+    const real_t c = (-0.8 * x[2] + 0.6 * x[1]) / x.Norml2();
+    return std::exp(-6.0 * (1.0 - c));
+  });
+  Vector across(3);
+  across = 0.0;
+  across(0) = 1.0;
+  const auto measure = [&](QuasiStaticSelfGravitatingProblem& q, int which) {
+    return which == 0 ? q.SeaRise(patch) : q.RateAgainstPart(b.body_attr)(0);
+  };
+  const char* const names[2] = {"the sea's rise over the patch",
+                                "the rate across the axis, as the mantle has it"};
+
+  auto problem = make();
+  ASSERT_TRUE(problem->Solve());
+  ASSERT_TRUE(problem->TangentIsSymmetric());
+  Rows state;
+  problem->GetState(state);
+  // The residual's derivative in the ice's size (by its own size), at
+  // the state held.
+  Rows slope;
+  {
+    const real_t eps = 1e-4;
+    Rows minus;
+    ice_size = 0.02 * (1.0 + eps);
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(slope);
+    }
+    ice_size = 0.02 * (1.0 - eps);
+    {
+      auto q = make();
+      q->SetState(state);
+      q->Residual(minus);
+    }
+    ice_size = 0.02;
+    slope.u -= minus.u;
+    slope.zeta -= minus.zeta;
+    slope.gamma -= minus.gamma;
+    slope.omega -= minus.omega;
+    slope.sea -= minus.sea;
+    for (Vector* row : {&slope.u, &slope.zeta, &slope.gamma, &slope.omega}) {
+      *row *= 0.5 / eps;
+    }
+    slope.sea *= 0.5 / eps;
+  }
+  real_t value[2], predicted[2];
+  for (int which = 0; which < 2; which++) {
+    Rows derivative, adjoint;
+    value[which] = measure(*problem, which);
+    if (which == 0) {
+      problem->SeaRiseDerivative(patch, derivative);
+    } else {
+      problem->RateAgainstPartDerivative(b.body_attr, across, derivative);
+    }
+    ASSERT_TRUE(problem->SolveTangent(derivative, adjoint));
+    predicted[which] = -problem->Pair(adjoint, slope);
+    const auto defect = problem->LastTangentDefect();
+    std::cout << names[which] << ": " << value[which]
+              << "; its derivative in the ice's size by the adjoint "
+              << predicted[which] << " (the tangent on the adjoint state off "
+              << "the load by " << defect.u << ", " << defect.zeta << ", "
+              << defect.borders << ")\n";
+  }
+  const real_t steps[2] = {0.2, 0.1};
+  real_t remainder[2][2], change[2][2];
+  for (int k = 0; k < 2; k++) {
+    ice_size = 0.02 * (1.0 + steps[k]);
+    auto q = make();
+    ASSERT_TRUE(q->Solve());
+    for (int which = 0; which < 2; which++) {
+      change[which][k] = measure(*q, which) - value[which];
+      remainder[which][k] =
+          std::abs(change[which][k] - steps[k] * predicted[which]);
+    }
+  }
+  ice_size = 0.02;
+  for (int which = 0; which < 2; which++) {
+    const real_t order = std::log2(remainder[which][0] / remainder[which][1]);
+    std::cout << names[which] << ": the change over the step "
+              << change[which][0] / steps[0] << ", " << change[which][1] / steps[1]
+              << "; the remainder over the change "
+              << remainder[which][0] / std::abs(change[which][0]) << ", "
+              << remainder[which][1] / std::abs(change[which][1])
+              << "; its order " << order << "\n";
+    // (Where the measurement is all but linear in the ice the remainder
+    // is small beside the change and its order is not well found: the
+    // shore moves by points of the rule.)
+    EXPECT_TRUE((order > 1.6 && order < 2.6) ||
+                remainder[which][1] < 1e-3 * std::abs(change[which][1]));
+    EXPECT_LT(remainder[which][1], 5e-2 * std::abs(change[which][1]));
   }
 }
 

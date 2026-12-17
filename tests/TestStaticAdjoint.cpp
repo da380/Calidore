@@ -1,0 +1,273 @@
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <vector>
+
+#include "GravitatingHistoryTestCommon.hpp"
+#include "TestCommon.hpp"
+
+/*
+  The static adjoint of the general self-gravitating class
+  (QuasiStaticSelfGravitatingProblem::SolveTangent(), with GetState(),
+  SetState(), Residual() and Pair() on the state's rows).
+
+  On the disc with a fluid core, a quadratic law and a surface load of
+  finite size. An objective is linear in the state, with a part in each
+  row: the displacement's flux through the surface against a weight, the
+  potential against a weight, and the fluid's shift against the
+  potential's mean. Its adjoint state is one solve with the tangent at
+  the state found, the objective's derivative as the load; the
+  objective's derivative along a direction of the coefficients is then
+  minus the adjoint state paired with the residual's derivative along
+  it, which is taken here by differences of the residual at the state
+  held.
+
+  - Taylor tests: the objective by solving again with the coefficients
+    moved, against the adjoint's first order; the remainder falls as the
+    square of the step. Directions: the load's size and the two moduli.
+  - The same derivative the other way: the state's derivative along the
+    direction by a solve of the tangent, paired with the objective's.
+    The two agree to the solves' tolerance (the tangent is symmetric).
+  - An objective that is not invariant under the null vectors (in two
+    dimensions, the fluid's shift without the potential's mean) is
+    refused.
+  - A state read from one problem and set on another has its residual.
+*/
+
+namespace {
+
+using namespace gravitating_history_test;
+using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+
+struct Disc {
+  HistoryBody b{2, 2};
+  real_t load_size = 0.03;
+  FunctionCoefficient sigma;
+  QuadraticMaterialLaw law;
+  real_t mu0, lambda0;
+
+  Disc()
+      : sigma([this](const Vector& x) { return Load(x, load_size); }),
+        law(2, b.C_unrelaxed, &b.T0),
+        mu0(b.mu_unrelaxed.constant),
+        lambda0(b.lambda_unrelaxed.constant) {}
+
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem() {
+    auto p = b.Problem(law, &sigma);
+    p->Options().rel_tol = 1e-12;
+    return p;
+  }
+
+  // The coefficients at a distance h along a direction: 0 the load's
+  // size, 1 the shear modulus, 2 the first Lame modulus, each by its own
+  // size.
+  void Move(int direction, real_t h) {
+    load_size = 0.03 * (direction == 0 ? 1.0 + h : 1.0);
+    b.mu_unrelaxed.constant = mu0 * (direction == 1 ? 1.0 + h : 1.0);
+    b.lambda_unrelaxed.constant = lambda0 * (direction == 2 ? 1.0 + h : 1.0);
+  }
+
+  // The objective's derivative in the state. Its parts: 1 the
+  // displacement's flux through the surface against a weight of degree
+  // two, 2 the potential against a weight without a mean, 4 the fluid's
+  // shift alone, 8 the fluid's shift less the potential's mean.
+  Rows Objective(int parts) {
+    Rows d;
+    FunctionCoefficient weight([](const Vector& x) {
+      const real_t r2 = x * x;
+      return (x(0) * x(0) - x(1) * x(1)) / r2 + 0.7 * x(0) * x(1) / r2;
+    });
+    FunctionCoefficient potential_weight([](const Vector& x) {
+      return x(0) * x(1) * std::exp(-(x * x)) +
+             0.3 * (x(0) * x(0) - x(1) * x(1));
+    });
+    LinearForm flux(&b.fes_u);
+    flux.AddBoundaryIntegrator(new VectorBoundaryFluxLFIntegrator(weight),
+                               b.surface);
+    flux.Assemble();
+    d.u = flux;
+    LinearForm on_potential(&b.fes_zeta);
+    on_potential.AddDomainIntegrator(new DomainLFIntegrator(potential_weight));
+    on_potential.Assemble();
+    d.zeta = on_potential;
+    d.zeta -= d.zeta.Sum() / d.zeta.Size();
+    d.gamma.SetSize(1);
+    d.gamma = 0.0;
+    if (!(parts & 1)) {
+      d.u = 0.0;
+    }
+    if (!(parts & 2)) {
+      d.zeta = 0.0;
+    }
+    if (parts & (4 | 8)) {
+      d.gamma = 0.2;
+    }
+    if (parts & 8) {
+      d.zeta -= 0.2 / d.zeta.Size();
+    }
+    return d;
+  }
+
+  // The residual's derivative along a direction at a state held, by
+  // central differences.
+  Rows ResidualDerivative(int direction, const Rows& state) {
+    const real_t eps = 1e-5;
+    Rows plus, minus;
+    Move(direction, eps);
+    {
+      auto q = Problem();
+      q->SetState(state);
+      q->Residual(plus);
+    }
+    Move(direction, -eps);
+    {
+      auto q = Problem();
+      q->SetState(state);
+      q->Residual(minus);
+    }
+    Move(direction, 0.0);
+    for (Vector* row : {&plus.u, &plus.zeta, &plus.gamma}) {
+      *row *= 0.5 / eps;
+    }
+    plus.u.Add(-0.5 / eps, minus.u);
+    plus.zeta.Add(-0.5 / eps, minus.zeta);
+    plus.gamma.Add(-0.5 / eps, minus.gamma);
+    return plus;
+  }
+};
+
+const char* const kDirections[3] = {"the load's size", "the shear modulus",
+                                    "the first Lame modulus"};
+
+}  // namespace
+
+TEST(StaticAdjoint, AStateSetOnAnotherProblemHasItsResidual) {
+  Disc d;
+  auto p = d.Problem();
+  ASSERT_TRUE(p->Solve());
+  Rows state, found, again;
+  p->GetState(state);
+  p->Residual(found);
+  auto q = d.Problem();
+  q->Residual(again);
+  const real_t load = std::sqrt(q->Pair(again, again));
+  q->SetState(state);
+  q->Residual(again);
+  Rows back;
+  q->GetState(back);
+  back.u -= state.u;
+  back.zeta -= state.zeta;
+  back.gamma -= state.gamma;
+  again.u -= found.u;
+  again.zeta -= found.zeta;
+  again.gamma -= found.gamma;
+  std::cout << "the residual at the reference " << load
+            << ", at the state found " << std::sqrt(p->Pair(found, found))
+            << "; of the state set on another problem, apart by "
+            << std::sqrt(q->Pair(again, again)) << "\n";
+  EXPECT_EQ(std::sqrt(q->Pair(back, back)), 0.0);
+  EXPECT_LT(std::sqrt(q->Pair(again, again)), 1e-12 * load);
+  EXPECT_LT(std::sqrt(p->Pair(found, found)), 1e-6 * load);
+}
+
+TEST(StaticAdjoint, TaylorTestsOnADiscWithAFluidCore) {
+  Disc d;
+  auto p = d.Problem();
+  ASSERT_TRUE(p->Solve());
+  ASSERT_TRUE(p->TangentIsSymmetric());
+  Rows state;
+  p->GetState(state);
+  for (const int parts : {1 | 2, 8}) {
+    const Rows objective = d.Objective(parts);
+    const real_t J0 = p->Pair(objective, state);
+    Rows adjoint;
+    ASSERT_TRUE(p->SolveTangent(objective, adjoint));
+    const auto defect = p->LastTangentDefect();
+    std::cout << "the objective's parts " << parts << ": its value " << J0
+              << "; the tangent on the adjoint state off the load by "
+              << defect.u << " (displacement), " << defect.zeta
+              << " (potential), " << defect.borders << " (the fluid's)\n";
+    EXPECT_LT(defect.u, 2e-2);
+    for (int direction = 0; direction < 3; direction++) {
+      const Rows dr = d.ResidualDerivative(direction, state);
+      const real_t predicted = -p->Pair(adjoint, dr);
+      real_t remainder[2], change[2];
+      const real_t steps[2] = {0.02, 0.01};
+      for (int k = 0; k < 2; k++) {
+        d.Move(direction, steps[k]);
+        auto q = d.Problem();
+        ASSERT_TRUE(q->Solve());
+        Rows moved;
+        q->GetState(moved);
+        change[k] = q->Pair(objective, moved) - J0;
+        remainder[k] = std::abs(change[k] - steps[k] * predicted);
+      }
+      d.Move(direction, 0.0);
+      const real_t order = std::log2(remainder[0] / remainder[1]);
+      std::cout << "  " << kDirections[direction]
+                << ": the adjoint's derivative " << predicted
+                << ", the change over the step " << change[1] / steps[1]
+                << "; the remainder over the change "
+                << remainder[1] / std::abs(change[1]) << ", its order " << order
+                << "\n";
+      EXPECT_GT(order, 1.7);
+      EXPECT_LT(order, 2.3);
+      EXPECT_LT(remainder[1], 2e-2 * std::abs(change[1]));
+    }
+  }
+}
+
+// The same number by the state's derivative: the tangent solved with
+// minus the residual's derivative as its load, paired with the
+// objective's. One solve for each direction where the adjoint takes one
+// for each objective; the tangent is symmetric and the two agree.
+TEST(StaticAdjoint, TheAdjointPairsWithTheStatesDerivative) {
+  Disc d;
+  auto p = d.Problem();
+  ASSERT_TRUE(p->Solve());
+  Rows state;
+  p->GetState(state);
+  const Rows objective = d.Objective(1 | 2 | 8);
+  Rows adjoint;
+  ASSERT_TRUE(p->SolveTangent(objective, adjoint));
+  for (int direction = 0; direction < 3; direction++) {
+    Rows load = d.ResidualDerivative(direction, state);
+    const real_t by_adjoint = -p->Pair(adjoint, load);
+    load.u.Neg();
+    load.zeta.Neg();
+    load.gamma.Neg();
+    Rows derivative;
+    // (The residual's derivative has the mesh's part along the rigid
+    // motions, which the solve projects out; the rows that are held are
+    // the potential's and the fluid's.)
+    ASSERT_TRUE(p->SolveTangent(load, derivative));
+    const real_t by_tangent = p->Pair(objective, derivative);
+    std::cout << kDirections[direction] << ": by the adjoint " << by_adjoint
+              << ", by the state's derivative " << by_tangent << "\n";
+    EXPECT_NEAR(by_tangent, by_adjoint, 1e-7 * std::abs(by_adjoint));
+  }
+}
+
+// In two dimensions a constant added to the potential and to the fluid's
+// shift is a null vector of the whole. The shift alone is not invariant
+// under it: its derivative is no compatible load, and the solve says so.
+TEST(StaticAdjoint, AnObjectiveThatIsNotInvariantIsRefused) {
+  Disc d;
+  auto p = d.Problem();
+  ASSERT_TRUE(p->Solve());
+  Rows adjoint;
+  testing::internal::CaptureStdout();
+  const bool taken = p->SolveTangent(d.Objective(4), adjoint);
+  const std::string said = testing::internal::GetCapturedStdout();
+  const auto defect = p->LastTangentDefect();
+  std::cout << "the fluid's shift alone as an objective: the tangent on the "
+               "solution off the load by "
+            << defect.zeta << " in the potential's row\n";
+  EXPECT_FALSE(taken);
+  EXPECT_GT(defect.zeta, 1e-3);
+  EXPECT_NE(said.find("not compatible"), std::string::npos);
+  // With the potential's mean taken off it, it is one.
+  EXPECT_TRUE(p->SolveTangent(d.Objective(8), adjoint));
+  EXPECT_LT(p->LastTangentDefect().zeta, 1e-9);
+}

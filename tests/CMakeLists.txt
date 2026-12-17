@@ -504,6 +504,11 @@ target_link_libraries(TestRadialRelaxation PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRadialRelaxation SLOW
     Dims/RadialRelaxation.AHeldLoadStepByStep/*)
 
+add_executable(TestStaticAdjoint TestStaticAdjoint.cpp)
+target_link_libraries(TestStaticAdjoint PRIVATE Calidore gtest_main)
+calidore_discover_tests(TestStaticAdjoint SLOW
+    StaticAdjoint.TaylorTestsOnADiscWithAFluidCore)
+
 add_executable(TestRigidPartners TestRigidPartners.cpp)
 target_link_libraries(TestRigidPartners PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestRigidPartners SLOW
@@ -734,6 +739,7 @@ target_link_libraries(TestMappedProfileFluid PRIVATE Calidore gtest_main)
 calidore_discover_tests(TestMappedProfileFluid SLOW
     FreeRotation.TheStateConservesTheAngularMomentum
     FreeRotation.AnOceanAndIceWithTheRateFree
+    FreeRotation.TaylorTestOfTheAdjointWithAnOceanAndIce
     FreeRotation.ResidualAndTangentByDifferences
     FreeRotation.WithAThinOceanByDifferences
     FreeRotation.WithAHistoryTheAngularMomentumIsKeptAtEveryStep

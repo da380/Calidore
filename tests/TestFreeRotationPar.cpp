@@ -16,9 +16,14 @@
     through as unknowns (SetRotation), a profile fluid and a thin ocean
     whose water an ice cap off the axis has taken: the rate, the centre,
     the sea surface's level and the ocean's area.
+  - The static adjoint at that state (SolveTangent()): a measurement of
+    the sea over a patch (SeaRise()), its derivative in the ice's size
+    by the adjoint state and by the state's derivative, which agree, and
+    against the serial problem's.
 */
 
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include "EquilibriumPotentialTestCommon.hpp"
@@ -109,6 +114,10 @@ struct Found {
   Vector rate, centre;
   real_t sea_level = 0.0, area = 0.0, u = 0.0, sea_residual = 0.0;
   int iterations = 0;
+  // The adjoint: a measurement of the sea, its derivative in the ice's
+  // size by the adjoint state and by the state's derivative.
+  bool adjoint_solved = false, tangent_solved = false;
+  real_t sea_rise = 0.0, by_adjoint = 0.0, by_tangent = 0.0;
 };
 
 Found Run(MPI_Comm comm) {
@@ -201,20 +210,26 @@ Found Run(MPI_Comm comm) {
     // an ice cap off the axis made of the ocean's water.
     PushedStress pushed(dim, stress, map);
     QuadraticMaterialLaw law(dim, Xi, &pushed);
-    FunctionCoefficient ice([](const Vector& x) {
-      return 0.012 * std::exp(-8.0 * (1.0 - Cosine(x)));
+    real_t ice_size = 0.012;
+    FunctionCoefficient ice([&ice_size](const Vector& x) {
+      return ice_size * std::exp(-8.0 * (1.0 - Cosine(x)));
     });
     FunctionCoefficient depth(
         [](const Vector& x) { return -0.03 * x[2] / x.Norml2(); });
     ConstantCoefficient gravity(model.q.back() / (kR * kR));
-    QuasiStaticSelfGravitatingProblem problem(
-        &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim), &map);
-    problem.SetRotation(omega);
-    problem.SetProfileFluid({{core, &profile}}, potential.Potential());
-    problem.SetSurfaceLoad(ice, surface);
-    problem.SetOcean(depth, gravity, 0.4, surface);
-    problem.Options().refresh_contraction = 0.0;
-    problem.Options().eliminate_fluid_border = true;
+    const auto make = [&] {
+      auto made = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+          &fes_u, &fes_zeta, &fes_c, *E, law, rho, kG, DtNDegree(dim), &map);
+      made->SetRotation(omega);
+      made->SetProfileFluid({{core, &profile}}, potential.Potential());
+      made->SetSurfaceLoad(ice, surface);
+      made->SetOcean(depth, gravity, 0.4, surface);
+      made->Options().refresh_contraction = 0.0;
+      made->Options().eliminate_fluid_border = true;
+      return made;
+    };
+    auto held = make();
+    auto& problem = *held;
     found.nonlinear_solved = problem.Solve();
     Vector r_u, r_zeta, r_gamma, r_omega;
     problem.Residual(r_u, r_zeta, r_gamma, r_omega);
@@ -225,6 +240,48 @@ Found Run(MPI_Comm comm) {
     found.sea_residual = problem.SeaResidual();
     found.u = problem.Displacement().ComputeL2Error(zero);
     found.iterations = problem.Iterations();
+
+    // The static adjoint at the state found. The measurement: the sea's
+    // rise against the solid over a patch of the ocean. Its derivative
+    // in the ice's size, by the adjoint state paired with the residual's
+    // derivative (differences of the residual at the state held), and
+    // by the state's derivative paired with the measurement's.
+    using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+    FunctionCoefficient patch([](const Vector& x) {
+      const real_t c = (-0.8 * x[2] + 0.6 * x[1]) / x.Norml2();
+      return std::exp(-6.0 * (1.0 - c));
+    });
+    Rows state, measured, adjoint;
+    problem.GetState(state);
+    found.sea_rise = problem.SeaRise(patch);
+    problem.SeaRiseDerivative(patch, measured);
+    found.adjoint_solved = problem.SolveTangent(measured, adjoint);
+    const real_t eps = 1e-4;
+    const auto residual_at = [&](real_t size) {
+      ice_size = size;
+      auto another = make();
+      another->SetState(state);
+      Rows r;
+      another->Residual(r);
+      return r;
+    };
+    Rows slope = residual_at(0.012 * (1.0 + eps));
+    const Rows minus = residual_at(0.012 * (1.0 - eps));
+    ice_size = 0.012;
+    slope.u -= minus.u;
+    slope.zeta -= minus.zeta;
+    slope.gamma -= minus.gamma;
+    slope.omega -= minus.omega;
+    slope.sea -= minus.sea;
+    found.by_adjoint = -problem.Pair(adjoint, slope) / (2.0 * eps);
+    slope.u.Neg();
+    slope.zeta.Neg();
+    slope.gamma.Neg();
+    slope.omega.Neg();
+    slope.sea = -slope.sea;
+    Rows derivative;
+    found.tangent_solved = problem.SolveTangent(slope, derivative);
+    found.by_tangent = problem.Pair(measured, derivative) / (2.0 * eps);
   }
   return found;
 }
@@ -273,6 +330,25 @@ int main(int argc, char* argv[]) {
         "the nonlinear class: the rate changes");
   Check(together.sea_level < 0.0 ? 0.0 : 1.0, 0.0,
         "the nonlinear class: the sea surface falls");
+
+  Check(alone.adjoint_solved && together.adjoint_solved &&
+                alone.tangent_solved && together.tangent_solved
+            ? 0.0
+            : 1.0,
+        0.0, "the adjoint and the state's derivative: solves");
+  Check(RelErr(together.sea_rise, alone.sea_rise), 1e-6,
+        "the sea's rise over the patch");
+  Check(RelErr(together.by_tangent, together.by_adjoint), 1e-6,
+        "its derivative in the ice's size: the adjoint against the state's "
+        "derivative");
+  Check(RelErr(together.by_adjoint, alone.by_adjoint), 1e-5,
+        "its derivative in the ice's size: against the serial problem's");
+  if (Mpi::Root()) {
+    std::cout << "the sea's rise over the patch " << together.sea_rise
+              << "; its derivative in the ice's size, by the adjoint "
+              << together.by_adjoint << ", by the state's derivative "
+              << together.by_tangent << "\n";
+  }
 
   if (Mpi::Root()) {
     std::cout << "the linear class: the rate's change (" << together.rate_change(0)

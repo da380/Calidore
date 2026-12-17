@@ -901,6 +901,113 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * by this one until the next call or Solve(). */
   LinearQuasiStaticReferentialSelfGravitatingProblem& Tangent();
 
+  /**
+   * @brief The rows of the state, or of a dual of it: the residual, the
+   * derivative of an objective in the state, an adjoint state.
+   *
+   * The displacement's and the potential's are on the true dofs of
+   * their spaces; then the fluid regions' shifts (LevelShifts()); with
+   * SetRotation() the rate's three and, with a free centre, the
+   * centre's three after them; with SetOcean() the sea surface's level.
+   * A row the problem has not is of no size (the level: nothing).
+   */
+  struct StateRows {
+    mfem::Vector u, zeta, gamma, omega;
+    mfem::real_t sea = 0.0;
+  };
+  /** @brief The state, by its rows. */
+  void GetState(StateRows& state);
+  /** @brief Sets the state: one found elsewhere, or a start. */
+  void SetState(const StateRows& state);
+  /** @brief The residual at the state by its rows, the water's among
+   * them (SeaResidual()). */
+  void Residual(StateRows& residual);
+  /** @brief A dual's rows on a state's, summed over the ranks. */
+  mfem::real_t Pair(const StateRows& a, const StateRows& b) const;
+
+  /**
+   * @brief One solve with the tangent made at the state,
+   * @f$K x = b@f$, with a dual of the state as its load on every row.
+   *
+   * It is Newton's linear solve with @p load where the residual goes,
+   * by the exact tangent (made anew: a tangent Solve() kept is not it),
+   * with its borders, its projections and its preconditioner. Two uses.
+   * With minus the residual's derivative along a direction of the
+   * coefficients as the load, the solution is the state's derivative
+   * along it. With the derivative of an objective in the state as the
+   * load, and a law whose tangent is symmetric (TangentIsSymmetric():
+   * the block and its borders are then symmetric), the solution is the
+   * objective's adjoint state @f$s^\dagger@f$, and the objective's
+   * derivative along any direction of the coefficients is its own
+   * partial derivative less @f$s^\dagger@f$ paired with the residual's
+   * derivative along it (Pair()).
+   *
+   * The load must be compatible: paired with the tangent's null vectors
+   * it must vanish. For an objective that is to be invariant under
+   * them: the rigid motions of the whole, with the rate's and the
+   * centre's parts where those are unknowns (the axis's direction is no
+   * objective; the axis against the mantle is); in two dimensions with
+   * fluid regions, a constant added to the potential and to the shifts.
+   * The solve projects what is not compatible out of the load and
+   * answers another question; LastTangentDefect() measures it, and the
+   * solve is refused (false is returned, with a line on the root) where
+   * the potential's or the borders' rows are off by more than a
+   * millionth of the load. The displacement's row is off by the mesh's
+   * error in the rigid motions, some thousandths, for a load that is
+   * compatible in the continuum.
+   *
+   * At the state held; after Solve() for a derivative at a solution.
+   */
+  bool SolveTangent(const StateRows& load, StateRows& solution);
+  /** @brief Of the last SolveTangent(): the tangent on its solution
+   * less the load, each row's norm over the whole load's. */
+  struct TangentDefect {
+    mfem::real_t u = 0.0, zeta = 0.0, borders = 0.0;
+  };
+  const TangentDefect& LastTangentDefect() const { return tangent_defect_; }
+  /** @brief Whether the law's tangent, and with it the tangent of the
+   * whole, is symmetric. */
+  bool TangentIsSymmetric() const { return law_->SymmetricTangent(); }
+
+  /**
+   * @brief A measurement of the sea level (SetOcean()): the integral
+   * over the surface of a density times the sea surface's rise against
+   * the solid's, @f$\int q\,s\,dA@f$,
+   * @f$s = (\Delta\gamma_w - \Delta\zeta - \Delta\psi)/g@f$ at the
+   * surface's particles: the change of the sea surface's level, less
+   * the change of the potential at the particle and of the applied
+   * potential at its place, over gravity; a height, and what a tide
+   * gauge fixed to the solid reads where there is sea. It is the rise
+   * the ocean's own terms have, on their rule, wet or dry (the density
+   * says where it is asked). No rigid motion of the whole changes it.
+   *
+   * @param density @f$q@f$, on the body's boundary elements (a weight
+   * over a patch, divided by its integral, gives a mean).
+   */
+  mfem::real_t SeaRise(mfem::Coefficient& density);
+  /** @brief The derivative of SeaRise() in the state, by rows. */
+  void SeaRiseDerivative(mfem::Coefficient& density, StateRows& derivative);
+
+  /**
+   * @brief A measurement of the rotation (SetRotation()): the angular
+   * velocity as a part of the solid has it,
+   * @f$\boldsymbol\Omega + \boldsymbol\theta\times\boldsymbol\Omega@f$
+   * with @f$\boldsymbol\theta = -\mathbf I^{-1}\int\tilde\rho\,
+   * \boldsymbol\varphi_e\times\mathbf u@f$ over the part: the rate in
+   * the frame in which the part's displacement has no net rotation, to
+   * first order in that rotation (MoveToFrame() makes the move itself,
+   * and exactly). The rate's own components are no objective: a rigid
+   * rotation of the whole turns them. This it leaves, to first order.
+   *
+   * @param solid_attributes The part, by the body's domain attributes.
+   */
+  mfem::Vector RateAgainstPart(const mfem::Array<int>& solid_attributes);
+  /** @brief The derivative in the state, by rows, of RateAgainstPart()'s
+   * component along @p direction. */
+  void RateAgainstPartDerivative(const mfem::Array<int>& solid_attributes,
+                                 const mfem::Vector& direction,
+                                 StateRows& derivative);
+
   /** @brief Solve from the state. Returns false if the iteration did not
    * meet its tolerance or a linear solve failed. */
   bool Solve() override;
@@ -1041,6 +1148,7 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   mfem::Coefficient* ice_ = nullptr;
   bool ocean_at_reference_ = false;
   std::unique_ptr<SubMeshDofInjection> ocean_injection_;
+  std::unique_ptr<mfem::Coefficient> ocean_rise_;
   std::unique_ptr<mfem::Coefficient> ocean_column_, ocean_reference_column_,
       ocean_surface_mass_;
   void MakeOceanCoefficients();
@@ -1050,6 +1158,9 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
       ocean_energy_, ocean_function_, ocean_none_;
   mfem::real_t OceanIntegral(mfem::Coefficient& density);
   // The rate of rotation as an unknown (SetRotation()).
+  TangentDefect tangent_defect_;
+  void PartInertia(const mfem::Array<int>& marker, mfem::DenseMatrix& inverse,
+                   mfem::Vector* momentum);
   bool spin_ = false;
   std::unique_ptr<CentrifugalSpatialPotential> spin_psi_, spin_reference_;
   mfem::Vector Omega_, spin_c0_, centre_, spin_cc0_;

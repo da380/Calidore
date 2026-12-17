@@ -665,6 +665,7 @@ namespace {
 //   Function         1 where the column holds water, else 0
 //   Column           lambda
 //   ReferenceColumn  lambda0
+//   Rise             s, the sea surface's rise against the solid's
 //   Energy           Lambda(d; sigma) - Lambda(b; sigma0) - lambda0 g s
 //                    - lambda0 [dpsi - grad psi0 . u],
 //                    Lambda(d; sigma) = g [sigma d
@@ -688,7 +689,15 @@ struct OceanData {
 
 class OceanCoefficient : public Coefficient {
  public:
-  enum class Kind { Change, Weight, Energy, Function, Column, ReferenceColumn };
+  enum class Kind {
+    Change,
+    Weight,
+    Energy,
+    Function,
+    Column,
+    ReferenceColumn,
+    Rise
+  };
   OceanCoefficient(Kind kind, const OceanData& data)
       : kind_(kind), data_(data) {}
   real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
@@ -738,6 +747,9 @@ class OceanCoefficient : public Coefficient {
       T.SetIntPoint(&ip);
     }
     const real_t s = (*o.gamma - change - dpsi) / g;
+    if (kind_ == Kind::Rise) {
+      return s;
+    }
     const real_t d = b + s;
     const bool wet = o.rho_w * d > sigma && d > 0.0;
     const real_t column = wet ? o.rho_w * d : sigma;
@@ -899,6 +911,7 @@ void QuasiStaticSelfGravitatingProblem::MakeOceanCoefficients() {
   ocean_function_ = make(OceanCoefficient::Kind::Function);
   ocean_column_ = make(OceanCoefficient::Kind::Column);
   ocean_reference_column_ = make(OceanCoefficient::Kind::ReferenceColumn);
+  ocean_rise_ = make(OceanCoefficient::Kind::Rise);
 }
 
 // The integral of a density over the surface, on the ocean's rule, by
@@ -2306,6 +2319,389 @@ QuasiStaticSelfGravitatingProblem::Tangent() {
   EvaluatePoints("Tangent");
   tangent_ = NewLinear(false, !fluids_.empty(), ocean_);
   return *tangent_;
+}
+
+void QuasiStaticSelfGravitatingProblem::GetState(StateRows& state) {
+  EnsureReference();
+  u_->GetTrueDofs(state.u);
+  zeta_->GetTrueDofs(state.zeta);
+  state.gamma = gamma_;
+  state.omega.SetSize(!spin_ ? 0 : free_centre_ ? 6 : 3);
+  for (int k = 0; k < state.omega.Size(); k++) {
+    state.omega(k) = k < 3 ? Omega_(k) : centre_(k - 3);
+  }
+  state.sea = ocean_ ? gamma_w_ : real_t{0};
+}
+
+void QuasiStaticSelfGravitatingProblem::SetState(const StateRows& state) {
+  EnsureReference();
+  MFEM_VERIFY(state.u.Size() == fes_u_->GetTrueVSize() &&
+                  state.zeta.Size() == fes_zeta_->GetTrueVSize() &&
+                  state.gamma.Size() == gamma_.Size() &&
+                  state.omega.Size() == (!spin_ ? 0 : free_centre_ ? 6 : 3),
+              "SetState: a state of this problem's rows.");
+  u_->SetFromTrueDofs(state.u);
+  zeta_->SetFromTrueDofs(state.zeta);
+  gamma_ = state.gamma;
+  for (int k = 0; k < state.omega.Size(); k++) {
+    (k < 3 ? Omega_(k) : centre_(k - 3)) = state.omega(k);
+  }
+  if (ocean_) {
+    gamma_w_ = state.sea;
+  }
+  if (points_) {
+    points_->Invalidate();
+  }
+  SyncFields();
+}
+
+void QuasiStaticSelfGravitatingProblem::Residual(StateRows& residual) {
+  EnsureReference();
+  SyncFields();
+  auto at = NewLinear(false);
+  residual.gamma.SetSize(0);
+  residual.omega.SetSize(0);
+  StateResidual(*at, residual.u, residual.zeta, nullptr,
+                fluids_.empty() ? nullptr : &residual.gamma,
+                spin_ ? &residual.omega : nullptr);
+  residual.sea = ocean_ ? sea_residual_ : real_t{0};
+}
+
+real_t QuasiStaticSelfGravitatingProblem::Pair(const StateRows& a,
+                                               const StateRows& b) const {
+  MFEM_VERIFY(a.u.Size() == b.u.Size() && a.zeta.Size() == b.zeta.Size() &&
+                  a.gamma.Size() == b.gamma.Size() &&
+                  a.omega.Size() == b.omega.Size(),
+              "Pair: rows of one problem.");
+  auto sum = Dot(a.u, b.u) + Dot(a.zeta, b.zeta);
+  // (The borders' rows are the same numbers on every rank.)
+  if (a.gamma.Size() > 0) {
+    sum += a.gamma * b.gamma;
+  }
+  if (a.omega.Size() > 0) {
+    sum += a.omega * b.omega;
+  }
+  return sum + a.sea * b.sea;
+}
+
+bool QuasiStaticSelfGravitatingProblem::SolveTangent(const StateRows& load,
+                                                     StateRows& solution) {
+  const auto with_fluid = !fluids_.empty();
+  const auto rate_rows = !spin_ ? 0 : free_centre_ ? 6 : 3;
+  MFEM_VERIFY(load.u.Size() == fes_u_->GetTrueVSize() &&
+                  load.zeta.Size() == fes_zeta_->GetTrueVSize() &&
+                  load.gamma.Size() == (with_fluid ? gamma_.Size() : 0) &&
+                  load.omega.Size() == rate_rows,
+              "SolveTangent: a load of this problem's rows.");
+  auto& at = Tangent();
+  // As Solve() loads its linear problems, the load where minus the
+  // residual goes.
+  if (with_fluid) {
+    at.SetProfileFluidBorderLoad(load.gamma);
+  }
+  if (spin_) {
+    at.SetSpinBorderLoad(load.omega);
+  }
+  auto force = Vector(fes_u_->GetVSize());
+  if (const auto* R = fes_u_->GetRestrictionMatrix()) {
+    R->MultTranspose(load.u, force);
+  } else {
+    force = load.u;
+  }
+  at.ResetSolution();
+  at.AssembleForce(time_);
+  if (ocean_) {
+    at.SetWaterBorderLoad(load.sea);
+  }
+  at.AddForce(force);
+  at.AddPotentialForce(load.zeta);
+  const auto solved = at.Solve();
+  at.Displacement().GetTrueDofs(solution.u);
+  at.Potential().GetTrueDofs(solution.zeta);
+  solution.gamma.SetSize(0);
+  if (with_fluid) {
+    solution.gamma = at.ProfileFluidShifts();
+  }
+  solution.omega.SetSize(rate_rows);
+  for (int k = 0; k < rate_rows; k++) {
+    solution.omega(k) =
+        k < 3 ? at.SpinChange()(k) : at.SpinCentreChange()(k - 3);
+  }
+  solution.sea = ocean_ ? at.UniformPotentialTerm() : real_t{0};
+
+  // The tangent on the solution less the load: what the solve projected
+  // out of the load is left there. The borders in the linear class's
+  // order: the fluids', the rate's and the centre's, the water's.
+  const auto borders = load.gamma.Size() + rate_rows + (ocean_ ? 1 : 0);
+  auto x_border = Vector(borders), b_border = Vector(borders);
+  auto next = 0;
+  for (int k = 0; k < load.gamma.Size(); k++, next++) {
+    x_border(next) = solution.gamma(k);
+    b_border(next) = load.gamma(k);
+  }
+  for (int k = 0; k < rate_rows; k++, next++) {
+    x_border(next) = solution.omega(k);
+    b_border(next) = load.omega(k);
+  }
+  if (ocean_) {
+    x_border(next) = solution.sea;
+    b_border(next) = load.sea;
+  }
+  auto k_u = Vector(), k_zeta = Vector(), k_border = Vector();
+  at.ApplyBorderedOperator(solution.u, solution.zeta, x_border, k_u, k_zeta,
+                           k_border);
+  k_u -= load.u;
+  k_zeta -= load.zeta;
+  k_border -= b_border;
+  const auto size = std::sqrt(Dot(load.u, load.u) + Dot(load.zeta, load.zeta) +
+                              b_border * b_border);
+  tangent_defect_ = TangentDefect{};
+  if (size > 0.0) {
+    tangent_defect_.u = std::sqrt(Dot(k_u, k_u)) / size;
+    tangent_defect_.zeta = std::sqrt(Dot(k_zeta, k_zeta)) / size;
+    tangent_defect_.borders = k_border.Norml2() / size;
+  }
+  const auto compatible =
+      tangent_defect_.zeta <= 1e-6 && tangent_defect_.borders <= 1e-6;
+  if (solved && !compatible && Root(*fes_u_)) {
+    std::cout << "QuasiStaticSelfGravitatingProblem::SolveTangent: the load "
+                 "is not compatible with the tangent's null vectors (the "
+                 "tangent on the solution is off the load by "
+              << tangent_defect_.zeta << " of its size in the potential's "
+              << "row and " << tangent_defect_.borders
+              << " in the borders'): an objective must be invariant under "
+                 "the rigid motions of the whole and, in two dimensions "
+                 "with fluids, under a constant added to the potential and "
+                 "the shifts.\n";
+  }
+  return solved && compatible;
+}
+
+real_t QuasiStaticSelfGravitatingProblem::SeaRise(Coefficient& density) {
+  MFEM_VERIFY(ocean_, "SeaRise: SetOcean first.");
+  EnsureReference();
+  SyncFields();
+  ProductCoefficient weighted(density, *ocean_rise_);
+  return OceanIntegral(weighted);
+}
+
+void QuasiStaticSelfGravitatingProblem::SeaRiseDerivative(
+    Coefficient& density, StateRows& derivative) {
+  MFEM_VERIFY(ocean_, "SeaRiseDerivative: SetOcean first.");
+  EnsureReference();
+  SyncFields();
+  // The rise is (the level's change - the potential's at the particle -
+  // the applied potential's at its place) / g: the density over g on the
+  // water's row, and minus it against each of the others' variations.
+  RatioCoefficient over_gravity(density, *ocean_gravity_);
+  ProductCoefficient minus(-1.0, over_gravity);
+  derivative.sea = OceanIntegral(over_gravity);
+  derivative.gamma.SetSize(gamma_.Size());
+  derivative.gamma = 0.0;
+  {
+    // As the water's change is put on the potential's row.
+    auto form = detail::MakeLinearForm(fes_zeta_body_.get());
+    auto* integrator = new BoundaryLFIntegrator(minus);
+    integrator->SetIntRule(ocean_rule_);
+    form->AddBoundaryIntegrator(integrator, ocean_marker_);
+    form->Assemble();
+    Vector on_ball(fes_zeta_->GetVSize());
+    ocean_injection_->Mult(*form, on_ball);
+    ToTrue(*fes_zeta_, on_ball, derivative.zeta);
+  }
+  derivative.u.SetSize(fes_u_->GetTrueVSize());
+  derivative.u = 0.0;
+  if (applied_) {
+    // The applied potential at the particle's place moves with the
+    // displacement by its gradient there.
+    const int dim = fes_u_->GetMesh()->SpaceDimension();
+    SpatialPotentialGradientCoefficient gradient(dim, *applied_, map_.get(),
+                                                 &minus);
+    auto form = detail::MakeLinearForm(fes_u_);
+    auto* integrator = new VectorBoundaryLFIntegrator(gradient);
+    integrator->SetIntRule(ocean_rule_);
+    form->AddBoundaryIntegrator(integrator, ocean_marker_);
+    form->Assemble();
+    ToTrue(*fes_u_, *form, derivative.u);
+  }
+  derivative.omega.SetSize(!spin_ ? 0 : free_centre_ ? 6 : 3);
+  for (int k = 0; k < derivative.omega.Size(); k++) {
+    // And with the rate and the centre, by its derivatives in them.
+    const QuadraticSpatialPotential in_parameter =
+        k < 3 ? spin_psi_->RateDerivative(k) : spin_psi_->CentreDerivative(k - 3);
+    SpatialPotentialCoefficient at_place(in_parameter, map_.get());
+    ProductCoefficient weighted(minus, at_place);
+    derivative.omega(k) = OceanIntegral(weighted);
+  }
+}
+
+namespace {
+
+// Minus rho (c x x0) on the elements marked, x0 the particle's place in
+// the reference; nothing elsewhere.
+class PartRotationCoefficient : public VectorCoefficient {
+ public:
+  PartRotationCoefficient(Coefficient& rho, Diffeomorphism* base_map,
+                          const Array<int>& marker, const Vector& c)
+      : VectorCoefficient(3),
+        rho_(&rho),
+        base_map_(base_map),
+        marker_(&marker),
+        c_(c) {}
+  void Eval(Vector& V, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    V.SetSize(3);
+    V = 0.0;
+    if (!(*marker_)[T.Attribute - 1]) {
+      return;
+    }
+    MappedPosition(base_map_, T, ip, x0_);
+    T.SetIntPoint(&ip);
+    c_.cross3D(x0_, V);
+    V *= -rho_->Eval(T, ip);
+  }
+
+ private:
+  Coefficient* rho_;
+  Diffeomorphism* base_map_;
+  const Array<int>* marker_;
+  Vector c_, x0_;
+};
+
+}  // namespace
+
+// The part's mass density's inertia about the origin in the reference,
+// inverted, and (asked) the angular momentum of its displacement, on the
+// rule MoveToFrame() has.
+void QuasiStaticSelfGravitatingProblem::PartInertia(
+    const Array<int>& marker, DenseMatrix& inverse, Vector* momentum) {
+  Mesh* mesh = fes_u_->GetMesh();
+  Vector sums(12);
+  sums = 0.0;
+  Vector x0, x;
+  for (int e = 0; e < mesh->GetNE(); e++) {
+    if (!marker[mesh->GetAttribute(e) - 1]) {
+      continue;
+    }
+    auto* T = mesh->GetElementTransformation(e);
+    const auto& rule = rule_ ? *rule_
+                             : IntRules.Get(T->GetGeometryType(),
+                                            2 * fes_u_->GetMaxElementOrder() + 2);
+    for (int q = 0; q < rule.GetNPoints(); q++) {
+      const auto& ip = rule.IntPoint(q);
+      MappedPosition(base_map_, *T, ip, x0);
+      MappedPosition(map_.get(), *T, ip, x);
+      x -= x0;  // the displacement
+      T->SetIntPoint(&ip);
+      const real_t w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      const real_t r2 = x0 * x0;
+      for (int i = 0; i < 3; i++) {
+        sums(4 * i) += w * r2;
+        for (int j = 0; j < 3; j++) {
+          sums(3 * i + j) -= w * x0(i) * x0(j);
+        }
+      }
+      sums(9) += w * (x0(1) * x(2) - x0(2) * x(1));
+      sums(10) += w * (x0(2) * x(0) - x0(0) * x(2));
+      sums(11) += w * (x0(0) * x(1) - x0(1) * x(0));
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, sums.GetData(), 12,
+                  MPITypeMap<real_t>::mpi_type, MPI_SUM, pfes->GetComm());
+  }
+#endif
+  inverse.SetSize(3);
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      inverse(i, j) = sums(3 * i + j);
+    }
+  }
+  inverse.Invert();
+  if (momentum) {
+    momentum->SetSize(3);
+    for (int i = 0; i < 3; i++) {
+      (*momentum)(i) = sums(9 + i);
+    }
+  }
+}
+
+Vector QuasiStaticSelfGravitatingProblem::RateAgainstPart(
+    const Array<int>& solid_attributes) {
+  MFEM_VERIFY(spin_, "RateAgainstPart: SetRotation first.");
+  EnsureReference();
+  SyncFields();
+  Mesh* mesh = fes_u_->GetMesh();
+  Array<int> marker(mesh->attributes.Max());
+  marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= marker.Size(),
+                "RateAgainstPart: no such attribute of the body's mesh.");
+    marker[a - 1] = 1;
+  }
+  DenseMatrix inverse;
+  Vector momentum, theta(3), turned(3);
+  PartInertia(marker, inverse, &momentum);
+  inverse.Mult(momentum, theta);
+  theta.Neg();
+  theta.cross3D(Omega_, turned);
+  Vector rate(Omega_);
+  rate += turned;
+  return rate;
+}
+
+void QuasiStaticSelfGravitatingProblem::RateAgainstPartDerivative(
+    const Array<int>& solid_attributes, const Vector& direction,
+    StateRows& derivative) {
+  MFEM_VERIFY(spin_, "RateAgainstPartDerivative: SetRotation first.");
+  MFEM_VERIFY(direction.Size() == 3,
+              "RateAgainstPartDerivative: a direction of three components.");
+  EnsureReference();
+  SyncFields();
+  Mesh* mesh = fes_u_->GetMesh();
+  Array<int> marker(mesh->attributes.Max());
+  marker = 0;
+  for (const int a : solid_attributes) {
+    MFEM_VERIFY(a >= 1 && a <= marker.Size(),
+                "RateAgainstPartDerivative: no such attribute of the body's "
+                "mesh.");
+    marker[a - 1] = 1;
+  }
+  DenseMatrix inverse;
+  Vector momentum, theta(3);
+  PartInertia(marker, inverse, &momentum);
+  inverse.Mult(momentum, theta);
+  theta.Neg();
+  // e . (Omega + theta x Omega): in the rate e + e x theta; in the
+  // displacement, through theta = -I^{-1} int rho x0 x v, the form
+  // -int rho (c x x0) . v with c = I^{-1} (Omega x e).
+  derivative.omega.SetSize(free_centre_ ? 6 : 3);
+  derivative.omega = 0.0;
+  Vector cross(3);
+  direction.cross3D(theta, cross);
+  for (int k = 0; k < 3; k++) {
+    derivative.omega(k) = direction(k) + cross(k);
+  }
+  Vector c(3);
+  Omega_.cross3D(direction, cross);
+  inverse.Mult(cross, c);
+  PartRotationCoefficient weight(*rho_, base_map_, marker, c);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* integrator = new VectorDomainLFIntegrator(weight);
+  const IntegrationRule* rule =
+      rule_ ? rule_
+            : &IntRules.Get(mesh->GetElementGeometry(0),
+                            2 * fes_u_->GetMaxElementOrder() + 2);
+  integrator->SetIntRule(rule);
+  form->AddDomainIntegrator(integrator);
+  form->Assemble();
+  ToTrue(*fes_u_, *form, derivative.u);
+  derivative.zeta.SetSize(fes_zeta_->GetTrueVSize());
+  derivative.zeta = 0.0;
+  derivative.gamma.SetSize(gamma_.Size());
+  derivative.gamma = 0.0;
+  derivative.sea = 0.0;
 }
 
 bool QuasiStaticSelfGravitatingProblem::Solve() {
