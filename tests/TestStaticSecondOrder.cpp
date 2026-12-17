@@ -474,27 +474,19 @@ TEST(StaticSecondOrder, TheTangentsDerivativeOnADiscWithAFluidCore) {
               << "\n";
     EXPECT_LT(apart(T), 1e-7);
   }
-  // As it is asked for with nothing said; and with the elastic terms
-  // and gravity by their own third variations, the fluid's left to the
-  // differences, at that step and at a step a hundred times it.
-  EXPECT_FALSE(p->ThirdVariationIsWhole());
+  // As it is asked for with nothing said; and by the third variation
+  // itself, which here is the whole (the elastic terms, gravity and the
+  // neutral fluid's): no tangent is made.
+  EXPECT_TRUE(p->ThirdVariationIsWhole());
   p->TangentDerivative(first, second, T_plain, plain);
-  p->TangentDerivative(first, second, T_exact, exact);
   {
-    ThirdVariationOptions coarse = exact, coarse_plain;
-    coarse.step = 1e-3;
-    coarse_plain.step = 1e-3;
-    Rows T_coarse, T_coarse_plain;
-    p->TangentDerivative(first, second, T_coarse, coarse);
-    p->TangentDerivative(first, second, T_coarse_plain, coarse_plain);
+    const int tangents_before = p->TangentAssemblies();
+    p->TangentDerivative(first, second, T_exact, exact);
+    EXPECT_EQ(p->TangentAssemblies(), tangents_before);
     std::cout << "with nothing said, off by " << apart(T_plain)
-              << "; with the elastic terms and gravity by their own third "
-                 "variations, by "
-              << apart(T_exact) << "; at a step of 0.001, " << apart(T_coarse)
-              << " against the differences' " << apart(T_coarse_plain) << "\n";
+              << "; the third variation itself, by " << apart(T_exact) << "\n";
     EXPECT_LT(apart(T_plain), 1e-6);
     EXPECT_LT(apart(T_exact), 1e-7);
-    EXPECT_LT(apart(T_coarse), apart(T_coarse_plain));
   }
   // The law's pieces, with the coefficient moved on problems of their
   // own at this state: the residual's slope in the coefficient, the
@@ -576,6 +568,166 @@ TEST(StaticSecondOrder, TheTangentsDerivativeOnADiscWithAFluidCore) {
             << p->Pair(T_other, second) << "\n";
   EXPECT_NEAR(p->Pair(T_other, second), on_third, 1e-6 * std::abs(on_third));
 }
+
+// An applied potential that is no quadratic, with its third derivative
+// in closed form or left to the differences of its second.
+class CubicPotential : public SpatialPotential {
+ public:
+  explicit CubicPotential(bool own) : own_(own) {}
+  real_t Value(const Vector& x) const override {
+    const real_t X = x(0), Y = x(1);
+    return kA * (X * X * X - 3.0 * X * Y * Y) + kB * X * X * Y +
+           kC * (X * X + 2.0 * Y * Y);
+  }
+  void Gradient(const Vector& x, Vector& g) const override {
+    const real_t X = x(0), Y = x(1);
+    g.SetSize(2);
+    g(0) = kA * (3.0 * X * X - 3.0 * Y * Y) + 2.0 * kB * X * Y + 2.0 * kC * X;
+    g(1) = -6.0 * kA * X * Y + kB * X * X + 4.0 * kC * Y;
+  }
+  void Hessian(const Vector& x, DenseMatrix& H) const override {
+    const real_t X = x(0), Y = x(1);
+    H.SetSize(2);
+    H(0, 0) = 6.0 * kA * X + 2.0 * kB * Y + 2.0 * kC;
+    H(0, 1) = H(1, 0) = -6.0 * kA * Y + 2.0 * kB * X;
+    H(1, 1) = -6.0 * kA * X + 4.0 * kC;
+  }
+  void ThirdDerivative(const Vector& x, const Vector& a, const Vector& b,
+                       Vector& out) const override {
+    if (!own_) {
+      SpatialPotential::ThirdDerivative(x, a, b, out);
+      return;
+    }
+    // The Hessian's derivative along a, on b.
+    out.SetSize(2);
+    const real_t H00 = 6.0 * kA * a(0) + 2.0 * kB * a(1),
+                 H01 = -6.0 * kA * a(1) + 2.0 * kB * a(0),
+                 H11 = -6.0 * kA * a(0);
+    out(0) = H00 * b(0) + H01 * b(1);
+    out(1) = H01 * b(0) + H11 * b(1);
+  }
+
+ private:
+  static constexpr real_t kA = 0.04, kB = 0.03, kC = 0.05;
+  bool own_;
+};
+
+// A fluid whose density is an exponential of the level, so that every
+// derivative of it is there; its second derivative of the density in
+// closed form or left to the differences of the first.
+class ExponentialProfile : public PressureProfile {
+ public:
+  ExponentialProfile(real_t rho, real_t rate, real_t level, bool own)
+      : rho_(rho), rate_(rate), level_(level), own_(own) {}
+  real_t Pressure0(real_t c) const override { return Density(c) / rate_; }
+  real_t Density(real_t c) const override {
+    return rho_ * std::exp(-rate_ * (c - level_));
+  }
+  real_t DensityDerivative(real_t c) const override {
+    return -rate_ * Density(c);
+  }
+  real_t DensitySecondDerivative(real_t c) const override {
+    return own_ ? rate_ * rate_ * Density(c)
+                : PressureProfile::DensitySecondDerivative(c);
+  }
+
+ private:
+  real_t rho_, rate_, level_;
+  bool own_;
+};
+
+// The disc with a fluid core in an applied potential: the fluid lies on
+// the levels of the potential with it, the solid and a surface load
+// weigh in it. Every term has its own third variation.
+class AppliedSecondOrder : public testing::TestWithParam<int> {};
+
+TEST_P(AppliedSecondOrder, TheWholeThirdVariation) {
+  // 0: a centrifugal potential (a quadratic); 1, 2: a cubic, its third
+  // derivative by differences of its second, and its own. The fluid's
+  // density is an exponential of the level, its second derivative
+  // likewise by differences (0, 1) and its own (2).
+  const int which = GetParam();
+  Disc d;
+  Vector rate(1);
+  rate = 0.3;
+  CentrifugalSpatialPotential centrifugal(2, rate);
+  CubicPotential cubic(which == 2);
+  const SpatialPotential& psi =
+      which == 0 ? static_cast<const SpatialPotential&>(centrifugal) : cubic;
+  QuasiStaticSelfGravitatingProblem problem(&d.b.fes_u, &d.b.fes_zeta,
+                                            &d.b.fes_c, *d.b.E, d.law, d.b.rho,
+                                            kG, DtNDegree(2));
+  problem.SetAppliedPotential(psi);
+  // (The core's density changes by a half over the levels it has.)
+  const GridFunction& zeta0 = d.b.potential->Potential();
+  ExponentialProfile profile(2.0, 0.7 / (zeta0.Max() - zeta0.Min()),
+                             zeta0.Min(), which == 2);
+  problem.SetProfileFluid({{d.b.core, &profile}}, zeta0);
+  problem.SetSurfaceLoad(d.sigma, d.b.surface);
+  ASSERT_TRUE(problem.ThirdVariationIsWhole());
+  // A state off the reference (which is no equilibrium of this
+  // potential: nothing here asks for one), and three directions.
+  Rows state;
+  problem.GetState(state);
+  const Rows first = d.Smooth(1.0, 0.3), second = d.Smooth(0.8, -1.1),
+             third = d.Smooth(1.2, 2.0);
+  Add(state, 0.02, third);
+  problem.SetState(state);
+  {
+    // The tangent is the residual's derivative here too.
+    Rows on_first, plus, minus, moved;
+    problem.ApplyTangent(first, on_first);
+    const real_t h = 1e-5;
+    moved = state;
+    Add(moved, h, first);
+    problem.SetState(moved);
+    problem.Residual(plus);
+    moved = state;
+    Add(moved, -h, first);
+    problem.SetState(moved);
+    problem.Residual(minus);
+    problem.SetState(state);
+    Add(plus, -1.0, minus);
+    Rows difference = on_first;
+    Add(difference, -0.5 / h, plus);
+    EXPECT_LT(problem.Pair(difference, difference),
+              1e-14 * problem.Pair(on_first, on_first));
+  }
+  const auto apart = [&](const Rows& a, const Rows& from) {
+    Rows difference = a;
+    Add(difference, -1.0, from);
+    return std::sqrt(problem.Pair(difference, difference) /
+                     problem.Pair(from, from));
+  };
+  ThirdVariationOptions extrapolated, exact;
+  extrapolated.step = 1e-4;
+  extrapolated.extrapolate = true;
+  exact.method = Method::Exact;
+  Rows T_reference, T_exact, T_other;
+  const int tangents_before = problem.TangentAssemblies();
+  problem.TangentDerivative(first, second, T_exact, exact);
+  EXPECT_EQ(problem.TangentAssemblies(), tangents_before);
+  problem.TangentDerivative(first, second, T_reference, extrapolated);
+  std::cout << (which == 0 ? "a centrifugal potential"
+                           : which == 1 ? "a cubic potential, its third "
+                                          "derivative by differences"
+                                        : "a cubic potential, its own third "
+                                          "derivative")
+            << ": the third variation itself and the extrapolated "
+               "differences of the tangent apart by "
+            << apart(T_exact, T_reference) << "\n";
+  EXPECT_LT(apart(T_exact, T_reference), 1e-7);
+  const real_t on_third = problem.Pair(T_exact, third);
+  problem.TangentDerivative(second, first, T_other, exact);
+  EXPECT_NEAR(problem.Pair(T_other, third), on_third,
+              (which == 1 ? 1e-7 : 1e-11) * std::abs(on_third));
+  problem.TangentDerivative(first, third, T_other, exact);
+  EXPECT_NEAR(problem.Pair(T_other, second), on_third,
+              (which == 1 ? 1e-7 : 1e-11) * std::abs(on_third));
+}
+
+INSTANTIATE_TEST_SUITE_P(StaticSecondOrder, AppliedSecondOrder,
+                         testing::Values(0, 1, 2));
 
 // A solid self-gravitating body in its buffer, with a law of third
 // order: every term it has is one whose own third variation is written,

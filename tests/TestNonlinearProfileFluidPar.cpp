@@ -216,7 +216,7 @@ struct InnerCoreModel {
 };
 
 struct Result {
-  double u = 0.0, zeta = 0.0, shift = 0.0, mass = 0.0;
+  double u = 0.0, zeta = 0.0, shift = 0.0, mass = 0.0, third = 0.0;
   std::vector<double> steps;
 };
 
@@ -282,6 +282,30 @@ Result Solve(M& m, Space& fes_u, Space& fes_zeta, Space& fes_c,
   r.shift = problem.LevelShifts().Norml2();
   r.mass = problem.FluidMasses().Norml2();
   r.steps = problem.Corrections();
+  {
+    // The tangent's derivative along the state on the state, paired
+    // with the state (the third variation on rows that no partition
+    // changes): by the terms' own third variations, which with a
+    // neutral core is the whole of it, and by differences of the
+    // tangent. The two are held together loosely here: a table's
+    // density is a cubic with one derivative, its second derivative
+    // jumps at the table's levels by a part in the number of them, and
+    // differences that reach across levels do not have the value the
+    // third variation has at the points (the inner core's table, of
+    // 400 levels, shows it at 2e-5; TestStaticSecondOrder holds them
+    // together on a smooth profile).
+    QuasiStaticSelfGravitatingProblem::StateRows state, third;
+    problem.GetState(state);
+    ThirdVariationOptions how;
+    how.method = ThirdVariationOptions::Method::Exact;
+    problem.TangentDerivative(state, state, third, how);
+    r.third = problem.Pair(third, state);
+    how.method = ThirdVariationOptions::Method::Differences;
+    problem.TangentDerivative(state, state, third, how);
+    Check(RelErr(r.third, problem.Pair(third, state)), 1e-3,
+          label + " the tangent's derivative: the terms' own third "
+                  "variations against differences of the tangent");
+  }
   if (checks) {
     Vector r_u, r_zeta, r_gamma;
     problem.Residual(r_u, r_zeta, r_gamma);
@@ -345,6 +369,8 @@ void RunModel(M& m, int order, const std::string& label, bool buffer_rank,
   Check(RelErr(par.zeta, serial.zeta), 1e-7, label + " |zeta - zeta0|");
   Check(RelErr(par.shift, serial.shift), 1e-7, label + " the level shift");
   Check(RelErr(par.mass, serial.mass), 1e-9, label + " the core's mass");
+  Check(RelErr(par.third, serial.third), 1e-7,
+        label + " the tangent's derivative on the state");
   Check(par.steps.size() == serial.steps.size() ? 0.0 : 1.0, 0.0,
         label + " iterations");
   for (auto k = 0u; k < par.steps.size() && k < serial.steps.size(); k++) {

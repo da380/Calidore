@@ -8,6 +8,14 @@ namespace Calidore {
 
 using mfem::real_t;
 
+real_t PressureProfile::DensitySecondDerivative(real_t c) const {
+  const real_t rho = Density(c), slope = DensityDerivative(c);
+  const real_t span = slope != 0.0 && rho != 0.0 ? std::abs(rho / slope)
+                                                 : 1.0 + std::abs(c);
+  const real_t h = 1e-3 * span;
+  return (DensityDerivative(c + h) - DensityDerivative(c - h)) / (2.0 * h);
+}
+
 real_t PressureProfile::BulkModulus(real_t c) const {
   const real_t rho = Density(c), d = DensityDerivative(c);
   return d < 0.0 ? -rho * rho / d : std::numeric_limits<real_t>::infinity();
@@ -170,9 +178,12 @@ real_t TabulatedProfile::Eval(real_t c, int which) const {
     case 1:
       return (2 * t3 - 3 * t2 + 1) * r0 + (t3 - 2 * t2 + t) * m0 +
              (-2 * t3 + 3 * t2) * r1 + (t3 - t2) * m1;
-    default:
+    case 2:
       return ((6 * t2 - 6 * t) * r0 + (3 * t2 - 4 * t + 1) * m0 +
               (-6 * t2 + 6 * t) * r1 + (3 * t2 - 2 * t) * m1) / h;
+    default:
+      return ((12 * t - 6) * r0 + (6 * t - 4) * m0 + (-12 * t + 6) * r1 +
+              (6 * t - 2) * m1) / (h * h);
   }
 }
 
@@ -191,8 +202,12 @@ real_t TabulatedProfile::Beyond(real_t c, int e, int end, int which) const {
       return pe + (kappa / b) * (std::pow(y, b / (b - 1.0)) - 1.0);
     case 1:
       return re * std::pow(y, 1.0 / (b - 1.0));
-    default:
+    case 2:
       return de * std::pow(y, (2.0 - b) / (b - 1.0));
+    default:
+      // The derivative of the last: dy/dc = -(b - 1) rho_e / kappa.
+      return -de * (2.0 - b) * (re / kappa) *
+             std::pow(y, (3.0 - 2.0 * b) / (b - 1.0));
   }
 }
 
@@ -291,6 +306,10 @@ real_t InventoryProfile::Density(real_t c) const {
 
 real_t InventoryProfile::DensityDerivative(real_t c) const {
   return by_level_ ? by_level_->DensityDerivative(c) : 0.0;
+}
+
+real_t InventoryProfile::DensitySecondDerivative(real_t c) const {
+  return by_level_ ? by_level_->DensitySecondDerivative(c) : 0.0;
 }
 
 real_t InventoryProfile::BulkModulus(real_t c) const {

@@ -39,6 +39,14 @@ class PressureProfile {
   virtual mfem::real_t Density(mfem::real_t c) const = 0;
   /** @brief @f$d\hat\rho/dc@f$ at the level @p c. */
   virtual mfem::real_t DensityDerivative(mfem::real_t c) const = 0;
+  /** @brief @f$d^2\hat\rho/dc^2@f$ at the level @p c: what the third
+   * variation of the fluid's term asks of a profile (the second order of
+   * a derivative). A profile need not write it: here it is by central
+   * differences of DensityDerivative(), over a thousandth of the span of
+   * level in which the density changes by its own size (of one more
+   * than the level's size where the density does not change). A profile
+   * that has it in closed form overrides this. */
+  virtual mfem::real_t DensitySecondDerivative(mfem::real_t c) const;
 
   /** @brief The fluid's bulk modulus @f$\hat\kappa@f$ at the level
    * @p c. The density's profile does not fix it. By default it is the
@@ -76,6 +84,9 @@ class UniformDensityProfile : public PressureProfile {
   }
   mfem::real_t Density(mfem::real_t) const override { return rho_; }
   mfem::real_t DensityDerivative(mfem::real_t) const override { return 0.0; }
+  mfem::real_t DensitySecondDerivative(mfem::real_t) const override {
+    return 0.0;
+  }
 
  private:
   mfem::real_t rho_, c_ref_;
@@ -112,6 +123,9 @@ class ShiftedProfile : public PressureProfile {
   }
   mfem::real_t DensityDerivative(mfem::real_t c) const override {
     return base_->DensityDerivative(c - shift_);
+  }
+  mfem::real_t DensitySecondDerivative(mfem::real_t c) const override {
+    return base_->DensitySecondDerivative(c - shift_);
   }
   mfem::real_t BulkModulus(mfem::real_t c) const override {
     return base_->BulkModulus(c - shift_);
@@ -194,11 +208,18 @@ class TabulatedProfile : public PressureProfile {
   mfem::real_t DensityDerivative(mfem::real_t c) const override {
     return Eval(c, 2);
   }
+  /** @brief The cubic's own second derivative within the table (it
+   * jumps at the table's levels, where the cubic's pieces meet with one
+   * derivative), and the continuation's beyond. */
+  mfem::real_t DensitySecondDerivative(mfem::real_t c) const override {
+    return Eval(c, 3);
+  }
 
  private:
   mfem::real_t EndDerivative(int i, int j, int k) const;
   void Finish();
-  // which: 0 the pressure, 1 the density, 2 its derivative.
+  // which: 0 the pressure, 1 the density, 2 its derivative, 3 its
+  // second derivative.
   mfem::real_t Eval(mfem::real_t c, int which) const;
   mfem::real_t Beyond(mfem::real_t c, int e, int end, int which) const;
 
@@ -265,6 +286,7 @@ class InventoryProfile : public PressureProfile {
   mfem::real_t Pressure0(mfem::real_t c) const override;
   mfem::real_t Density(mfem::real_t c) const override;
   mfem::real_t DensityDerivative(mfem::real_t c) const override;
+  mfem::real_t DensitySecondDerivative(mfem::real_t c) const override;
   mfem::real_t BulkModulus(mfem::real_t c) const override;
 
  private:

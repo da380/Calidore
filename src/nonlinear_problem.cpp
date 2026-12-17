@@ -449,6 +449,304 @@ class GravityVariationAtPoint {
   Vector g_, gi_[2], p_, q_, r_, s_;
 };
 
+// On one mesh: a neutral fluid region's state as its forms read it, and
+// of each of one or two directions the continued displacement, the
+// potential and the change of the region's shift.
+struct FluidOnMesh {
+  ProfileFluidState state;
+  const GridFunction* u[2] = {nullptr, nullptr};
+  const GridFunction* potential[2] = {nullptr, nullptr};
+  real_t shift[2] = {0.0, 0.0};
+  int n = 0;
+};
+
+// The variations of a neutral fluid region's term -int Pi(c) J, at the
+// level c = zeta + psi(x) - gamma (psi an applied potential at the
+// point's place, where there is one), along one or two directions of the
+// state, as what a test direction is put on. With P = -Pi (so that
+// P' is the density) and the level's variations along directions
+//   c[i] = eta_i - dgamma_i + g . V_i,  c[ij] = V_i . H V_j,
+// g and H the applied potential's gradient and second derivative, and
+// for a set R of directions and a shift k of the order
+//   Q_k(R) = sum over the partitions of R of P^(blocks + k) prod c[block]
+// (P^(k);  P^(k+1) c[i];  P^(k+2) c[i] c[j] + P^(k+1) c[ij]), the
+// derivative along the directions D and a test direction t is
+//   sum over S in D of
+//     [sum over B in S of c[B + t] Q_1(S - B)] J d[D - S]
+//     + Q_0(S) J d[D - S + t],
+// d the determinant's derivatives as gravity has them. The test
+// direction is in c[B + t] by its potential's value, its shift and its
+// displacement's value (on g, H V_i or the third derivative on V_i,
+// V_j), and in d[.. + t] by its displacement's gradient. So:
+//   on the test potential's value (and, negated and integrated, on the
+//   test shift):  sum over S of Q_1(S) J d[D - S];
+//   on the test displacement's value:  sum over S, B of
+//     Q_1(S - B) J d[D - S] (g; H V_i; the third derivative on V_i, V_j);
+//   on its gradient:  sum over S of Q_0(S) J F^-T Dd[D - S].
+class FluidVariationAtPoint {
+ public:
+  explicit FluidVariationAtPoint(const FluidOnMesh& fields) : fields_(fields) {}
+
+  // False where the point is not the region's.
+  bool Set(ElementTransformation& T, const IntegrationPoint& ip) {
+    if (!fields_.state.Holds(T)) {
+      return false;
+    }
+    const auto n = fields_.n;
+    const auto& state = fields_.state;
+    T.SetIntPoint(&ip);
+    const auto c = state.Level(T, ip);
+    T.SetIntPoint(&ip);
+    const auto& profile = *state.profile;
+    P_[0] = -profile.Pressure(c);
+    P_[1] = profile.Density(c);
+    P_[2] = profile.DensityDerivative(c);
+    P_[3] = n == 2 ? profile.DensitySecondDerivative(c) : real_t{0};
+    state.map->EvalGradient(Finv_, T, ip);
+    const auto dim = Finv_.Height();
+    J_ = Finv_.Det();
+    Finv_.Invert();
+    applied_ = state.applied != nullptr;
+    if (applied_) {
+      MappedPosition(state.map, T, ip, x_);
+      state.applied->Gradient(x_, g_);
+      H_.SetSize(dim);
+      state.applied->Hessian(x_, H_);
+    }
+    for (auto i = 0; i < n; i++) {
+      T.SetIntPoint(&ip);
+      fields_.u[i]->GetVectorGradient(T, G_);
+      K_[i].SetSize(dim);
+      mfem::Mult(Finv_, G_, K_[i]);
+      T.SetIntPoint(&ip);
+      c1_[i] = fields_.potential[i]->GetValue(T, ip) - fields_.shift[i];
+      if (applied_) {
+        T.SetIntPoint(&ip);
+        fields_.u[i]->GetVectorValue(T, ip, V_[i]);
+        c1_[i] += g_ * V_[i];
+        HV_[i].SetSize(dim);
+        H_.Mult(V_[i], HV_[i]);
+      }
+    }
+    c2_ = n == 2 && applied_ ? V_[0] * HV_[1] : real_t{0};
+    third_ = n == 2 && applied_ && state.applied->HessianDependsOnPlace();
+    if (third_) {
+      state.applied->ThirdDerivative(x_, V_[0], V_[1], third_on_);
+    }
+    T.SetIntPoint(&ip);
+    // The determinant's derivatives along the sets of directions, and
+    // with a direction more.
+    const auto identity = [dim](real_t value, DenseMatrix& M) {
+      M.SetSize(dim);
+      M = 0.0;
+      for (auto k = 0; k < dim; k++) {
+        M(k, k) = value;
+      }
+    };
+    d_[0] = 1.0;
+    identity(1.0, Dd_[0]);
+    real_t t[2] = {0.0, 0.0};
+    for (auto i = 0; i < n; i++) {
+      const auto s = 1 << i;
+      t[i] = K_[i].Trace();
+      d_[s] = t[i];
+      identity(t[i], Dd_[s]);
+      AddTransposed(-1.0, K_[i], Dd_[s]);
+    }
+    if (n == 2) {
+      K01_.SetSize(dim);
+      K10_.SetSize(dim);
+      mfem::Mult(K_[0], K_[1], K01_);
+      mfem::Mult(K_[1], K_[0], K10_);
+      d_[3] = t[0] * t[1] - K01_.Trace();
+      identity(d_[3], Dd_[3]);
+      AddTransposed(-t[0], K_[1], Dd_[3]);
+      AddTransposed(-t[1], K_[0], Dd_[3]);
+      AddTransposed(1.0, K01_, Dd_[3]);
+      AddTransposed(1.0, K10_, Dd_[3]);
+    }
+    return true;
+  }
+
+  // On the test potential's value; minus it on the test shift.
+  real_t OnPotential() const {
+    const auto all = (1 << fields_.n) - 1;
+    auto sum = real_t{0};
+    for (auto set = 0; set <= all; set++) {
+      sum += Q(set, 1) * d_[all & ~set];
+    }
+    return J_ * sum;
+  }
+
+  // On the test displacement's value (with an applied potential).
+  void OnValue(Vector& f) const {
+    const auto dim = Finv_.Height();
+    f.SetSize(dim);
+    f = 0.0;
+    if (!applied_) {
+      return;
+    }
+    const auto all = (1 << fields_.n) - 1;
+    for (auto set = 0; set <= all; set++) {
+      const auto weight = J_ * d_[all & ~set];
+      for (auto in = set;; in = (in - 1) & set) {
+        const auto q = weight * Q(set & ~in, 1);
+        if (in == 0) {
+          f.Add(q, g_);
+        } else if (in == 3) {
+          if (third_) {
+            f.Add(q, third_on_);
+          }
+        } else {
+          f.Add(q, HV_[in == 1 ? 0 : 1]);
+        }
+        if (in == 0) {
+          break;
+        }
+      }
+    }
+  }
+
+  // On the test displacement's gradient.
+  void OnGradient(DenseMatrix& M) {
+    const auto dim = Finv_.Height();
+    const auto all = (1 << fields_.n) - 1;
+    L_.SetSize(dim);
+    L_ = 0.0;
+    for (auto set = 0; set <= all; set++) {
+      L_.Add(J_ * Q(set, 0), Dd_[all & ~set]);
+    }
+    M.SetSize(dim);
+    MultAtB(Finv_, L_, M);
+  }
+
+  int Dimension() const { return Finv_.Height(); }
+
+ private:
+  static void AddTransposed(real_t c, const DenseMatrix& A, DenseMatrix& to) {
+    const auto n = A.Height();
+    for (auto i = 0; i < n; i++) {
+      for (auto j = 0; j < n; j++) {
+        to(i, j) += c * A(j, i);
+      }
+    }
+  }
+
+  real_t Q(int set, int k) const {
+    switch (set) {
+      case 0:
+        return P_[k];
+      case 1:
+        return P_[k + 1] * c1_[0];
+      case 2:
+        return P_[k + 1] * c1_[1];
+      default:
+        return P_[k + 2] * c1_[0] * c1_[1] + P_[k + 1] * c2_;
+    }
+  }
+
+  FluidOnMesh fields_;
+  real_t P_[4] = {0.0, 0.0, 0.0, 0.0}, J_ = 1.0, d_[4] = {1.0, 0.0, 0.0, 0.0};
+  real_t c1_[2] = {0.0, 0.0}, c2_ = 0.0;
+  bool applied_ = false, third_ = false;
+  DenseMatrix Finv_, G_, K_[2], K01_, K10_, Dd_[4], H_, L_;
+  Vector x_, g_, V_[2], HV_[2], third_on_;
+};
+
+class FluidOnPotentialCoefficient : public Coefficient {
+ public:
+  explicit FluidOnPotentialCoefficient(const FluidOnMesh& fields)
+      : at_(fields) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    return at_.Set(T, ip) ? at_.OnPotential() : real_t{0};
+  }
+
+ private:
+  FluidVariationAtPoint at_;
+};
+
+class FluidOnValueCoefficient : public VectorCoefficient {
+ public:
+  FluidOnValueCoefficient(int dim, const FluidOnMesh& fields)
+      : VectorCoefficient(dim), at_(fields) {}
+  void Eval(Vector& f, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    if (at_.Set(T, ip)) {
+      at_.OnValue(f);
+    } else {
+      f.SetSize(vdim);
+      f = 0.0;
+    }
+  }
+
+ private:
+  FluidVariationAtPoint at_;
+};
+
+class FluidOnGradientCoefficient : public MatrixCoefficient {
+ public:
+  FluidOnGradientCoefficient(int dim, const FluidOnMesh& fields)
+      : MatrixCoefficient(dim), at_(fields) {}
+  void Eval(DenseMatrix& M, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    if (at_.Set(T, ip)) {
+      at_.OnGradient(M);
+    } else {
+      M.SetSize(height);
+      M = 0.0;
+    }
+  }
+
+ private:
+  FluidVariationAtPoint at_;
+};
+
+// The variations of a mass in an applied potential, weight psi(x) at
+// the point's place, along one or two displacements, on a test
+// displacement's value: weight times H V_i, or times the third
+// derivative on V_i, V_j.
+class AppliedVariationCoefficient : public VectorCoefficient {
+ public:
+  AppliedVariationCoefficient(int dim, const SpatialPotential& psi,
+                              Diffeomorphism* map, Coefficient& weight,
+                              const GridFunction* const* u, int n)
+      : VectorCoefficient(dim), psi_(&psi), map_(map), weight_(&weight), n_(n) {
+    u_[0] = u[0];
+    u_[1] = n == 2 ? u[1] : nullptr;
+  }
+  void Eval(Vector& f, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    f.SetSize(vdim);
+    f = 0.0;
+    if (n_ == 2 && !psi_->HessianDependsOnPlace()) {
+      return;
+    }
+    MappedPosition(map_, T, ip, x_);
+    u_[0]->GetVectorValue(T, ip, V_[0]);
+    if (n_ == 1) {
+      H_.SetSize(vdim);
+      psi_->Hessian(x_, H_);
+      H_.Mult(V_[0], f);
+    } else {
+      T.SetIntPoint(&ip);
+      u_[1]->GetVectorValue(T, ip, V_[1]);
+      psi_->ThirdDerivative(x_, V_[0], V_[1], f);
+    }
+    T.SetIntPoint(&ip);
+    f *= weight_->Eval(T, ip);
+    T.SetIntPoint(&ip);
+  }
+
+ private:
+  const SpatialPotential* psi_;
+  Diffeomorphism* map_;
+  Coefficient* weight_;
+  const GridFunction* u_[2];
+  int n_;
+  DenseMatrix H_;
+  Vector x_, V_[2];
+};
+
 class GravityPotentialRowCoefficient : public VectorCoefficient {
  public:
   GravityPotentialRowCoefficient(int dim, Diffeomorphism& map,
@@ -3614,6 +3912,136 @@ void QuasiStaticSelfGravitatingProblem::GravityVariation(
   }
 }
 
+bool QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole() const {
+  return !ocean_ && FluidsHaveThirdVariation();
+}
+
+bool QuasiStaticSelfGravitatingProblem::FluidsHaveThirdVariation() const {
+  // (The rate and the centre as unknowns are in the applied potential's
+  // terms and the fluids', whose own third variations are without them.)
+  if (spin_) {
+    return false;
+  }
+  for (const auto& region : fluid_stratified_) {
+    if (region.profile) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void QuasiStaticSelfGravitatingProblem::FluidVariation(
+    const StateRows* const* rows, const RowsOnMeshes* const* directions, int n,
+    StateRows& out) {
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  const auto regions = static_cast<int>(fluids_.size());
+  auto* ball = fes_zeta_->GetMesh();
+  auto on_complement = detail::MakeLinearForm(fes_buffer_);
+  auto on_ball = detail::MakeLinearForm(fes_zeta_);
+  std::vector<std::unique_ptr<Coefficient>> scalars;
+  std::vector<std::unique_ptr<VectorCoefficient>> vectors;
+  std::vector<std::unique_ptr<MatrixCoefficient>> matrices;
+  for (auto k = 0; k < regions; k++) {
+    const auto off = fluid_offsets_[k];
+    FluidOnMesh in_complement, in_ball;
+    in_complement.n = in_ball.n = n;
+    in_complement.state.profile = fluids_[k].profile;
+    in_complement.state.potential = zeta_complement_.get();
+    in_complement.state.gamma = &gamma_[off];
+    in_complement.state.map = map_.get();
+    in_complement.state.attributes = &fluid_complement_markers_[k];
+    in_complement.state.applied = applied_;
+    in_ball.state = in_complement.state;
+    in_ball.state.potential = zeta_.get();
+    in_ball.state.attributes = &fluid_ball_markers_[k];
+    for (auto i = 0; i < n; i++) {
+      in_complement.u[i] = directions[i]->u_complement.get();
+      in_complement.potential[i] = directions[i]->zeta_complement.get();
+      in_ball.u[i] = directions[i]->u_ball.get();
+      in_ball.potential[i] = directions[i]->zeta.get();
+      in_complement.shift[i] = in_ball.shift[i] = rows[i]->gamma(off);
+    }
+    // The displacement's row, on the continued displacement.
+    matrices.push_back(
+        std::make_unique<FluidOnGradientCoefficient>(dim, in_complement));
+    on_complement->AddDomainIntegrator(
+        new DomainLFDeformationGradientIntegrator(*matrices.back(), rule_),
+        fluid_complement_markers_[k]);
+    if (applied_) {
+      vectors.push_back(
+          std::make_unique<FluidOnValueCoefficient>(dim, in_complement));
+      auto* force = new VectorDomainLFIntegrator(*vectors.back());
+      force->SetIntRule(rule_);
+      on_complement->AddDomainIntegrator(force, fluid_complement_markers_[k]);
+    }
+    // The potential's row; and the shift's, minus the same integrated.
+    scalars.push_back(std::make_unique<FluidOnPotentialCoefficient>(in_ball));
+    auto* source = new DomainLFIntegrator(*scalars.back());
+    source->SetIntRule(rule_);
+    on_ball->AddDomainIntegrator(source, fluid_ball_markers_[k]);
+    auto sum = real_t{0};
+    for (auto e = 0; e < ball->GetNE(); e++) {
+      if (!fluid_ball_markers_[k][ball->GetAttribute(e) - 1]) {
+        continue;
+      }
+      auto* T = ball->GetElementTransformation(e);
+      for (auto q = 0; q < rule_->GetNPoints(); q++) {
+        const auto& ip = rule_->IntPoint(q);
+        T->SetIntPoint(&ip);
+        const auto value = scalars.back()->Eval(*T, ip);
+        T->SetIntPoint(&ip);
+        sum += ip.weight * T->Weight() * value;
+      }
+    }
+#ifdef MFEM_USE_MPI
+    if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+      MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPITypeMap<real_t>::mpi_type,
+                    MPI_SUM, pfes->GetComm());
+    }
+#endif
+    out.gamma(off) -= sum;
+  }
+  on_complement->Assemble();
+  on_ball->Assemble();
+  auto on_true = Vector(), on_body = Vector(fes_u_->GetTrueVSize());
+  ToTrue(*fes_buffer_, *on_complement, on_true);
+#ifdef MFEM_USE_MPI
+  if (pextension_) {
+    pextension_->MultTranspose(on_true, on_body);
+  } else
+#endif
+  {
+    extension_->MultTranspose(on_true, on_body);
+  }
+  out.u += on_body;
+  ToTrue(*fes_zeta_, *on_ball, on_true);
+  out.zeta += on_true;
+}
+
+void QuasiStaticSelfGravitatingProblem::AppliedVariation(
+    const RowsOnMeshes* const* directions, int n, StateRows& out) {
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  const GridFunction* u[2] = {directions[0]->u.get(),
+                              n == 2 ? directions[1]->u.get() : nullptr};
+  AppliedVariationCoefficient body(dim, *applied_, map_.get(), *rho_, u, n);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* weight = new VectorDomainLFIntegrator(body);
+  weight->SetIntRule(rule_);
+  form->AddDomainIntegrator(weight);
+  auto surface = std::unique_ptr<AppliedVariationCoefficient>();
+  if (sigma_) {
+    surface = std::make_unique<AppliedVariationCoefficient>(
+        dim, *applied_, map_.get(), *sigma_, u, n);
+    auto* pull = new VectorBoundaryLFIntegrator(*surface);
+    pull->SetIntRule(surface_rule_);
+    form->AddBoundaryIntegrator(pull, surface_marker_);
+  }
+  form->Assemble();
+  auto on_true = Vector();
+  ToTrue(*fes_u_, *form, on_true);
+  out.u += on_true;
+}
+
 void QuasiStaticSelfGravitatingProblem::ElasticVariation(
     const StateRows& on, const StateRows* direction, bool law_by_differences,
     Vector& out) {
@@ -3698,9 +4126,21 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
         NoRows(own);
         ElasticVariation(on, nullptr, false, own.u);
         const RowsOnMeshes* one[1] = {&on_meshes};
+        const StateRows* one_rows[1] = {&on};
         GravityVariation(one, 1, own);
+        if (FluidsHaveThirdVariation()) {
+          if (!fluids_.empty()) {
+            FluidVariation(one_rows, one, 1, own);
+          }
+          if (applied_) {
+            AppliedVariation(one, 1, own);
+          }
+        }
         rows.u -= own.u;
         rows.zeta -= own.zeta;
+        if (rows.gamma.Size() > 0) {
+          rows.gamma -= own.gamma;
+        }
       }
     };
     const auto combine = [](real_t a, StateRows& rows, real_t b,
@@ -3735,7 +4175,16 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
     ElasticVariation(on, &direction, options.law_by_differences, elastic);
     out.u += elastic;
     const RowsOnMeshes* two[2] = {&on_meshes, &direction_on_meshes};
+    const StateRows* two_rows[2] = {&on, &direction};
     GravityVariation(two, 2, out);
+    if (FluidsHaveThirdVariation()) {
+      if (!fluids_.empty()) {
+        FluidVariation(two_rows, two, 2, out);
+      }
+      if (applied_) {
+        AppliedVariation(two, 2, out);
+      }
+    }
   }
 }
 

@@ -281,3 +281,109 @@ TEST_P(FluidForms, GeometricFormIsSymmetric) {
 INSTANTIATE_TEST_SUITE_P(Elements, FluidForms,
                          testing::Values(std::pair{2, 0}, std::pair{2, 1},
                                          std::pair{3, 0}, std::pair{3, 1}));
+
+namespace {
+
+// What the third variation of a fluid's term and of a potential's asks
+// for: a profile's second derivative of its density, and a potential's
+// third derivative, each its own where it has one in closed form and by
+// differences of the derivative below otherwise.
+TEST(FluidThirdDerivatives, AProfilesSecondDerivativeOfItsDensity) {
+  // A table of a smooth density, with its continuations beyond.
+  std::vector<real_t> levels, density;
+  const int n = 400;
+  for (int i = 0; i <= n; i++) {
+    const real_t c = -2.0 + 1.5 * i / n;
+    levels.push_back(c);
+    density.push_back(1.0 + 0.5 * std::exp(-0.8 * (c + 2.0)));
+  }
+  TabulatedProfile table(levels, density);
+  ShiftedProfile shifted(table, 0.1013);
+  UniformDensityProfile uniform(2.0);
+  EXPECT_EQ(uniform.DensitySecondDerivative(0.3), 0.0);
+  EXPECT_EQ(uniform.PressureProfile::DensitySecondDerivative(0.3), 0.0);
+  real_t worst = 0.0;
+  // Within the table (away from its levels, where the cubic's second
+  // derivative jumps), below it and above it.
+  for (real_t c : {-1.73117, -1.2031, -0.61337, -2.4, -0.3}) {
+    for (const PressureProfile* profile :
+         {static_cast<const PressureProfile*>(&table),
+          static_cast<const PressureProfile*>(&shifted)}) {
+      const real_t own = profile->DensitySecondDerivative(c);
+      const real_t h = 2e-4;
+      const real_t by_differences = (profile->DensityDerivative(c + h) -
+                                     profile->DensityDerivative(c - h)) /
+                                    (2.0 * h);
+      EXPECT_NE(own, 0.0);
+      EXPECT_LT(std::abs(own / by_differences - 1.0), 1e-5) << "at " << c;
+      worst = std::max(worst, std::abs(own / by_differences - 1.0));
+    }
+  }
+  std::cout << "a profile's own second derivative of its density and the "
+               "differences of its first apart by at most "
+            << worst << "\n";
+  EXPECT_LT(worst, 1e-5);
+  // The table's is near the function's it was made from.
+  EXPECT_NEAR(table.DensitySecondDerivative(-1.2031),
+              0.5 * 0.64 * std::exp(-0.8 * (-1.2031 + 2.0)), 1e-3);
+}
+
+TEST(FluidThirdDerivatives, APotentialsThirdDerivative) {
+  // A potential with a Hessian that changes with the place, which has
+  // no third derivative of its own: the base class's differences.
+  class Quartic : public SpatialPotential {
+   public:
+    real_t Value(const Vector& x) const override {
+      return 0.25 * (x * x) * (x * x) + x(0) * x(1) * x(2);
+    }
+    void Gradient(const Vector& x, Vector& g) const override {
+      g = x;
+      g *= x * x;
+      g(0) += x(1) * x(2);
+      g(1) += x(0) * x(2);
+      g(2) += x(0) * x(1);
+    }
+    void Hessian(const Vector& x, DenseMatrix& H) const override {
+      H.SetSize(3);
+      for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+          H(i, j) = 2.0 * x(i) * x(j) + (i == j ? x * x : x(3 - i - j));
+        }
+      }
+    }
+  } quartic;
+  Vector x(3), a(3), b(3), third;
+  x(0) = 0.4;
+  x(1) = -0.7;
+  x(2) = 0.9;
+  a(0) = 1.1;
+  a(1) = 0.3;
+  a(2) = -0.6;
+  b(0) = -0.2;
+  b(1) = 0.8;
+  b(2) = 0.5;
+  EXPECT_TRUE(quartic.HessianDependsOnPlace());
+  quartic.ThirdDerivative(x, a, b, third);
+  // D^3 of (x.x)^2 / 4 on a, b: 2 (a.b) x + 2 (a.x) b + 2 (b.x) a; of
+  // x y z: the products of the other two components.
+  Vector expected(3);
+  for (int k = 0; k < 3; k++) {
+    expected(k) = 2.0 * (a * b) * x(k) + 2.0 * (a * x) * b(k) +
+                  2.0 * (b * x) * a(k);
+  }
+  expected(0) += a(1) * b(2) + a(2) * b(1);
+  expected(1) += a(0) * b(2) + a(2) * b(0);
+  expected(2) += a(0) * b(1) + a(1) * b(0);
+  expected -= third;
+  EXPECT_LT(expected.Normlinf(), 1e-8 * third.Normlinf());
+  // A quadratic says it has none.
+  Vector rate(3);
+  rate = 0.0;
+  rate(2) = 0.7;
+  CentrifugalSpatialPotential centrifugal(3, rate);
+  EXPECT_FALSE(centrifugal.HessianDependsOnPlace());
+  centrifugal.ThirdDerivative(x, a, b, third);
+  EXPECT_EQ(third.Normlinf(), 0.0);
+}
+
+}  // namespace

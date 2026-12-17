@@ -118,9 +118,10 @@ struct ThirdVariationOptions {
     /** By the third variation itself, for the terms whose own is
      * written, and those only: the elastic terms (the law's and the
      * strain's), which is the whole of the clamped class, and on the
-     * self-gravitating class gravity's. That class's other terms (the
-     * fluids', an applied potential's and the rate's, the ocean's) are
-     * by differences of their part of the tangent still
+     * self-gravitating class gravity's, the neutral fluids' and an
+     * applied potential's. That class's other terms (a stratified
+     * fluid's, the rate's and the centre's as unknowns, the ocean's)
+     * are by differences of their part of the tangent still
      * (QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole()). */
     Exact
   };
@@ -1165,11 +1166,11 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    *
    * By ThirdVariationOptions::Method::Differences, the tangent made at
    * the state moved either way: two tangents, no solve. By
-   * Method::Exact, the elastic terms (with the law's
-   * MaterialLaw::TangentDerivative()) and gravity by their own third
-   * variations, the others by the same differences of their part of the
-   * tangent; where there are no others (ThirdVariationIsWhole()), no
-   * tangent is made. At the state held, which is put back.
+   * Method::Exact, the terms that have their own third variations
+   * written by them (ThirdVariationIsWhole() names them), the others by
+   * the same differences of their part of the tangent; where there are
+   * no others, no tangent is made. At the state held, which is put
+   * back.
    */
   void TangentDerivative(const StateRows& direction, const StateRows& on,
                          StateRows& out,
@@ -1177,12 +1178,15 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
 
   /** @brief Whether ThirdVariationOptions::Method::Exact is the third
    * variation itself and nothing by differences: where every term the
-   * problem has is one whose own is written. The elastic terms and
-   * gravity are; the fluids', an applied potential's and the rate's, and
-   * the ocean's are not yet. */
-  bool ThirdVariationIsWhole() const {
-    return fluids_.empty() && !applied_ && !ocean_;
-  }
+   * problem has is one whose own is written. The elastic terms,
+   * gravity, the neutral fluid regions' and an applied potential's are
+   * (the fluids' with the profile's
+   * PressureProfile::DensitySecondDerivative(), an applied potential's
+   * with its SpatialPotential::ThirdDerivative()); a stratified
+   * region's, the terms of the rate and the centre as unknowns
+   * (SetRotation(), with which the fluids' and the potential's are left
+   * to the differences as well) and the ocean's are not yet. */
+  bool ThirdVariationIsWhole() const;
 
   /**
    * @brief The derivative of LawKernel() along a direction of the state:
@@ -1527,6 +1531,17 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
       part_fes_zeta_complement_;
   std::unique_ptr<SubMeshDofInjection> part_inject_body_,
       part_inject_complement_;
+  // Whether the fluids' terms and an applied potential's have their own
+  // third variations here.
+  bool FluidsHaveThirdVariation() const;
+  // The neutral fluid regions' variation along one direction or two,
+  // added to the rows; and that of the solid's mass and a surface
+  // load's in an applied potential.
+  void FluidVariation(const StateRows* const* rows,
+                      const RowsOnMeshes* const* directions, int n,
+                      StateRows& out);
+  void AppliedVariation(const RowsOnMeshes* const* directions, int n,
+                        StateRows& out);
   // The gravity energy's variation at the state along one direction or
   // two, added to the rows of the displacement and of the potential.
   void GravityVariation(const RowsOnMeshes* const* directions, int n,

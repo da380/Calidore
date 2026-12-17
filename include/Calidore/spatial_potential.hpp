@@ -28,6 +28,35 @@ class SpatialPotential {
   virtual mfem::real_t Value(const mfem::Vector& x) const = 0;
   virtual void Gradient(const mfem::Vector& x, mfem::Vector& g) const = 0;
   virtual void Hessian(const mfem::Vector& x, mfem::DenseMatrix& H) const = 0;
+  /** @brief The third derivative on two vectors, the vector
+   * @f$\partial_i\partial_j\partial_k\psi\,a_i b_j@f$: what the third
+   * variation of a term with the potential in it asks for. A potential
+   * need not write it: here it is by central differences of Hessian()
+   * along @p a, over 1e-5 of one more than the place's size. A potential
+   * that has it in closed form overrides this, and one whose Hessian()
+   * is the same everywhere says so (HessianDependsOnPlace()) and is not
+   * asked. */
+  virtual void ThirdDerivative(const mfem::Vector& x, const mfem::Vector& a,
+                               const mfem::Vector& b, mfem::Vector& out) const {
+    out.SetSize(x.Size());
+    out = 0.0;
+    const mfem::real_t along = a.Norml2();
+    if (!(along > 0.0)) {
+      return;
+    }
+    const mfem::real_t h = 1e-5 * (1.0 + x.Norml2());
+    mfem::Vector moved(x);
+    mfem::DenseMatrix plus(x.Size()), minus(x.Size());
+    moved.Add(h / along, a);
+    Hessian(moved, plus);
+    moved = x;
+    moved.Add(-h / along, a);
+    Hessian(moved, minus);
+    plus -= minus;
+    plus.Mult(b, out);
+    out *= 0.5 * along / h;
+  }
+  virtual bool HessianDependsOnPlace() const { return true; }
 };
 
 /** @brief A quadratic, @f$\psi = -\tfrac12\,\mathbf d\cdot\mathbf A\,
@@ -64,6 +93,12 @@ class QuadraticSpatialPotential : public SpatialPotential {
     H = A_;
     H.Neg();
   }
+  void ThirdDerivative(const mfem::Vector& x, const mfem::Vector&,
+                       const mfem::Vector&, mfem::Vector& out) const override {
+    out.SetSize(x.Size());
+    out = 0.0;
+  }
+  bool HessianDependsOnPlace() const override { return false; }
 
  private:
   mfem::DenseMatrix A_;
@@ -185,6 +220,12 @@ class CentrifugalSpatialPotential : public SpatialPotential {
     H = A_;
     H.Neg();
   }
+  void ThirdDerivative(const mfem::Vector& x, const mfem::Vector&,
+                       const mfem::Vector&, mfem::Vector& out) const override {
+    out.SetSize(x.Size());
+    out = 0.0;
+  }
+  bool HessianDependsOnPlace() const override { return false; }
 
  private:
   mfem::DenseMatrix RateMatrix(int k) const {
