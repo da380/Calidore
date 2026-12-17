@@ -9,6 +9,7 @@
 set(EXAMPLES
     rotating_reference_state
     rotating_earth_melting_ice
+    rotating_earth_sea_level_kernels
 )
 
 foreach(ex IN LISTS EXAMPLES)

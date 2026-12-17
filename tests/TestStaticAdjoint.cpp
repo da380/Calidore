@@ -462,3 +462,65 @@ TEST(StaticAdjoint, TheClampedClass) {
   taylor(pull, 0.05, -p->Pair(slope_in(pull, 1e-7), adjoint),
          "the traction's size");
 }
+
+// At the reference the general class's tangent is the linear referential
+// problem with all its borders, and its adjoint the linear problem's.
+// Two things that says. The tangent's solve is symmetric: an objective's
+// derivative on the response to another's, either way about, is one
+// number (reciprocity). And the adjoint state made at the reference,
+// with no load, gives the response to a small load: the objective under
+// a load of size epsilon, over epsilon, comes to it as epsilon falls,
+// the difference falling with it.
+TEST(StaticAdjoint, AtTheReferenceItIsTheLinearProblems) {
+  Disc d;
+  // No load: the reference is the state.
+  d.Move(0, -1.0);
+  auto p = d.Problem();
+  Rows reference;
+  p->GetState(reference);
+  const Rows first = d.Objective(1), second = d.Objective(2 | 8);
+  Rows to_first, to_second;
+  ASSERT_TRUE(p->SolveTangent(first, to_first));
+  ASSERT_TRUE(p->SolveTangent(second, to_second));
+  const real_t one_way = p->Pair(first, to_second),
+               other_way = p->Pair(second, to_first);
+  std::cout << "the displacement's objective on the response to the "
+               "potential's, "
+            << one_way << "; the other way about, " << other_way << "\n";
+  EXPECT_NEAR(one_way, other_way, 1e-8 * std::abs(one_way));
+
+  // The residual at the reference under the whole load is the load's
+  // rows (the residual is affine in the load, and nothing without it).
+  d.Move(0, 0.0);
+  Rows load;
+  {
+    auto q = d.Problem();
+    q->Residual(load);
+  }
+  const Rows objective = d.Objective(1 | 2 | 8);
+  Rows adjoint;
+  ASSERT_TRUE(p->SolveTangent(objective, adjoint));
+  const real_t linear = -p->Pair(adjoint, load);
+  const real_t J0 = p->Pair(objective, reference);
+  real_t off[2];
+  const real_t sizes[2] = {1e-2, 1e-3};
+  for (int k = 0; k < 2; k++) {
+    d.Move(0, sizes[k] - 1.0);
+    auto q = d.Problem();
+    // (A small load's corrections meet the floor of rounding before a
+    // tolerance of 1e-12 of its displacement.)
+    q->Options().floor_tol = 1e-6;
+    ASSERT_TRUE(q->Solve());
+    Rows state;
+    q->GetState(state);
+    off[k] = std::abs((q->Pair(objective, state) - J0) / sizes[k] / linear - 1.0);
+  }
+  d.Move(0, 0.0);
+  std::cout << "the objective's response to the whole load by the adjoint "
+               "state at the reference, "
+            << linear << "; the general class under a hundredth and a "
+            << "thousandth of the load, over that, differs from it by "
+            << off[0] << " and " << off[1] << "\n";
+  EXPECT_LT(off[1], 0.2 * off[0]);
+  EXPECT_LT(off[1], 1e-3);
+}
