@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <numbers>
 
 #include "Calidore/bilininteg.hpp"
 #include "Calidore/detail/fem_factory.hpp"
@@ -183,6 +184,300 @@ class StressVariationCoefficient : public MatrixCoefficient {
   bool law_by_differences_;
   DenseMatrix F_, A_, B_, FtA_, C_, dC_, S_;
   Vector e_, s_, ea_, eb_, eab_, cea_, ceb_;
+};
+
+// On one mesh (the ball's, the body's or the complement's): the state's
+// potential, and of each of one or two directions its displacement and
+// its potential.
+struct GravityOnMesh {
+  const GridFunction* zeta = nullptr;
+  const GridFunction* u[2] = {nullptr, nullptr};
+  const GridFunction* potential[2] = {nullptr, nullptr};
+  int n = 0;
+};
+
+// The variations of the gravity energy (1 / 8 pi G) int g . a(F) g,
+// a(F) = J F^-1 F^-T and g the potential's gradient, along one or two
+// directions of the state (a displacement with gradient G_i and a
+// potential with gradient g_i), as what a test function's gradient is
+// put on. With D a[S] the mixed derivative of a along the displacements
+// of a set S, and g(T) the gradient g for no direction, g_i for one and
+// nothing for two:
+//   the potential's row, on a test potential's gradient,
+//     (1 / 4 pi G) sum over S of D a[S] g(the rest);
+//   the displacement's row, on a test displacement's gradient V,
+//     (1 / 8 pi G) sum over (S, T1, T2) of g(T1) . D a[S, V] g(T2).
+// Along one direction these are the tangent's rows on it (less the
+// outer condition's, which no state changes); along two, the tangent's
+// derivative along one on the other.
+//
+// The derivatives of a are by Leibniz over the three factors of
+//   a(F (1 + K)) = det(1 + K) (1 + K)^-1 a(F) (1 + K)^-T,  K_i = F^-1 G_i:
+// D a[S] is the sum over the ways of giving each direction of S to one
+// factor of d[S1] R[S2] a R[S3]^T, with for a set of directions
+// (t_i = tr K_i)
+//   d: 1;  t_i;  t_i t_j - tr(K_i K_j);
+//   R: 1;  -K_i;  K_i K_j + K_j K_i.
+// The test gradient is one direction more, in which everything is
+// linear: with K_V = F^-1 V, the derivative in K_V of d[S + V] is
+//   1;  t_i 1 - K_i^T;
+//   d[ij] 1 - t_i K_j^T - t_j K_i^T + (K_i K_j)^T + (K_j K_i)^T,
+// and R[S + V] is a sum of terms A K_V B over the places K_V can take
+// among the K of S, with the sign of the number of factors:
+//   -K_V;  K_V K_i + K_i K_V;  -(K_V K_i K_j + K_V K_j K_i + K_i K_V K_j
+//   + K_j K_V K_i + K_i K_j K_V + K_j K_i K_V),
+// so that x . R[S + V] b has the derivative sum of (A^T x)(B b)^T. The
+// row is then F^-T times the sum of those. (The formulas are checked
+// exactly, in rational arithmetic, in the notes' scratch.)
+class GravityVariationAtPoint {
+ public:
+  GravityVariationAtPoint(Diffeomorphism& map, const GravityOnMesh& fields,
+                          real_t four_pi_G)
+      : map_(&map), fields_(fields), scale_(1.0 / four_pi_G) {}
+
+  // Everything of the point that the rows are made of.
+  void Set(ElementTransformation& T, const IntegrationPoint& ip) {
+    T.SetIntPoint(&ip);
+    map_->EvalGradient(Finv_, T, ip);
+    const auto dim = Finv_.Height();
+    const auto J = Finv_.Det();
+    Finv_.Invert();
+    a_.SetSize(dim);
+    MultAAt(Finv_, a_);
+    a_ *= J;
+    T.SetIntPoint(&ip);
+    fields_.zeta->GetGradient(T, g_);
+    for (auto i = 0; i < fields_.n; i++) {
+      T.SetIntPoint(&ip);
+      fields_.u[i]->GetVectorGradient(T, G_);
+      K_[i].SetSize(dim);
+      mfem::Mult(Finv_, G_, K_[i]);
+      T.SetIntPoint(&ip);
+      fields_.potential[i]->GetGradient(T, gi_[i]);
+    }
+    T.SetIntPoint(&ip);
+    // The sets of directions by their bits: d, R and d's derivative in
+    // one direction more.
+    const auto identity = [dim](DenseMatrix& M) {
+      M.SetSize(dim);
+      M = 0.0;
+      for (auto k = 0; k < dim; k++) {
+        M(k, k) = 1.0;
+      }
+    };
+    d_[0] = 1.0;
+    identity(R_[0]);
+    identity(Dd_[0]);
+    real_t t[2] = {0.0, 0.0};
+    for (auto i = 0; i < fields_.n; i++) {
+      const auto s = 1 << i;
+      t[i] = K_[i].Trace();
+      d_[s] = t[i];
+      R_[s].SetSize(dim);
+      R_[s] = 0.0;
+      R_[s].Add(-1.0, K_[i]);
+      identity(Dd_[s]);
+      Dd_[s] *= t[i];
+      AddTransposed(-1.0, K_[i], Dd_[s]);
+    }
+    if (fields_.n == 2) {
+      K01_.SetSize(dim);
+      K10_.SetSize(dim);
+      mfem::Mult(K_[0], K_[1], K01_);
+      mfem::Mult(K_[1], K_[0], K10_);
+      d_[3] = t[0] * t[1] - K01_.Trace();
+      R_[3] = K01_;
+      R_[3] += K10_;
+      identity(Dd_[3]);
+      Dd_[3] *= d_[3];
+      AddTransposed(-t[0], K_[1], Dd_[3]);
+      AddTransposed(-t[1], K_[0], Dd_[3]);
+      AddTransposed(1.0, K01_, Dd_[3]);
+      AddTransposed(1.0, K10_, Dd_[3]);
+    }
+    p_.SetSize(dim);
+    q_.SetSize(dim);
+    r_.SetSize(dim);
+    s_.SetSize(dim);
+  }
+
+  void PotentialRow(Vector& q) {
+    const auto dim = a_.Height();
+    const auto n = fields_.n;
+    q.SetSize(dim);
+    q = 0.0;
+    for (auto set = 0; set < (1 << n); set++) {
+      // The directions of the set on a, the rest on the gradient.
+      auto rest = -1, left = 0;
+      for (auto i = 0; i < n; i++) {
+        if (!(set & (1 << i))) {
+          rest = i;
+          left++;
+        }
+      }
+      if (left > 1) {
+        continue;
+      }
+      const auto& v = left == 0 ? g_ : gi_[rest];
+      ForEachSplit(set, [&](int s1, int s2, int s3) {
+        // d[s1] R[s2] a R[s3]^T v.
+        R_[s3].MultTranspose(v, p_);
+        a_.Mult(p_, r_);
+        R_[s2].Mult(r_, p_);
+        q.Add(d_[s1], p_);
+      });
+    }
+    q *= scale_;
+  }
+
+  void DisplacementRow(DenseMatrix& M) {
+    const auto dim = a_.Height();
+    const auto n = fields_.n;
+    L_.SetSize(dim);
+    L_ = 0.0;
+    // Each direction to a (0), to the first gradient (1) or to the
+    // second (2).
+    auto ways = 1;
+    for (auto i = 0; i < n; i++) {
+      ways *= 3;
+    }
+    for (auto way = 0; way < ways; way++) {
+      auto set = 0, first = -1, second = -1;
+      auto many = false;
+      auto code = way;
+      for (auto i = 0; i < n; i++, code /= 3) {
+        const auto where = code % 3;
+        if (where == 0) {
+          set |= 1 << i;
+        } else if (where == 1) {
+          many = many || first >= 0;
+          first = i;
+        } else {
+          many = many || second >= 0;
+          second = i;
+        }
+      }
+      if (many) {
+        continue;
+      }
+      const auto& x = first < 0 ? g_ : gi_[first];
+      const auto& y = second < 0 ? g_ : gi_[second];
+      ForEachSplit(set, [&](int s1, int s2, int s3) {
+        // The test gradient with the determinant's directions:
+        // (x . R[s2] a R[s3]^T y) times d's derivative.
+        R_[s3].MultTranspose(y, p_);
+        a_.Mult(p_, q_);  // a R[s3]^T y
+        R_[s2].Mult(q_, p_);
+        L_.Add(x * p_, Dd_[s1]);
+        // With the left inverse's: x . R[s2 + V] (a R[s3]^T y).
+        AddInverseWithTest(s2, d_[s1], x, q_);
+        // With the right inverse's: y . R[s3 + V] (a R[s2]^T x).
+        R_[s2].MultTranspose(x, p_);
+        a_.Mult(p_, q_);
+        AddInverseWithTest(s3, d_[s1], y, q_);
+      });
+    }
+    // On V itself: K_V = F^-1 V.
+    M.SetSize(dim);
+    MultAtB(Finv_, L_, M);
+    M *= 0.5 * scale_;
+  }
+
+ private:
+  static void AddTransposed(real_t c, const DenseMatrix& A, DenseMatrix& to) {
+    const auto n = A.Height();
+    for (auto i = 0; i < n; i++) {
+      for (auto j = 0; j < n; j++) {
+        to(i, j) += c * A(j, i);
+      }
+    }
+  }
+
+  // The ways of giving the directions of a set to the three factors.
+  template <class Do>
+  static void ForEachSplit(int set, Do&& with) {
+    for (auto s1 = set;; s1 = (s1 - 1) & set) {
+      const auto others = set & ~s1;
+      for (auto s2 = others;; s2 = (s2 - 1) & others) {
+        with(s1, s2, others & ~s2);
+        if (s2 == 0) {
+          break;
+        }
+      }
+      if (s1 == 0) {
+        break;
+      }
+    }
+  }
+
+  // weight times the derivative in K_V of x . R[set + V] b, added to L.
+  void AddInverseWithTest(int set, real_t weight, const Vector& x,
+                          const Vector& b) {
+    if (set == 0) {
+      AddMult_a_VWt(-weight, x, b, L_);
+      return;
+    }
+    if (set != 3) {
+      const auto& K = K_[set == 1 ? 0 : 1];
+      K.Mult(b, r_);
+      AddMult_a_VWt(weight, x, r_, L_);
+      K.MultTranspose(x, r_);
+      AddMult_a_VWt(weight, r_, b, L_);
+      return;
+    }
+    K01_.Mult(b, r_);
+    AddMult_a_VWt(-weight, x, r_, L_);
+    K10_.Mult(b, r_);
+    AddMult_a_VWt(-weight, x, r_, L_);
+    K_[0].MultTranspose(x, r_);
+    K_[1].Mult(b, s_);
+    AddMult_a_VWt(-weight, r_, s_, L_);
+    K_[1].MultTranspose(x, r_);
+    K_[0].Mult(b, s_);
+    AddMult_a_VWt(-weight, r_, s_, L_);
+    K01_.MultTranspose(x, r_);
+    AddMult_a_VWt(-weight, r_, b, L_);
+    K10_.MultTranspose(x, r_);
+    AddMult_a_VWt(-weight, r_, b, L_);
+  }
+
+  Diffeomorphism* map_;
+  GravityOnMesh fields_;
+  real_t scale_;
+  DenseMatrix Finv_, a_, G_, K_[2], K01_, K10_, R_[4], Dd_[4], L_;
+  real_t d_[4] = {1.0, 0.0, 0.0, 0.0};
+  Vector g_, gi_[2], p_, q_, r_, s_;
+};
+
+class GravityPotentialRowCoefficient : public VectorCoefficient {
+ public:
+  GravityPotentialRowCoefficient(int dim, Diffeomorphism& map,
+                                 const GravityOnMesh& fields, real_t four_pi_G)
+      : VectorCoefficient(dim), at_(map, fields, four_pi_G) {}
+  void Eval(Vector& q, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    at_.Set(T, ip);
+    at_.PotentialRow(q);
+  }
+
+ private:
+  GravityVariationAtPoint at_;
+};
+
+class GravityDisplacementRowCoefficient : public MatrixCoefficient {
+ public:
+  GravityDisplacementRowCoefficient(int dim, Diffeomorphism& map,
+                                    const GravityOnMesh& fields,
+                                    real_t four_pi_G)
+      : MatrixCoefficient(dim), at_(map, fields, four_pi_G) {}
+  void Eval(DenseMatrix& M, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    at_.Set(T, ip);
+    at_.DisplacementRow(M);
+  }
+
+ private:
+  GravityVariationAtPoint at_;
 };
 
 // The slope (order 1) or the second derivative (order 2) of a matrix at
@@ -954,6 +1249,15 @@ QuasiStaticSelfGravitatingProblem::QuasiStaticSelfGravitatingProblem(
 
 // The exterior potential's harmonics on the outer sphere, and what a
 // rigid motion of the reference does to them there: made once.
+// Rows of the state as fields on the meshes the forms are on: the
+// displacement on the body, continued in the complement, and the two on
+// the ball; the potential on the ball, on the body and on the
+// complement.
+struct QuasiStaticSelfGravitatingProblem::RowsOnMeshes {
+  std::unique_ptr<GridFunction> u, u_complement, u_ball;
+  std::unique_ptr<GridFunction> zeta, zeta_body, zeta_complement;
+};
+
 struct QuasiStaticSelfGravitatingProblem::ExteriorHarmonics {
   std::unique_ptr<BoundaryHarmonicCoefficients> analysis;
   Vector reference;          // the reference potential's coefficients
@@ -3180,6 +3484,136 @@ void QuasiStaticSelfGravitatingProblem::ApplyTangent(const StateRows& x,
   y.sea = ocean_ ? on_border(nf + nq) : real_t{0};
 }
 
+void QuasiStaticSelfGravitatingProblem::EnsureParts() {
+  if (!part_fes_zeta_body_) {
+    // The potential's space on the body's mesh and on the complement's.
+    const auto shadow = [&](Mesh* mesh) {
+#ifdef MFEM_USE_MPI
+      if (auto* pzeta = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+        auto* sub = dynamic_cast<ParSubMesh*>(mesh);
+        MFEM_VERIFY(sub, "The body's mesh and the complement's are "
+                         "ParSubMeshes of the ball's.");
+        return std::unique_ptr<FiniteElementSpace>(
+            SubMeshDofInjection::MakeShadowSpace(*pzeta, *sub));
+      }
+#endif
+      auto* sub = dynamic_cast<SubMesh*>(mesh);
+      MFEM_VERIFY(sub, "The body's mesh and the complement's are SubMeshes "
+                       "of the ball's.");
+      return SubMeshDofInjection::MakeShadowSpace(*fes_zeta_, *sub);
+    };
+    part_fes_zeta_body_ = shadow(fes_u_->GetMesh());
+    part_fes_zeta_complement_ = shadow(fes_buffer_->GetMesh());
+    part_inject_body_ = std::make_unique<SubMeshDofInjection>(
+        *part_fes_zeta_body_, *fes_zeta_);
+    part_inject_complement_ = std::make_unique<SubMeshDofInjection>(
+        *part_fes_zeta_complement_, *fes_zeta_);
+  }
+}
+
+void QuasiStaticSelfGravitatingProblem::PotentialOnParts(
+    const GridFunction& on_ball, GridFunction& on_body,
+    GridFunction& on_complement) {
+  EnsureParts();
+  part_inject_body_->MultTranspose(on_ball, on_body);
+  part_inject_complement_->MultTranspose(on_ball, on_complement);
+}
+
+void QuasiStaticSelfGravitatingProblem::Spread(const StateRows& rows,
+                                               RowsOnMeshes& fields) {
+  fields.u = detail::MakeGridFunction(fes_u_);
+  fields.u_complement = detail::MakeGridFunction(fes_buffer_);
+  fields.u_ball = detail::MakeGridFunction(fes_ball_.get());
+  fields.u->SetFromTrueDofs(rows.u);
+  *fields.u_ball = 0.0;
+  // (As SyncFields() spreads the state's displacement.)
+#ifdef MFEM_USE_MPI
+  if (pextension_) {
+    auto& u = static_cast<ParGridFunction&>(*fields.u);
+    auto& complement = static_cast<ParGridFunction&>(*fields.u_complement);
+    auto& ball = static_cast<ParGridFunction&>(*fields.u_ball);
+    auto continued = Vector(pextension_->Height());
+    pextension_->Mult(rows.u, continued);
+    complement.SetFromTrueDofs(continued);
+    ParSubMesh::Transfer(complement, ball);
+    ParSubMesh::Transfer(u, ball);
+  } else
+#endif
+  {
+    extension_->Mult(*fields.u, *fields.u_complement);
+    SubMesh::Transfer(*fields.u_complement, *fields.u_ball);
+    SubMesh::Transfer(*fields.u, *fields.u_ball);
+  }
+  fields.zeta = detail::MakeGridFunction(fes_zeta_);
+  fields.zeta->SetFromTrueDofs(rows.zeta);
+  EnsureParts();
+  fields.zeta_body = detail::MakeGridFunction(part_fes_zeta_body_.get());
+  fields.zeta_complement =
+      detail::MakeGridFunction(part_fes_zeta_complement_.get());
+  PotentialOnParts(*fields.zeta, *fields.zeta_body, *fields.zeta_complement);
+}
+
+void QuasiStaticSelfGravitatingProblem::GravityVariation(
+    const RowsOnMeshes* const* directions, int n, StateRows& out) {
+  MFEM_VERIFY(n == 1 || n == 2, "GravityVariation: one direction or two.");
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  const auto four_pi_G = 4.0 * std::numbers::pi_v<real_t> * G_;
+  // The state's potential on the parts.
+  EnsureParts();
+  auto zeta_body = detail::MakeGridFunction(part_fes_zeta_body_.get());
+  auto zeta_complement =
+      detail::MakeGridFunction(part_fes_zeta_complement_.get());
+  PotentialOnParts(*zeta_, *zeta_body, *zeta_complement);
+  GravityOnMesh ball, body, complement;
+  ball.n = body.n = complement.n = n;
+  ball.zeta = zeta_.get();
+  body.zeta = zeta_body.get();
+  complement.zeta = zeta_complement.get();
+  for (auto i = 0; i < n; i++) {
+    ball.u[i] = directions[i]->u_ball.get();
+    ball.potential[i] = directions[i]->zeta.get();
+    body.u[i] = directions[i]->u.get();
+    body.potential[i] = directions[i]->zeta_body.get();
+    complement.u[i] = directions[i]->u_complement.get();
+    complement.potential[i] = directions[i]->zeta_complement.get();
+  }
+  // The potential's row, on the ball.
+  {
+    GravityPotentialRowCoefficient row(dim, *map_, ball, four_pi_G);
+    auto form = detail::MakeLinearForm(fes_zeta_);
+    form->AddDomainIntegrator(new DomainLFGradIntegrator(row, rule_));
+    form->Assemble();
+    auto on_true = Vector();
+    ToTrue(*fes_zeta_, *form, on_true);
+    out.zeta += on_true;
+  }
+  // The displacement's row: on the body, and on the complement through
+  // the continuation.
+  {
+    GravityDisplacementRowCoefficient row(dim, *map_, body, four_pi_G);
+    auto on_dofs = Vector(), on_true = Vector();
+    OnGradientForm(*fes_u_, row, rule_, on_dofs);
+    ToTrue(*fes_u_, on_dofs, on_true);
+    out.u += on_true;
+  }
+  {
+    GravityDisplacementRowCoefficient row(dim, *map_, complement, four_pi_G);
+    auto on_dofs = Vector(), on_true = Vector();
+    OnGradientForm(*fes_buffer_, row, rule_, on_dofs);
+    ToTrue(*fes_buffer_, on_dofs, on_true);
+    auto on_body = Vector(fes_u_->GetTrueVSize());
+#ifdef MFEM_USE_MPI
+    if (pextension_) {
+      pextension_->MultTranspose(on_true, on_body);
+    } else
+#endif
+    {
+      extension_->MultTranspose(on_true, on_body);
+    }
+    out.u += on_body;
+  }
+}
+
 void QuasiStaticSelfGravitatingProblem::ElasticVariation(
     const StateRows& on, const StateRows* direction, bool law_by_differences,
     Vector& out) {
@@ -3228,63 +3662,80 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
   EnsureReference();
   SyncFields();
   const auto exact = options.method == ThirdVariationOptions::Method::Exact;
+  // With the exact route: the fields the rows are, on the meshes; and
+  // whether any term is left to the differences.
+  auto on_meshes = RowsOnMeshes(), direction_on_meshes = RowsOnMeshes();
+  if (exact) {
+    Spread(on, on_meshes);
+    Spread(direction, direction_on_meshes);
+  }
+  const auto differenced = !exact || !ThirdVariationIsWhole();
   const auto h = StepAlong(direction, options.step);
+  NoRows(out);
   if (!(h > 0.0)) {
-    NoRows(out);
     return;
   }
-  // The tangent on the rows at the state moved either way; with the
-  // exact route, less its elastic part, which is then put in exactly.
-  auto kept = StateRows(), moved = StateRows(), minus = StateRows();
-  GetState(kept);
-  const auto at = [&](real_t distance, StateRows& rows) {
-    moved = kept;
-    moved.u.Add(distance, direction.u);
-    moved.zeta.Add(distance, direction.zeta);
-    if (moved.gamma.Size() > 0) {
-      moved.gamma.Add(distance, direction.gamma);
-    }
-    if (moved.omega.Size() > 0) {
-      moved.omega.Add(distance, direction.omega);
-    }
-    moved.sea += distance * direction.sea;
-    SetState(moved);
-    ApplyTangent(on, rows);
-    if (exact) {
-      auto elastic = Vector();
-      ElasticVariation(on, nullptr, false, elastic);
-      rows.u -= elastic;
-    }
-  };
-  const auto combine = [](real_t a, StateRows& rows, real_t b,
-                          const StateRows& other) {
-    for (auto [row, with] : {std::pair<Vector*, const Vector*>{&rows.u, &other.u},
-                             {&rows.zeta, &other.zeta},
-                             {&rows.gamma, &other.gamma},
-                             {&rows.omega, &other.omega}}) {
-      if (row->Size() > 0) {
-        *row *= a;
-        row->Add(b, *with);
+  if (differenced) {
+    // The tangent on the rows at the state moved either way; with the
+    // exact route, less the parts of it that are then put in exactly.
+    auto kept = StateRows(), moved = StateRows(), minus = StateRows();
+    GetState(kept);
+    const auto at = [&](real_t distance, StateRows& rows) {
+      moved = kept;
+      moved.u.Add(distance, direction.u);
+      moved.zeta.Add(distance, direction.zeta);
+      if (moved.gamma.Size() > 0) {
+        moved.gamma.Add(distance, direction.gamma);
       }
+      if (moved.omega.Size() > 0) {
+        moved.omega.Add(distance, direction.omega);
+      }
+      moved.sea += distance * direction.sea;
+      SetState(moved);
+      ApplyTangent(on, rows);
+      if (exact) {
+        auto own = StateRows();
+        NoRows(own);
+        ElasticVariation(on, nullptr, false, own.u);
+        const RowsOnMeshes* one[1] = {&on_meshes};
+        GravityVariation(one, 1, own);
+        rows.u -= own.u;
+        rows.zeta -= own.zeta;
+      }
+    };
+    const auto combine = [](real_t a, StateRows& rows, real_t b,
+                            const StateRows& other) {
+      for (auto [row, with] :
+           {std::pair<Vector*, const Vector*>{&rows.u, &other.u},
+            {&rows.zeta, &other.zeta},
+            {&rows.gamma, &other.gamma},
+            {&rows.omega, &other.omega}}) {
+        if (row->Size() > 0) {
+          *row *= a;
+          row->Add(b, *with);
+        }
+      }
+      rows.sea = a * rows.sea + b * other.sea;
+    };
+    const auto central = [&](real_t distance, StateRows& slope) {
+      at(distance, slope);
+      at(-distance, minus);
+      combine(0.5 / distance, slope, -0.5 / distance, minus);
+    };
+    central(h, out);
+    if (options.extrapolate) {
+      auto half = StateRows();
+      central(0.5 * h, half);
+      combine(-1.0 / 3.0, out, 4.0 / 3.0, half);
     }
-    rows.sea = a * rows.sea + b * other.sea;
-  };
-  const auto central = [&](real_t distance, StateRows& slope) {
-    at(distance, slope);
-    at(-distance, minus);
-    combine(0.5 / distance, slope, -0.5 / distance, minus);
-  };
-  central(h, out);
-  if (options.extrapolate) {
-    auto half = StateRows();
-    central(0.5 * h, half);
-    combine(-1.0 / 3.0, out, 4.0 / 3.0, half);
+    SetState(kept);
   }
-  SetState(kept);
   if (exact) {
     auto elastic = Vector();
     ElasticVariation(on, &direction, options.law_by_differences, elastic);
     out.u += elastic;
+    const RowsOnMeshes* two[2] = {&on_meshes, &direction_on_meshes};
+    GravityVariation(two, 2, out);
   }
 }
 

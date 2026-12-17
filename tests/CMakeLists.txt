@@ -745,6 +745,7 @@ calidore_discover_tests(TestMappedProfileFluid SLOW
     FreeRotation.TheStateConservesTheAngularMomentum
     FreeRotation.AnOceanAndIceWithTheRateFree
     FreeRotation.TaylorTestOfTheAdjointWithAnOceanAndIce
+    FreeRotation.TheTangentsDerivativeWithEverything
     FreeRotation.ResidualAndTangentByDifferences
     FreeRotation.WithAThinOceanByDifferences
     FreeRotation.WithAHistoryTheAngularMomentumIsKeptAtEveryStep

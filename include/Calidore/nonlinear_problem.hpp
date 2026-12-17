@@ -117,17 +117,22 @@ struct ThirdVariationOptions {
     Differences,
     /** By the third variation itself, for the terms whose own is
      * written, and those only: the elastic terms (the law's and the
-     * strain's), which is the whole of the clamped class. On the
-     * self-gravitating class the other terms (the gravity's, the
+     * strain's), which is the whole of the clamped class, and on the
+     * self-gravitating class gravity's. That class's other terms (the
      * fluids', an applied potential's and the rate's, the ocean's) are
-     * by differences of their part of the tangent still. */
+     * by differences of their part of the tangent still
+     * (QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole()). */
     Exact
   };
   Method method = Method::Differences;
   /** Of the differences: the state is moved either way by the direction
    * scaled so that its greatest value is this part of the state's scale
    * (the body's size for a displacement; for the other rows, the
-   * reference potential's greatest value, the rate). */
+   * reference potential's greatest value, the rate).
+   * With an ocean the step is to stay small: one that takes points of
+   * the surface's rule across a shore differences the ocean's function
+   * with the rest, which the tangent's derivative at the state's ocean
+   * function has not in it. */
   mfem::real_t step = 1e-5;
   /** Of the differences: Richardson's extrapolation, the differences at
    * the step and at half of it combined to the fourth order of the
@@ -1160,14 +1165,24 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    *
    * By ThirdVariationOptions::Method::Differences, the tangent made at
    * the state moved either way: two tangents, no solve. By
-   * Method::Exact, the elastic terms by their own third variation (with
-   * the law's MaterialLaw::TangentDerivative()), the others by the same
-   * differences of their part of the tangent. At the state held, which
-   * is put back.
+   * Method::Exact, the elastic terms (with the law's
+   * MaterialLaw::TangentDerivative()) and gravity by their own third
+   * variations, the others by the same differences of their part of the
+   * tangent; where there are no others (ThirdVariationIsWhole()), no
+   * tangent is made. At the state held, which is put back.
    */
   void TangentDerivative(const StateRows& direction, const StateRows& on,
                          StateRows& out,
                          const ThirdVariationOptions& options = {});
+
+  /** @brief Whether ThirdVariationOptions::Method::Exact is the third
+   * variation itself and nothing by differences: where every term the
+   * problem has is one whose own is written. The elastic terms and
+   * gravity are; the fluids', an applied potential's and the rate's, and
+   * the ocean's are not yet. */
+  bool ThirdVariationIsWhole() const {
+    return fluids_.empty() && !applied_ && !ocean_;
+  }
 
   /**
    * @brief The derivative of LawKernel() along a direction of the state:
@@ -1499,6 +1514,23 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
                         bool law_by_differences, mfem::Vector& out);
   // The distance to move the state along a direction for differences.
   mfem::real_t StepAlong(const StateRows& direction, mfem::real_t step);
+  // Rows as fields on the body's mesh, the complement's and the ball's.
+  struct RowsOnMeshes;
+  void Spread(const StateRows& rows, RowsOnMeshes& fields);
+  // A potential on the ball, on the body's mesh and on the complement's
+  // (spaces made at the first call).
+  void EnsureParts();
+  void PotentialOnParts(const mfem::GridFunction& on_ball,
+                        mfem::GridFunction& on_body,
+                        mfem::GridFunction& on_complement);
+  std::unique_ptr<mfem::FiniteElementSpace> part_fes_zeta_body_,
+      part_fes_zeta_complement_;
+  std::unique_ptr<SubMeshDofInjection> part_inject_body_,
+      part_inject_complement_;
+  // The gravity energy's variation at the state along one direction or
+  // two, added to the rows of the displacement and of the potential.
+  void GravityVariation(const RowsOnMeshes* const* directions, int n,
+                        StateRows& out);
   struct ExteriorHarmonics;
   std::unique_ptr<ExteriorHarmonics> exterior_;
   ExteriorHarmonics& Exterior();

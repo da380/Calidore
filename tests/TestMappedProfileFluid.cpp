@@ -2179,6 +2179,105 @@ TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
 // movement); each one's derivative in the ice's size by its adjoint
 // state, against the measurement at states found again with more ice:
 // the remainder falls as the square of the step.
+// The tangent's derivative along a direction of the state (the third
+// variation) on the mapped body with everything on: the rate and the
+// centre free, a fluid core, an ocean and ice. By differences of the
+// tangent, and with the elastic terms and gravity by their own third
+// variations (on a reference that is the image of the mesh, with the
+// continuation in the complement) and the rest by those differences;
+// symmetric in its three rows, borders and all.
+TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
+  using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+  using nonlinear_test::SmoothField;
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(OceanDepth);
+  ConstantCoefficient gravity(g);
+  FunctionCoefficient none([](const Vector&) { return 0.0; });
+  FunctionCoefficient ice([](const Vector& x) {
+    const real_t m =
+        std::max((0.8 * x[2] + 0.6 * x[0]) / x.Norml2() - 0.5, real_t(0));
+    return 0.02 * m * m;
+  });
+  QuasiStaticSelfGravitatingProblem problem(
+      &b.fes_u, &b.fes_zeta, &b.fes_c, *p.E, spinning.law, *spinning.s.rho, kG,
+      DtNDegree(3), &p.map);
+  problem.SetRotation(p.spec.AngularVelocity(3));
+  problem.SetProfileFluid({{b.core, &spinning.s.profile}},
+                          spinning.s.potential->Potential());
+  problem.SetOcean(depth, gravity, 0.4, b.surface, true, 0.0);
+  problem.SetIce(none, ice);
+  EXPECT_FALSE(problem.ThirdVariationIsWhole());
+  Rows reference;
+  problem.GetState(reference);
+  const auto rows = [&](real_t size, real_t phase) {
+    Rows r = reference;
+    VectorFunctionCoefficient u_c(3, [=](const Vector& x, Vector& u) {
+      SmoothField(x, u, size, phase);
+    });
+    FunctionCoefficient z_c([=](const Vector& x) {
+      return size * std::sin(1.7 * x[0] + phase) * std::cos(1.1 * x[1] - 0.2);
+    });
+    GridFunction u(&b.fes_u), z(&b.fes_zeta);
+    u.ProjectCoefficient(u_c);
+    z.ProjectCoefficient(z_c);
+    r.u = u;
+    r.zeta = z;
+    r.gamma = 0.7 * size;
+    for (int k = 0; k < r.omega.Size(); k++) {
+      r.omega(k) = size * std::cos(phase + 1.3 * k);
+    }
+    r.sea = -0.4 * size;
+    return r;
+  };
+  // A state off the reference, and three directions.
+  Rows state = reference;
+  {
+    const Rows off = rows(2e-3, 0.3);
+    state.u += off.u;
+    state.zeta += off.zeta;
+    state.gamma += off.gamma;
+    state.omega += off.omega;
+    state.sea += off.sea;
+  }
+  problem.SetState(state);
+  const Rows first = rows(1.0, 1.1), second = rows(0.7, -0.4),
+             third = rows(1.3, 2.5);
+  const auto apart = [&](const Rows& a, const Rows& from) {
+    Rows d = a;
+    d.u -= from.u;
+    d.zeta -= from.zeta;
+    d.gamma -= from.gamma;
+    d.omega -= from.omega;
+    d.sea -= from.sea;
+    return std::sqrt(problem.Pair(d, d) / problem.Pair(from, from));
+  };
+  // (With an ocean the step is to be small: a step that takes points of
+  // the surface's rule across the shore differences the ocean's function
+  // with the rest, which the tangent's derivative at the state's ocean
+  // function has not in it. At a step of 1e-3 that is a hundredth of
+  // the whole here.)
+  ThirdVariationOptions plain, exact;
+  exact.method = ThirdVariationOptions::Method::Exact;
+  Rows T_plain, T_exact, T_other;
+  problem.TangentDerivative(first, second, T_plain, plain);
+  problem.TangentDerivative(first, second, T_exact, exact);
+  std::cout << "the tangent's derivative: with the elastic terms and "
+               "gravity by their own third variations it is off the "
+               "differences of the tangent by "
+            << apart(T_exact, T_plain) << "\n";
+  EXPECT_LT(apart(T_exact, T_plain), 1e-6);
+  const real_t on_third = problem.Pair(T_exact, third);
+  problem.TangentDerivative(first, third, T_other, exact);
+  std::cout << "on a third " << on_third
+            << "; the second and the third exchanged "
+            << problem.Pair(T_other, second) << "\n";
+  EXPECT_NEAR(problem.Pair(T_other, second), on_third,
+              1e-6 * std::abs(on_third));
+}
+
 TEST(FreeRotation, TaylorTestOfTheAdjointWithAnOceanAndIce) {
   using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
   TwoBodies p(3, OblateSpec());

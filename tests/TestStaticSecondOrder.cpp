@@ -474,19 +474,27 @@ TEST(StaticSecondOrder, TheTangentsDerivativeOnADiscWithAFluidCore) {
               << "\n";
     EXPECT_LT(apart(T), 1e-7);
   }
-  // As it is asked for with nothing said, and with the elastic terms by
-  // their own third variation.
+  // As it is asked for with nothing said; and with the elastic terms
+  // and gravity by their own third variations, the fluid's left to the
+  // differences, at that step and at a step a hundred times it.
+  EXPECT_FALSE(p->ThirdVariationIsWhole());
   p->TangentDerivative(first, second, T_plain, plain);
   p->TangentDerivative(first, second, T_exact, exact);
   {
-    Rows difference = T_exact;
-    Add(difference, -1.0, T_plain);
+    ThirdVariationOptions coarse = exact, coarse_plain;
+    coarse.step = 1e-3;
+    coarse_plain.step = 1e-3;
+    Rows T_coarse, T_coarse_plain;
+    p->TangentDerivative(first, second, T_coarse, coarse);
+    p->TangentDerivative(first, second, T_coarse_plain, coarse_plain);
     std::cout << "with nothing said, off by " << apart(T_plain)
-              << "; with the elastic terms by their own third variation "
-                 "that changes by "
-              << std::sqrt(p->Pair(difference, difference)) / size << "\n";
+              << "; with the elastic terms and gravity by their own third "
+                 "variations, by "
+              << apart(T_exact) << "; at a step of 0.001, " << apart(T_coarse)
+              << " against the differences' " << apart(T_coarse_plain) << "\n";
     EXPECT_LT(apart(T_plain), 1e-6);
-    EXPECT_LT(std::sqrt(p->Pair(difference, difference)), 1e-9 * size);
+    EXPECT_LT(apart(T_exact), 1e-7);
+    EXPECT_LT(apart(T_coarse), apart(T_coarse_plain));
   }
   // The law's pieces, with the coefficient moved on problems of their
   // own at this state: the residual's slope in the coefficient, the
@@ -568,6 +576,162 @@ TEST(StaticSecondOrder, TheTangentsDerivativeOnADiscWithAFluidCore) {
             << p->Pair(T_other, second) << "\n";
   EXPECT_NEAR(p->Pair(T_other, second), on_third, 1e-6 * std::abs(on_third));
 }
+
+// A solid self-gravitating body in its buffer, with a law of third
+// order: every term it has is one whose own third variation is written,
+// and the exact route makes no tangent.
+struct Solid {
+  Mesh parent;
+  int dim;
+  Array<int> body_attr{1}, buffer_attr{2};
+  SubMesh body, buffer;
+  H1_FECollection fec;
+  FiniteElementSpace fes_u, fes_zeta, fes_buffer;
+  std::unique_ptr<SparseMatrix> extension;
+  ConstantCoefficient rho{1.0}, lambda{5.0}, mu{5.0};
+  IsotropicElasticTensorCoefficient Xi;
+  MatrixFunctionCoefficient T0;
+  QuadraticMaterialLaw quadratic;
+  ConstantCoefficient nu1{30.0}, nu2{6.0}, nu3{-4.0};
+  ThirdOrderIsotropicLaw cubic;
+  FunctionCoefficient sigma;
+  Array<int> surface;
+
+  explicit Solid(int dim_)
+      : parent(dim_ == 2 ? "../data/disc_buffer_2d.msh"
+                         : "../data/ball_buffer_coarse_3d.msh",
+               1, 1),
+        dim(dim_),
+        body(SubMesh::CreateFromDomain(parent, body_attr)),
+        buffer(SubMesh::CreateFromDomain(parent, buffer_attr)),
+        fec(2, dim_),
+        fes_u(&body, &fec, dim_),
+        fes_zeta(&parent, &fec),
+        fes_buffer(&buffer, &fec, dim_),
+        Xi(dim_, lambda, mu),
+        T0(dim_,
+           [](const Vector& x, DenseMatrix& S) {
+             // The hydrostatic pressure of the homogeneous body.
+             const real_t factor = x.Size() == 3 ? 2.0 / 3.0 : 1.0;
+             S.SetSize(x.Size());
+             S = 0.0;
+             for (int i = 0; i < x.Size(); i++) {
+               S(i, i) = -factor * M_PI * (1.0 - x * x);
+             }
+           }),
+        quadratic(dim_, Xi, &T0),
+        cubic(quadratic, nu1, nu2, nu3),
+        sigma([](const Vector& x) {
+          const real_t c = x[x.Size() - 1] / x.Norml2();
+          return 0.02 * (3.0 * c * c - 1.0);
+        }) {
+    Vector lo, hi;
+    parent.GetBoundingBox(lo, hi);
+    extension =
+        NewRadialVacuumExtension(fes_u, fes_buffer, 1.0, hi.Normlinf());
+    surface.SetSize(body.bdr_attributes.Max());
+    surface = 0;
+    surface[body.bdr_attributes.Max() - 1] = 1;
+  }
+
+  std::unique_ptr<QuasiStaticSelfGravitatingProblem> Problem() {
+    auto p = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+        &fes_u, &fes_zeta, &fes_buffer, *extension, cubic, rho, 1.0, 8);
+    p->SetSurfaceLoad(sigma, surface);
+    return p;
+  }
+
+  Rows Smooth(real_t a, real_t c) {
+    Rows rows;
+    const int d = dim;
+    VectorFunctionCoefficient uc(d, [=](const Vector& x, Vector& v) {
+      v(0) = a * std::sin(2.0 * x(0) + c) * (1.0 + x(1));
+      v(1) = a * std::cos(1.5 * x(1) - c) * (0.5 + x(0) * x(d - 1));
+      if (d == 3) {
+        v(2) = a * std::sin(x(0) - 2.0 * x(2) + c);
+      }
+    });
+    FunctionCoefficient zc([=](const Vector& x) {
+      return a * std::exp(-(x * x)) * (x(0) + c * x(d - 1));
+    });
+    GridFunction u(&fes_u), z(&fes_zeta);
+    u.ProjectCoefficient(uc);
+    z.ProjectCoefficient(zc);
+    rows.u = u;
+    rows.zeta = z;
+    return rows;
+  }
+};
+
+class SolidSecondOrder : public testing::TestWithParam<int> {};
+
+TEST_P(SolidSecondOrder, TheWholeThirdVariation) {
+  Solid b(GetParam());
+  auto p = b.Problem();
+  ASSERT_TRUE(p->Solve());
+  ASSERT_TRUE(p->ThirdVariationIsWhole());
+  Rows state;
+  p->GetState(state);
+  const Rows first = b.Smooth(1.0, 0.3), second = b.Smooth(0.8, -1.1),
+             third = b.Smooth(1.2, 2.0);
+  Rows off = state;
+  off.u.Add(0.02, third.u);
+  off.zeta.Add(0.02, third.zeta);
+  p->SetState(off);
+  const auto pair = [&](const Rows& a, const Rows& c) { return p->Pair(a, c); };
+  const auto apart = [&](const Rows& a, const Rows& from) {
+    Rows difference = a;
+    difference.u -= from.u;
+    difference.zeta -= from.zeta;
+    return std::sqrt(pair(difference, difference) / pair(from, from));
+  };
+  ThirdVariationOptions extrapolated, plain, exact, law_differenced;
+  extrapolated.step = 1e-4;
+  extrapolated.extrapolate = true;
+  exact.method = Method::Exact;
+  law_differenced = exact;
+  law_differenced.law_by_differences = true;
+  Rows T_reference, T_plain, T_exact, T_law, T_other;
+  const int tangents_before = p->TangentAssemblies();
+  StopWatch clock;
+  clock.Start();
+  p->TangentDerivative(first, second, T_exact, exact);
+  const real_t exact_seconds = clock.RealTime();
+  // (No tangent was made.)
+  EXPECT_EQ(p->TangentAssemblies(), tangents_before);
+  p->TangentDerivative(first, second, T_law, law_differenced);
+  p->TangentDerivative(first, second, T_reference, extrapolated);
+  clock.Clear();
+  clock.Start();
+  p->TangentDerivative(first, second, T_plain, plain);
+  std::cout << "the third variation itself in " << exact_seconds
+            << " s; by differences of the tangent in " << clock.RealTime()
+            << " s\n";
+  std::cout << "dimension " << b.dim
+            << ": the third variation itself and the extrapolated "
+               "differences of the tangent apart by "
+            << apart(T_exact, T_reference) << " (the plain differences by "
+            << apart(T_plain, T_reference)
+            << "); with the law's derivative by differences, by "
+            << apart(T_law, T_exact) << "\n";
+  EXPECT_LT(apart(T_exact, T_reference), 1e-7);
+  EXPECT_LT(apart(T_law, T_exact), 1e-8);
+  // Symmetric in its three rows, to rounding.
+  const real_t on_third = pair(T_exact, third);
+  p->TangentDerivative(second, first, T_other, exact);
+  EXPECT_NEAR(pair(T_other, third), on_third, 1e-11 * std::abs(on_third));
+  p->TangentDerivative(first, third, T_other, exact);
+  EXPECT_NEAR(pair(T_other, second), on_third, 1e-11 * std::abs(on_third));
+  // The state is as it was.
+  Rows after;
+  p->GetState(after);
+  after.u -= off.u;
+  after.zeta -= off.zeta;
+  EXPECT_EQ(pair(after, after), 0.0);
+}
+
+INSTANTIATE_TEST_SUITE_P(StaticSecondOrder, SolidSecondOrder,
+                         testing::Values(2, 3));
 
 TEST(StaticSecondOrder, TheSecondDerivativeOnADiscWithAFluidCore) {
   Disc d;
