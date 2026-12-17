@@ -51,10 +51,11 @@ One source serves the serial and the parallel build.
 ### Output
 
 With -out, files <prefix>.<rank>.csv of the fields at points of the
-surface (the direction, the sea floor's depth, the ice before and now,
-the radial and tangential displacement, the sea surface's rise against
-the solid's, all in metres) and <prefix>.flattening.csv (the figure's
-flattening and Clairaut's by the radius).
+surface, the state in the mantle's frame (the direction, the sea floor's
+depth, the ice before and now, the radial and tangential displacement,
+the sea surface's rise against the solid's, all in metres) and
+<prefix>.flattening.csv (the figure's flattening and Clairaut's by the
+radius).
 
 ---
 ### Command-Line Options
@@ -277,7 +278,6 @@ int main(int argc, char* argv[]) {
   const real_t sea = problem.SeaLevel(), area = problem.OceanArea();
   const real_t water = problem.SeaResidual();
   const Vector omega(problem.AngularVelocity());
-  const Vector centre(problem.RotationCentre());
   const real_t h = problem.AngularMomentum();
   const real_t rate_change = omega.Norml2() / omega0.Norml2() - 1.0;
   if (root) {
@@ -309,8 +309,21 @@ int main(int argc, char* argv[]) {
   check(abs(r_gamma(0)) < 1e-9 * fluid_mass, "the core's mass");
   check(abs(h / h0 - 1.0) < 1e-9, "the angular momentum's value");
 
-  // The surface's fields, for figures: at points of every triangle of
-  // the surface, one file for each rank. Heights in metres.
+  // The state in the mantle's frame: the mantle's displacement then has
+  // no net rotation or translation, and the axis's movement is against
+  // the mantle. (The solve leaves the displacement without a rigid part
+  // as a vector of its unknowns, which on a mesh that is finer in one
+  // place than another is not the mantle's frame: here a shift of
+  // metres. What no frame touches, the sea against the solid among it,
+  // is the same in both.)
+  Vector theta, shift;
+  Array<int> mantle({2});
+  problem.MoveToFrame(mantle, &theta, &shift);
+  const Vector in_mantle(problem.AngularVelocity());
+  const Vector centre_in_mantle(problem.RotationCentre());
+
+  // The surface's fields in that frame, for figures: at points of every
+  // triangle of the surface, one file for each rank. Heights in metres.
   earth_like::SpaceType fes_s(reference.body.get(), reference.fec.get());
   earth_like::FieldType zeta_b(&fes_s), zeta0_b(&fes_s);
   earth_like::SubMeshType::Transfer(
@@ -318,8 +331,8 @@ int main(int argc, char* argv[]) {
   earth_like::SubMeshType::Transfer(
       static_cast<const earth_like::FieldType&>(problem.ReferencePotential()),
       zeta0_b);
-  CentrifugalSpatialPotential psi_state(3, omega), psi_before(3, omega0);
-  psi_state.SetCentre(centre);
+  CentrifugalSpatialPotential psi_state(3, in_mantle), psi_before(3, omega0);
+  psi_state.SetCentre(centre_in_mantle);
   real_t greatest[3] = {0.0, 0.0, 0.0};  // displacement, sea level up, down
   {
     const bool write = output[0] != '\0';
@@ -399,12 +412,6 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // The state in the mantle's frame, for the axis's movement against the
-  // mantle.
-  Vector theta, shift;
-  Array<int> mantle({2});
-  problem.MoveToFrame(mantle, &theta, &shift);
-  const Vector in_mantle(problem.AngularVelocity());
   const real_t tilt =
       sqrt(in_mantle(0) * in_mantle(0) + in_mantle(1) * in_mantle(1)) /
       in_mantle.Norml2();
@@ -426,7 +433,9 @@ int main(int argc, char* argv[]) {
          << tilt * 180.0 / M_PI * 3600.0 << " arc seconds (" << tilt * R / 1e3
          << " km at the pole), towards longitude " << towards << " degrees\n"
          << "  the point the axis passes through moves by    "
-         << centre.Norml2() * R << " m\n";
+         << centre_in_mantle.Norml2() * R << " m\n"
+         << "  (the move to the mantle's frame: a turn of " << theta.Norml2()
+         << " rad and a shift of " << shift.Norml2() * R << " m)\n";
   }
   // The geography is symmetric about the meridian of the sheet
   // (longitudes 90 and 270 degrees): the axis moves in it.
@@ -447,7 +456,11 @@ int main(int argc, char* argv[]) {
            << earth_like::Seconds() - begun << " s; the sea level's change "
            << moved << "\n";
     }
-    check(solved_again && problem.Iterations() <= 3 && abs(moved) < 1e-6,
+    // (The moved state is a solution to the mesh's error in the rigid
+    // motion times the move, which on a graded mesh is a good part of
+    // the displacement: the sea level then changes by a part in a
+    // million, and by 1e-8 where the move is centimetres.)
+    check(solved_again && problem.Iterations() <= 3 && abs(moved) < 1e-4,
           "a further solve changes nothing");
   }
   if (root) {
