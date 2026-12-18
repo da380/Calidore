@@ -1955,6 +1955,62 @@ TEST(FreeRotation, MeasurementsAndTheirDerivatives) {
       }
     }
   }
+  // The measurements' second derivatives in the state, on rows: against
+  // differences of the first at the state moved either way along them.
+  // The sea's rise has the applied potential at the particle's place in
+  // it; the rate against a part is bilinear in the rate and the
+  // displacement; a coefficient of the exterior potential is linear,
+  // its derivative the same at any state.
+  {
+    const real_t h = 1e-4;
+    const auto difference = [&](const std::function<void(Rows&)>& derivative) {
+      Rows plus, minus;
+      problem.SetState(add(state, h, direction));
+      derivative(plus);
+      problem.SetState(add(state, -h, direction));
+      derivative(minus);
+      problem.SetState(state);
+      Rows slope = add(plus, -1.0, minus);
+      for (Vector* row : {&slope.u, &slope.zeta, &slope.gamma, &slope.omega}) {
+        *row *= 0.5 / h;
+      }
+      slope.sea *= 0.5 / h;
+      return slope;
+    };
+    const auto apart = [&](const Rows& a, const Rows& from) {
+      const Rows d = add(a, -1.0, from);
+      return std::sqrt(problem.Pair(d, d) / problem.Pair(from, from));
+    };
+    Rows second;
+    problem.SetState(state);
+    problem.SeaRiseSecondDerivative(patch, direction, second);
+    const real_t sea_apart = apart(
+        second,
+        difference([&](Rows& d) { problem.SeaRiseDerivative(patch, d); }));
+    EXPECT_EQ(second.zeta.Normlinf(), 0.0);
+    EXPECT_EQ(second.sea, 0.0);
+    Vector e(3);
+    e(0) = 0.3;
+    e(1) = -0.5;
+    e(2) = 0.8;
+    problem.RateAgainstPartSecondDerivative(b.body_attr, e, direction, second);
+    const real_t rate_apart =
+        apart(second, difference([&](Rows& d) {
+                problem.RateAgainstPartDerivative(b.body_attr, e, d);
+              }));
+    const Rows none_of = difference([&](Rows& d) {
+      problem.ExteriorPotentialDerivative(2, 1, b.body_attr, d);
+    });
+    std::cout << "the second derivatives in the state against differences of "
+                 "the first: the sea's rise apart by "
+              << sea_apart << ", the rate against the mantle by " << rate_apart
+              << "; a coefficient of the exterior potential has "
+              << std::sqrt(problem.Pair(none_of, none_of)) << "\n";
+    EXPECT_LT(sea_apart, 1e-7);
+    EXPECT_LT(rate_apart, 1e-7);
+    EXPECT_LT(std::sqrt(problem.Pair(none_of, none_of)), 1e-8);
+    problem.SetState(reference);
+  }
   // The rate's own component is turned by a rotation of the whole: no
   // objective.
   {
@@ -2109,6 +2165,67 @@ TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
   EXPECT_GT(with, 20);
   EXPECT_GT(without, 20);
 
+  // The ice at second order. The residual's derivative along the
+  // change, row by row; the tangent's on rows, which is the derivative
+  // along those rows of the first (differences of it at the state moved
+  // either way: no tangent is made); and the kernel's derivative along
+  // rows, which is minus other rows on the tangent's.
+  {
+    Rows load, tangent_load, plus, minus;
+    problem->IceLoad(change, load);
+    const Rows slope = slope_in(more_ice, 1e-7);
+    const auto rows_apart = [](const Vector& x, const Vector& y) {
+      Vector d(x);
+      d -= y;
+      return d.Norml2() / y.Norml2();
+    };
+    const Rows other = rows(0.8, -0.6);
+    problem->IceTangentLoad(along, change, tangent_load);
+    const real_t h = 1e-6;
+    const auto ice_load_at = [&](real_t distance, Rows& out) {
+      Rows moved = state;
+      moved.u.Add(distance, along.u);
+      moved.zeta.Add(distance, along.zeta);
+      moved.gamma.Add(distance, along.gamma);
+      moved.omega.Add(distance, along.omega);
+      moved.sea += distance * along.sea;
+      problem->SetState(moved);
+      problem->IceLoad(change, out);
+    };
+    ice_load_at(h, plus);
+    ice_load_at(-h, minus);
+    problem->SetState(state);
+    plus.u -= minus.u;
+    plus.u *= 0.5 / h;
+    plus.omega -= minus.omega;
+    plus.omega *= 0.5 / h;
+    auto along_rows = problem->IceKernelDerivative(other, along);
+    ProductCoefficient along_weighted(*along_rows, change);
+    const real_t kernel_along = problem->SurfaceIntegral(along_weighted);
+    std::cout << "the ice at second order: the residual's derivative along "
+                 "the change off its differences by "
+              << rows_apart(load.u, slope.u) << " (the displacement's row), "
+              << rows_apart(load.zeta, slope.zeta) << " (the potential's), "
+              << rows_apart(load.omega, slope.omega) << " (the rate's), "
+              << std::abs(load.sea / slope.sea - 1.0)
+              << " (the sea's); the tangent's on rows off the differences "
+              << "of that along them by " << rows_apart(tangent_load.u, plus.u)
+              << " and " << rows_apart(tangent_load.omega, plus.omega)
+              << "; the kernel's derivative along rows " << kernel_along
+              << " against minus other rows on the tangent's "
+              << -problem->Pair(other, tangent_load) << "\n";
+    EXPECT_LT(rows_apart(load.u, slope.u), 1e-6);
+    EXPECT_LT(rows_apart(load.zeta, slope.zeta), 1e-6);
+    EXPECT_LT(rows_apart(load.omega, slope.omega), 1e-6);
+    EXPECT_NEAR(load.sea, slope.sea, 1e-6 * std::abs(slope.sea));
+    EXPECT_LT(rows_apart(tangent_load.u, plus.u), 1e-6);
+    EXPECT_LT(rows_apart(tangent_load.omega, plus.omega), 1e-6);
+    EXPECT_EQ(tangent_load.zeta.Normlinf(), 0.0);
+    EXPECT_EQ(tangent_load.sea, 0.0);
+    EXPECT_NEAR(kernel_along, -problem->Pair(other, tangent_load),
+                1e-10 * std::abs(kernel_along));
+  }
+
   const real_t mass_by_kernel = problem->AddedMassDerivative(along);
   const real_t mass_by_residual =
       -problem->Pair(along, slope_in(added_mass, 1e-6));
@@ -2182,13 +2299,12 @@ TEST(FreeRotation, TheKernelOfTheIceIsTheResidualsDerivative) {
 // The tangent's derivative along a direction of the state (the third
 // variation) on the mapped body with everything on: the rate and the
 // centre free, a fluid core, an ocean and ice. By differences of the
-// tangent, and with every term but the ocean's by its own third
-// variation (on a reference that is the image of the mesh, with the
-// continuation in the complement; the fluid's, the solid's and the
-// rate's own with the rate and the centre as unknowns) and the ocean's
-// by those differences; symmetric in its three rows, borders and all.
-// Then without the ocean, under a surface load, where the third
-// variation itself is the whole and no tangent is made.
+// tangent, and by the third variation itself, every term's own (on a
+// reference that is the image of the mesh, with the continuation in
+// the complement; the fluid's, the solid's, the ocean's and the rate's
+// own with the rate and the centre as unknowns), with no tangent made;
+// symmetric in its three rows, borders and all. Then without the
+// ocean, under a surface load.
 TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
   using nonlinear_test::SmoothField;
@@ -2212,7 +2328,8 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
                           spinning.s.potential->Potential());
   problem.SetOcean(depth, gravity, 0.4, b.surface, true, 0.0);
   problem.SetIce(none, ice);
-  EXPECT_FALSE(problem.ThirdVariationIsWhole());
+  // (Every term has its own third variation: the ocean's too.)
+  EXPECT_TRUE(problem.ThirdVariationIsWhole());
   Rows reference;
   problem.GetState(reference);
   StopWatch clock;
@@ -2258,28 +2375,54 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
     d.sea -= from.sea;
     return std::sqrt(problem.Pair(d, d) / problem.Pair(from, from));
   };
-  // (With an ocean the step is to be small: a step that takes points of
-  // the surface's rule across the shore differences the ocean's function
-  // with the rest, which the tangent's derivative at the state's ocean
-  // function has not in it. At a step of 1e-3 that is a hundredth of
-  // the whole here.)
+  // (With a shore the differences of the tangent are not to be relied
+  // on: a step that takes a point of the surface's rule across the
+  // shore differences the ocean's function with the rest, which the
+  // tangent's derivative at the state's ocean function has not in it,
+  // and whether a point is crossed is the step's luck. Here none is at
+  // 1e-6 and at 1e-7, where the differences are the third variation to
+  // 4e-10; at the step that is used when nothing is said, 1e-5, one is,
+  // and the sea's row comes out fifteen times its size; at 1e-4, a
+  // fiftieth of it. On the same body with an ocean that has no shore
+  // the two agree at every step.)
   ThirdVariationOptions plain, exact;
+  plain.step = 1e-6;
   exact.method = ThirdVariationOptions::Method::Exact;
   Rows T_plain, T_exact, T_other;
+  clock.Start();
   problem.TangentDerivative(first, second, T_plain, plain);
+  const real_t differences_seconds = clock.RealTime();
+  const int tangents_made = problem.TangentAssemblies();
+  clock.Clear();
+  clock.Start();
   problem.TangentDerivative(first, second, T_exact, exact);
-  std::cout << "the tangent's derivative: with every term but the ocean's "
-               "by its own third variation it is off the differences of "
-               "the tangent by "
-            << apart(T_exact, T_plain) << "\n";
+  EXPECT_EQ(problem.TangentAssemblies(), tangents_made);
+  const auto rows_apart = [&](const Vector& x, const Vector& y) {
+    Vector d(x);
+    d -= y;
+    return d.Norml2() / y.Norml2();
+  };
+  std::cout << "the tangent's derivative: the third variation itself ("
+            << clock.RealTime() << " s) off the differences of the tangent ("
+            << differences_seconds << " s) by " << apart(T_exact, T_plain)
+            << "; by rows, the displacement's "
+            << rows_apart(T_exact.u, T_plain.u) << ", the potential's "
+            << rows_apart(T_exact.zeta, T_plain.zeta) << ", the fluid's "
+            << rows_apart(T_exact.gamma, T_plain.gamma)
+            << ", the rate's and the centre's "
+            << rows_apart(T_exact.omega, T_plain.omega) << ", the sea's "
+            << std::abs(T_exact.sea / T_plain.sea - 1.0) << "\n";
   EXPECT_LT(apart(T_exact, T_plain), 1e-6);
+  EXPECT_LT(rows_apart(T_exact.zeta, T_plain.zeta), 1e-6);
+  EXPECT_LT(rows_apart(T_exact.omega, T_plain.omega), 1e-6);
+  EXPECT_LT(std::abs(T_exact.sea / T_plain.sea - 1.0), 1e-6);
   const real_t on_third = problem.Pair(T_exact, third);
   problem.TangentDerivative(first, third, T_other, exact);
   std::cout << "on a third " << on_third
             << "; the second and the third exchanged "
             << problem.Pair(T_other, second) << "\n";
   EXPECT_NEAR(problem.Pair(T_other, second), on_third,
-              1e-6 * std::abs(on_third));
+              1e-10 * std::abs(on_third));
 
   // Without the ocean, under a surface load: every term has its own
   // third variation (the fluid's, the solid's and the load's in the
@@ -2296,6 +2439,7 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   const Rows a = dry(first), c = dry(second), e = dry(third);
   whole.SetState(dry(state));
   Rows W_plain, W_exact, W_other;
+  plain.step = 1e-5;
   clock.Clear();
   clock.Start();
   whole.TangentDerivative(a, c, W_plain, plain);
@@ -2333,6 +2477,146 @@ TEST(FreeRotation, TheTangentsDerivativeWithEverything) {
   whole.TangentDerivative(a, e, W_other, exact);
   EXPECT_NEAR(whole.Pair(W_other, c), whole_on_third,
               1e-10 * std::abs(whole_on_third));
+}
+
+// A tensor times one plus a number: the body's stiffness as a
+// coefficient of its law.
+class ScaledTensor : public MatrixCoefficient {
+ public:
+  ScaledTensor(MatrixCoefficient& tensor, const real_t& more)
+      : MatrixCoefficient(tensor.GetHeight(), tensor.GetWidth()),
+        tensor_(&tensor),
+        more_(&more) {}
+  void Eval(DenseMatrix& K, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    tensor_->Eval(K, T, ip);
+    K *= 1.0 + *more_;
+  }
+
+ private:
+  MatrixCoefficient* tensor_;
+  const real_t* more_;
+};
+
+// The second order of a derivative with everything in it but a shore:
+// the body turning freely with a fluid core, under a surface load, with
+// an ocean over the whole of it. The measurement is the sea's rise over
+// a patch, the coefficient the body's stiffness. The second derivative
+// by two solves more than the adjoint's (the state's derivative and the
+// adjoint state's, with the third variation itself, no tangent made),
+// against states found again: the remainder after the first order
+// falls as the square of the change and after the second as its cube.
+// (With a shore it does not: the ocean's function is the state's in
+// the second derivative, and what a shore that moves adds is of the
+// second order too. The example rotating_earth_sea_level_kernels
+// measures it.)
+TEST(FreeRotation, TheSecondDerivativeOfTheSeasRiseWithoutAShore) {
+  using Rows = QuasiStaticSelfGravitatingProblem::StateRows;
+  TwoBodies p(3, OblateSpec());
+  Spinning spinning(p, false, true);
+  auto& b = p.sphere;
+  const real_t g = Model(3).q.back() / (kR * kR);
+  FunctionCoefficient depth(
+      [](const Vector& x) { return 0.02 + 0.004 * x[0] / x.Norml2(); });
+  ConstantCoefficient gravity(g);
+  real_t more = 0.0, shift = 0.0;
+  real_t stiffer = 0.0;
+  const std::function<void(real_t)> move = [&](real_t h) {
+    stiffer = more + shift + h;
+  };
+  ScaledTensor tensor(spinning.s.Xi, stiffer);
+  QuadraticMaterialLaw law(3, tensor, &spinning.pushed);
+  FunctionCoefficient load(TiltingLoad);
+  const auto make = [&] {
+    move(0.0);
+    auto q = std::make_unique<QuasiStaticSelfGravitatingProblem>(
+        &b.fes_u, &b.fes_zeta, &b.fes_c, *p.E, law, *spinning.s.rho, kG,
+        DtNDegree(3), &p.map);
+    q->SetRotation(p.spec.AngularVelocity(3));
+    q->SetProfileFluid({{b.core, &spinning.s.profile}},
+                       spinning.s.potential->Potential());
+    q->SetSurfaceLoad(load, b.surface);
+    q->SetOcean(depth, gravity, 0.4, b.surface);
+    q->Options().refresh_contraction = 0.0;
+    q->Options().eliminate_fluid_border = true;
+    q->Options().rel_tol = 1e-11;
+    return q;
+  };
+  FunctionCoefficient patch([](const Vector& x) {
+    const real_t c = (-0.8 * x[2] + 0.6 * x[1]) / x.Norml2();
+    return std::exp(-6.0 * (1.0 - c));
+  });
+  ConstantCoefficient one(1.0);
+  const auto add = [](Rows& to, real_t a, const Rows& rows) {
+    to.u.Add(a, rows.u);
+    to.zeta.Add(a, rows.zeta);
+    to.gamma.Add(a, rows.gamma);
+    to.omega.Add(a, rows.omega);
+    to.sea += a * rows.sea;
+  };
+
+  auto problem = make();
+  ASSERT_TRUE(problem->Solve());
+  ASSERT_TRUE(problem->ThirdVariationIsWhole());
+  const real_t J0 = problem->SeaRise(patch);
+  // The first order.
+  Rows measured, adjoint;
+  problem->SeaRiseDerivative(patch, measured);
+  ASSERT_TRUE(problem->SolveTangent(measured, adjoint));
+  QuadratureFunction kernel;
+  problem->LawKernel(adjoint, move, 1e-4, kernel);
+  const real_t first = problem->LawIntegral(kernel, one);
+  // The second: the state's derivative, the adjoint state's, and the
+  // kernel with the one and along the other.
+  Rows state_load, state_change, adjoint_load, part, adjoint_change;
+  problem->LawLoad(move, 1e-4, one, state_load);
+  state_load.u.Neg();
+  ASSERT_TRUE(problem->SolveTangent(state_load, state_change));
+  ThirdVariationOptions itself;
+  itself.method = ThirdVariationOptions::Method::Exact;
+  const int tangents_before = problem->TangentAssemblies();
+  problem->SeaRiseSecondDerivative(patch, state_change, adjoint_load);
+  problem->TangentDerivative(state_change, adjoint, part, itself);
+  EXPECT_EQ(problem->TangentAssemblies(), tangents_before);
+  add(adjoint_load, -1.0, part);
+  problem->LawTangentLoad(adjoint, move, 1e-4, one, part);
+  add(adjoint_load, -1.0, part);
+  ASSERT_TRUE(problem->SolveTangent(adjoint_load, adjoint_change));
+  QuadratureFunction with_change, along_state;
+  problem->LawKernel(adjoint_change, move, 1e-4, with_change);
+  problem->LawKernelDerivative(adjoint, state_change, move, 1e-4, along_state);
+  const real_t second = problem->LawIntegral(with_change, one) +
+                        problem->LawIntegral(along_state, one);
+
+  // States found again with the body stiffer by a tenth and by a
+  // twentieth.
+  const real_t steps[2] = {0.1, 0.05};
+  real_t after_first[2], after_second[2];
+  for (int k = 0; k < 2; k++) {
+    more = steps[k];
+    auto moved = make();
+    ASSERT_TRUE(moved->Solve());
+    const real_t gained = moved->SeaRise(patch) - J0;
+    after_first[k] = gained - steps[k] * first;
+    after_second[k] = after_first[k] - 0.5 * steps[k] * steps[k] * second;
+  }
+  more = 0.0;
+  move(0.0);
+  const real_t order_first = std::log2(std::abs(after_first[0] / after_first[1])),
+               order_second =
+                   std::log2(std::abs(after_second[0] / after_second[1]));
+  std::cout << "the sea's rise over the patch " << J0
+            << "; in the body's stiffness, its first derivative " << first
+            << " and its second " << second
+            << "; states found again: the remainder after the first order "
+            << after_first[1] << " (order " << order_first
+            << "), after the second " << after_second[1] << " (order "
+            << order_second << ")\n";
+  EXPECT_GT(order_first, 1.7);
+  EXPECT_LT(order_first, 2.3);
+  EXPECT_GT(order_second, 2.6);
+  EXPECT_LT(order_second, 3.4);
+  EXPECT_LT(std::abs(after_second[1]), 0.1 * std::abs(after_first[1]));
 }
 
 TEST(FreeRotation, TaylorTestOfTheAdjointWithAnOceanAndIce) {

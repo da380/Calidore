@@ -838,6 +838,248 @@ class AppliedVariationCoefficient : public VectorCoefficient {
   Vector x_, V_[2], in_place_, in_rate_;
 };
 
+// On the body's surface: the ocean's quantities at the state (the
+// column's change from the reference, the water's weight where the
+// place is wet, the reference's column), the applied potential, and of
+// each of one or two directions the displacement, the potential (on
+// the body's mesh) and the changes of the sea surface's level and,
+// with the rate and the centre as unknowns, of those.
+struct OceanOnSurface {
+  Coefficient* change = nullptr;
+  Coefficient* weight = nullptr;
+  Coefficient* reference_column = nullptr;
+  const SpatialPotential* applied = nullptr;
+  const CentrifugalSpatialPotential* spin = nullptr;
+  Diffeomorphism* map = nullptr;
+  const GridFunction* u[2] = {nullptr, nullptr};
+  const GridFunction* potential[2] = {nullptr, nullptr};
+  real_t sea[2] = {0.0, 0.0};
+  const Vector* rate[2] = {nullptr, nullptr};
+  const Vector* centre[2] = {nullptr, nullptr};
+  int n = 0;
+};
+
+// The variations of the ocean's term, gamma_w m - int [N(y) - column0
+// psi(x)] over the surface, y = gamma_w - zeta - psi(x) the sea
+// surface's level against the potential at the particle, along one or
+// two directions of the state. N' is the column's change from the
+// reference, N'' the water's weight (rho_w / g) where the place is wet,
+// and there is nothing further where no shore is: the ocean's function
+// is the state's. With P = -N, the variations y[i] = dgamma_i - eta_i -
+// D psi[Z_i], y[ij] = -D^2 psi[Z_i, Z_j], and Q_1 as the fluid's has it
+// (P'; P'' y[i]; P'' y[ij]), the derivative along the directions D and a
+// test direction is sum over B in D of y[B + t] Q_1(D - B), so:
+//   on the test level of the sea:  Q_1(D);
+//   on the test potential's value:  -Q_1(D);
+//   on the test displacement's value, and on the test changes of the
+//   rate and the centre:  -sum over B of Q_1(D - B) (the potential's jet
+//   along B), with the reference's column as a mass in the potential,
+//   column0 times the jet along D.
+class OceanVariationAtPoint {
+ public:
+  explicit OceanVariationAtPoint(const OceanOnSurface& fields)
+      : fields_(fields) {}
+
+  void Set(ElementTransformation& T, const IntegrationPoint& ip) {
+    const auto n = fields_.n;
+    T.SetIntPoint(&ip);
+    P_[1] = -fields_.change->Eval(T, ip);
+    T.SetIntPoint(&ip);
+    P_[2] = -fields_.weight->Eval(T, ip);
+    T.SetIntPoint(&ip);
+    column0_ = fields_.reference_column->Eval(T, ip);
+    applied_ = fields_.applied != nullptr;
+    if (applied_) {
+      MappedPosition(fields_.map, T, ip, x_);
+      PotentialJet(*fields_.applied, fields_.spin, x_, 0, nullptr, nullptr,
+                   nullptr, in_place_[0], in_rate_[0]);
+    }
+    const auto on = [&](int set, int i) {
+      auto sum = in_place_[set] * V_[i];
+      if (fields_.spin) {
+        if (fields_.rate[i]) {
+          sum += in_rate_[set] * *fields_.rate[i];
+        }
+        if (fields_.centre[i]) {
+          sum -= in_place_[set] * *fields_.centre[i];
+        }
+      }
+      return sum;
+    };
+    for (auto i = 0; i < n; i++) {
+      T.SetIntPoint(&ip);
+      y1_[i] = fields_.sea[i] - fields_.potential[i]->GetValue(T, ip);
+      if (applied_) {
+        T.SetIntPoint(&ip);
+        fields_.u[i]->GetVectorValue(T, ip, V_[i]);
+        y1_[i] -= on(0, i);
+        const Vector* V[1] = {&V_[i]};
+        PotentialJet(*fields_.applied, fields_.spin, x_, 1, V, &fields_.rate[i],
+                     &fields_.centre[i], in_place_[1 << i], in_rate_[1 << i]);
+      }
+    }
+    y2_ = 0.0;
+    if (n == 2 && applied_) {
+      y2_ = -on(1, 1);
+      const Vector* V[2] = {&V_[0], &V_[1]};
+      PotentialJet(*fields_.applied, fields_.spin, x_, 2, V, fields_.rate,
+                   fields_.centre, in_place_[3], in_rate_[3]);
+    }
+    T.SetIntPoint(&ip);
+  }
+
+  // On the test level of the sea; minus it on the test potential.
+  real_t OnSea() const { return Q((1 << fields_.n) - 1); }
+
+  bool HasPotential() const { return applied_; }
+
+  // On the test displacement's value.
+  void OnValue(Vector& f) const {
+    const auto all = (1 << fields_.n) - 1;
+    f.SetSize(x_.Size());
+    f = 0.0;
+    for (auto in = all;; in = (in - 1) & all) {
+      f.Add(-Q(all & ~in), in_place_[in]);
+      if (in == 0) {
+        break;
+      }
+    }
+    f.Add(column0_, in_place_[all]);
+  }
+
+  // On the test changes of the rate and of the centre.
+  void AddOnParameters(real_t weight, real_t* six) const {
+    const auto all = (1 << fields_.n) - 1;
+    for (auto in = all;; in = (in - 1) & all) {
+      const auto q = weight * ((in == all ? column0_ : real_t{0}) - Q(all & ~in));
+      for (auto k = 0; k < 3; k++) {
+        six[k] += q * in_rate_[in](k);
+        six[3 + k] -= q * in_place_[in](k);
+      }
+      if (in == 0) {
+        break;
+      }
+    }
+  }
+
+ private:
+  real_t Q(int set) const {
+    switch (set) {
+      case 0:
+        return P_[1];
+      case 1:
+        return P_[2] * y1_[0];
+      case 2:
+        return P_[2] * y1_[1];
+      default:
+        return P_[2] * y2_;
+    }
+  }
+
+  OceanOnSurface fields_;
+  real_t P_[3] = {0.0, 0.0, 0.0}, column0_ = 0.0;
+  real_t y1_[2] = {0.0, 0.0}, y2_ = 0.0;
+  bool applied_ = false;
+  Vector x_, V_[2], in_place_[4], in_rate_[4];
+};
+
+class OceanOnPotentialCoefficient : public Coefficient {
+ public:
+  explicit OceanOnPotentialCoefficient(const OceanOnSurface& fields)
+      : at_(fields) {}
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    at_.Set(T, ip);
+    return -at_.OnSea();
+  }
+  // At the point of the last Eval().
+  const OceanVariationAtPoint& At() const { return at_; }
+
+ private:
+  OceanVariationAtPoint at_;
+};
+
+class OceanOnValueCoefficient : public VectorCoefficient {
+ public:
+  OceanOnValueCoefficient(int dim, const OceanOnSurface& fields)
+      : VectorCoefficient(dim), at_(fields) {}
+  void Eval(Vector& f, ElementTransformation& T,
+            const IntegrationPoint& ip) override {
+    at_.Set(T, ip);
+    at_.OnValue(f);
+  }
+
+ private:
+  OceanVariationAtPoint at_;
+};
+
+// On the body's surface: minus a mask times the applied potential's
+// second derivative on two directions of the state (their
+// displacements at the point's place and, with the rate and the centre
+// as unknowns, their changes of those): the derivative along one of
+// the level's variation along the other.
+class LevelSecondVariationCoefficient : public Coefficient {
+ public:
+  LevelSecondVariationCoefficient(std::unique_ptr<GridFunction> first,
+                                  std::unique_ptr<GridFunction> second,
+                                  const Vector& first_omega,
+                                  const Vector& second_omega,
+                                  const SpatialPotential* applied,
+                                  const CentrifugalSpatialPotential* spin,
+                                  Diffeomorphism* map,
+                                  std::unique_ptr<Coefficient> mask)
+      : applied_(applied), spin_(spin), map_(map), mask_(std::move(mask)) {
+    u_[0] = std::move(first);
+    u_[1] = std::move(second);
+    const Vector* omega[2] = {&first_omega, &second_omega};
+    for (auto i = 0; i < 2; i++) {
+      rate_[i].SetSize(3);
+      rate_[i] = 0.0;
+      centre_[i].SetSize(3);
+      centre_[i] = 0.0;
+      for (auto c = 0; c < omega[i]->Size(); c++) {
+        (c < 3 ? rate_[i](c) : centre_[i](c - 3)) = (*omega[i])(c);
+      }
+    }
+  }
+  real_t Eval(ElementTransformation& T, const IntegrationPoint& ip) override {
+    if (!applied_) {
+      return 0.0;
+    }
+    auto mask = real_t{1};
+    if (mask_) {
+      T.SetIntPoint(&ip);
+      mask = mask_->Eval(T, ip);
+      if (mask == 0.0) {
+        return 0.0;
+      }
+    }
+    MappedPosition(map_, T, ip, x_);
+    for (auto i = 0; i < 2; i++) {
+      T.SetIntPoint(&ip);
+      u_[i]->GetVectorValue(T, ip, V_[i]);
+    }
+    T.SetIntPoint(&ip);
+    const Vector* V[1] = {&V_[0]};
+    const Vector* rate[1] = {&rate_[0]};
+    const Vector* centre[1] = {&centre_[0]};
+    PotentialJet(*applied_, spin_, x_, 1, V, rate, centre, in_place_, in_rate_);
+    auto value = in_place_ * V_[1];
+    if (spin_) {
+      value += in_rate_ * rate_[1] - in_place_ * centre_[1];
+    }
+    return -mask * value;
+  }
+
+ private:
+  std::unique_ptr<GridFunction> u_[2];
+  Vector rate_[2], centre_[2];
+  const SpatialPotential* applied_;
+  const CentrifugalSpatialPotential* spin_;
+  Diffeomorphism* map_;
+  std::unique_ptr<Coefficient> mask_;
+  Vector x_, V_[2], in_place_, in_rate_;
+};
+
 class GravityPotentialRowCoefficient : public VectorCoefficient {
  public:
   GravityPotentialRowCoefficient(int dim, Diffeomorphism& map,
@@ -4004,7 +4246,7 @@ void QuasiStaticSelfGravitatingProblem::GravityVariation(
 }
 
 bool QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole() const {
-  return !ocean_ && FluidsHaveThirdVariation();
+  return FluidsHaveThirdVariation();
 }
 
 bool QuasiStaticSelfGravitatingProblem::FluidsHaveThirdVariation() const {
@@ -4226,6 +4468,92 @@ void QuasiStaticSelfGravitatingProblem::AppliedVariation(
   }
 }
 
+void QuasiStaticSelfGravitatingProblem::OceanVariation(
+    const StateRows* const* rows, const RowsOnMeshes* const* directions, int n,
+    StateRows& out) {
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  auto* mesh = fes_u_->GetMesh();
+  Vector rate[2], centre[2];
+  OceanOnSurface fields;
+  fields.n = n;
+  fields.change = ocean_change_.get();
+  fields.weight = ocean_weight_.get();
+  fields.reference_column = ocean_reference_column_.get();
+  fields.applied = applied_;
+  fields.spin = spin_ ? spin_psi_.get() : nullptr;
+  fields.map = map_.get();
+  for (auto i = 0; i < n; i++) {
+    fields.u[i] = directions[i]->u.get();
+    fields.potential[i] = directions[i]->zeta_body.get();
+    fields.sea[i] = rows[i]->sea;
+    if (spin_) {
+      rate[i].SetSize(3);
+      centre[i].SetSize(3);
+      centre[i] = 0.0;
+      for (auto c = 0; c < rows[i]->omega.Size(); c++) {
+        (c < 3 ? rate[i](c) : centre[i](c - 3)) = rows[i]->omega(c);
+      }
+      fields.rate[i] = &rate[i];
+      fields.centre[i] = &centre[i];
+    }
+  }
+  // The potential's row: on the body's mesh, where the surface is a
+  // boundary, and from there to the ball's.
+  OceanOnPotentialCoefficient on_potential(fields);
+  {
+    auto form = detail::MakeLinearForm(part_fes_zeta_body_.get());
+    auto* integrator = new BoundaryLFIntegrator(on_potential);
+    integrator->SetIntRule(ocean_rule_);
+    form->AddBoundaryIntegrator(integrator, ocean_marker_);
+    form->Assemble();
+    auto on_ball = Vector(fes_zeta_->GetVSize()), on_true = Vector();
+    part_inject_body_->Mult(*form, on_ball);
+    ToTrue(*fes_zeta_, on_ball, on_true);
+    out.zeta += on_true;
+  }
+  // The displacement's row, with an applied potential.
+  if (applied_) {
+    OceanOnValueCoefficient on_value(dim, fields);
+    auto form = detail::MakeLinearForm(fes_u_);
+    auto* integrator = new VectorBoundaryLFIntegrator(on_value);
+    integrator->SetIntRule(ocean_rule_);
+    form->AddBoundaryIntegrator(integrator, ocean_marker_);
+    form->Assemble();
+    auto on_true = Vector();
+    ToTrue(*fes_u_, *form, on_true);
+    out.u += on_true;
+  }
+  // The sea's row, and the rate's and the centre's.
+  real_t sums[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  for (auto be = 0; be < mesh->GetNBE(); be++) {
+    if (!ocean_marker_[mesh->GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = mesh->GetBdrElementTransformation(be);
+    for (auto q = 0; q < ocean_rule_->GetNPoints(); q++) {
+      const auto& ip = ocean_rule_->IntPoint(q);
+      T->SetIntPoint(&ip);
+      const auto on_sea = -on_potential.Eval(*T, ip);
+      T->SetIntPoint(&ip);
+      const auto w = ip.weight * T->Weight();
+      sums[6] += w * on_sea;
+      if (spin_) {
+        on_potential.At().AddOnParameters(w, sums);
+      }
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_zeta_)) {
+    MPI_Allreduce(MPI_IN_PLACE, sums, 7, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  out.sea += sums[6];
+  for (auto c = 0; c < out.omega.Size(); c++) {
+    out.omega(c) += sums[c];
+  }
+}
+
 // The rate's own terms, h |Omega| - M (c . Omega)^2 / 2 (what the
 // reference leaves is linear and has no part here), along one direction
 // or two, on the rate's rows and the centre's. With s = c . Omega and
@@ -4381,7 +4709,11 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
           if (spin_) {
             SpinVariation(one_rows, 1, own);
           }
+          if (ocean_) {
+            OceanVariation(one_rows, one, 1, own);
+          }
         }
+        rows.sea -= own.sea;
         rows.u -= own.u;
         rows.zeta -= own.zeta;
         if (rows.gamma.Size() > 0) {
@@ -4435,6 +4767,9 @@ void QuasiStaticSelfGravitatingProblem::TangentDerivative(
       }
       if (spin_) {
         SpinVariation(two_rows, 2, out);
+      }
+      if (ocean_) {
+        OceanVariation(two_rows, two, 2, out);
       }
     }
   }
@@ -4529,6 +4864,149 @@ std::unique_ptr<Coefficient> QuasiStaticSelfGravitatingProblem::IceKernel(
   return std::make_unique<LevelVariationCoefficient>(
       std::move(u), std::move(on_body), adjoint.omega, adjoint.sea, applied_,
       spin_ ? spin_psi_.get() : nullptr, map_.get(),
+      std::make_unique<ComplementCoefficient>(*ocean_function_));
+}
+
+void QuasiStaticSelfGravitatingProblem::IceRows(Coefficient& change,
+                                                const StateRows* on,
+                                                StateRows& out) {
+  MFEM_VERIFY(ocean_, "IceLoad, IceTangentLoad: SetOcean first.");
+  EnsureReference();
+  SyncFields();
+  // The ice aground as a mass on the surface: the change where the
+  // ocean's function is nothing.
+  ComplementCoefficient aground(*ocean_function_);
+  ProductCoefficient mass(aground, change);
+  SurfaceMassRows(mass, on, out);
+}
+
+void QuasiStaticSelfGravitatingProblem::SeaRiseSecondDerivative(
+    Coefficient& density, const StateRows& direction, StateRows& out) {
+  MFEM_VERIFY(ocean_, "SeaRiseSecondDerivative: SetOcean first.");
+  CheckRows(direction, "SeaRiseSecondDerivative");
+  EnsureReference();
+  SyncFields();
+  // The rise has the applied potential at the particle's place in it,
+  // over minus gravity: as a mass of minus the density over gravity in
+  // that potential, differentiated along the direction.
+  RatioCoefficient over_gravity(density, *ocean_gravity_);
+  ProductCoefficient minus(-1.0, over_gravity);
+  SurfaceMassRows(minus, &direction, out);
+}
+
+// A mass on the ocean's surface: its rows in the residual (the
+// potential's, taken from the water in the sea's, and its weight in an
+// applied potential at its place in the displacement's and the rate's),
+// or with rows the derivative along them of that weight.
+void QuasiStaticSelfGravitatingProblem::SurfaceMassRows(Coefficient& mass,
+                                                        const StateRows* on,
+                                                        StateRows& out) {
+  EnsureParts();
+  NoRows(out);
+  const auto dim = fes_u_->GetMesh()->SpaceDimension();
+  auto* mesh = fes_u_->GetMesh();
+  if (!on) {
+    // In the potential's row and, taken from the water, in the sea's.
+    auto form = detail::MakeLinearForm(part_fes_zeta_body_.get());
+    auto* integrator = new BoundaryLFIntegrator(mass);
+    integrator->SetIntRule(ocean_rule_);
+    form->AddBoundaryIntegrator(integrator, ocean_marker_);
+    form->Assemble();
+    auto on_ball = Vector(fes_zeta_->GetVSize());
+    part_inject_body_->Mult(*form, on_ball);
+    ToTrue(*fes_zeta_, on_ball, out.zeta);
+    out.sea = -OceanIntegral(mass);
+  }
+  if (!applied_) {
+    return;
+  }
+  // Its weight in the applied potential at its place, or that weight's
+  // derivative along rows.
+  auto fields = RowsOnMeshes();
+  Vector rate, centre;
+  const GridFunction* u[1] = {nullptr};
+  const Vector* rates[1] = {nullptr};
+  const Vector* centres[1] = {nullptr};
+  if (on) {
+    Spread(*on, fields);
+    u[0] = fields.u.get();
+    if (spin_) {
+      rate.SetSize(3);
+      centre.SetSize(3);
+      centre = 0.0;
+      for (auto c = 0; c < on->omega.Size(); c++) {
+        (c < 3 ? rate(c) : centre(c - 3)) = on->omega(c);
+      }
+      rates[0] = &rate;
+      centres[0] = &centre;
+    }
+  }
+  AppliedVariationCoefficient weight(dim, *applied_,
+                                     spin_ ? spin_psi_.get() : nullptr,
+                                     map_.get(), mass, u, rates, centres,
+                                     on ? 1 : 0);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* pull = new VectorBoundaryLFIntegrator(weight);
+  pull->SetIntRule(ocean_rule_);
+  form->AddBoundaryIntegrator(pull, ocean_marker_);
+  form->Assemble();
+  ToTrue(*fes_u_, *form, out.u);
+  if (!spin_) {
+    return;
+  }
+  real_t six[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  auto at = Vector();
+  for (auto be = 0; be < mesh->GetNBE(); be++) {
+    if (!ocean_marker_[mesh->GetBdrAttribute(be) - 1]) {
+      continue;
+    }
+    auto* T = mesh->GetBdrElementTransformation(be);
+    for (auto q = 0; q < ocean_rule_->GetNPoints(); q++) {
+      const auto& ip = ocean_rule_->IntPoint(q);
+      T->SetIntPoint(&ip);
+      weight.Eval(at, *T, ip);
+      T->SetIntPoint(&ip);
+      weight.AddOnParameters(ip.weight * T->Weight(), six);
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, six, 6, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  for (auto c = 0; c < out.omega.Size(); c++) {
+    out.omega(c) = six[c];
+  }
+}
+
+void QuasiStaticSelfGravitatingProblem::IceLoad(Coefficient& change,
+                                                StateRows& out) {
+  IceRows(change, nullptr, out);
+}
+
+void QuasiStaticSelfGravitatingProblem::IceTangentLoad(const StateRows& on,
+                                                       Coefficient& change,
+                                                       StateRows& out) {
+  CheckRows(on, "IceTangentLoad");
+  IceRows(change, &on, out);
+}
+
+std::unique_ptr<Coefficient>
+QuasiStaticSelfGravitatingProblem::IceKernelDerivative(
+    const StateRows& adjoint, const StateRows& direction) {
+  MFEM_VERIFY(ocean_, "IceKernelDerivative: SetOcean first.");
+  CheckRows(adjoint, "IceKernelDerivative");
+  CheckRows(direction, "IceKernelDerivative");
+  EnsureReference();
+  SyncFields();
+  auto first = detail::MakeGridFunction(fes_u_);
+  first->SetFromTrueDofs(direction.u);
+  auto second = detail::MakeGridFunction(fes_u_);
+  second->SetFromTrueDofs(adjoint.u);
+  return std::make_unique<LevelSecondVariationCoefficient>(
+      std::move(first), std::move(second), direction.omega, adjoint.omega,
+      applied_, spin_ ? spin_psi_.get() : nullptr, map_.get(),
       std::make_unique<ComplementCoefficient>(*ocean_function_));
 }
 
@@ -4782,6 +5260,77 @@ void QuasiStaticSelfGravitatingProblem::PartMarker(
 // The part's mass density's inertia about the origin in the reference,
 // inverted, and (asked) the angular momentum of its displacement, on the
 // rule MoveToFrame() has.
+void QuasiStaticSelfGravitatingProblem::RateAgainstPartSecondDerivative(
+    const Array<int>& solid_attributes, const Vector& direction,
+    const StateRows& along, StateRows& out) {
+  MFEM_VERIFY(spin_, "RateAgainstPartSecondDerivative: SetRotation first.");
+  MFEM_VERIFY(direction.Size() == 3,
+              "RateAgainstPartSecondDerivative: a direction of three "
+              "components.");
+  CheckRows(along, "RateAgainstPartSecondDerivative");
+  EnsureReference();
+  SyncFields();
+  auto* mesh = fes_u_->GetMesh();
+  auto marker = Array<int>();
+  PartMarker(solid_attributes, marker, "RateAgainstPartSecondDerivative");
+  auto inverse = DenseMatrix();
+  PartInertia(marker, inverse, nullptr);
+  // e . (Omega + theta x Omega) is bilinear in the rate and, through
+  // theta = -I^{-1} int rho x0 x u, in the displacement. Along a
+  // direction (u', Omega') its derivative's rows change by: in the
+  // rate, e x theta(u'); in the displacement, the form of the first
+  // derivative with Omega' for the rate, -int rho (c x x0) . v with
+  // c = I^{-1} (Omega' x e).
+  auto u = detail::MakeGridFunction(fes_u_);
+  u->SetFromTrueDofs(along.u);
+  real_t sums[3] = {0.0, 0.0, 0.0};
+  auto x0 = Vector(), value = Vector();
+  for (auto e = 0; e < mesh->GetNE(); e++) {
+    if (!marker[mesh->GetAttribute(e) - 1]) {
+      continue;
+    }
+    auto* T = mesh->GetElementTransformation(e);
+    for (auto q = 0; q < rule_->GetNPoints(); q++) {
+      const auto& ip = rule_->IntPoint(q);
+      MappedPosition(base_map_, *T, ip, x0);
+      T->SetIntPoint(&ip);
+      u->GetVectorValue(*T, ip, value);
+      T->SetIntPoint(&ip);
+      const auto w = ip.weight * T->Weight() * rho_->Eval(*T, ip);
+      sums[0] += w * (x0(1) * value(2) - x0(2) * value(1));
+      sums[1] += w * (x0(2) * value(0) - x0(0) * value(2));
+      sums[2] += w * (x0(0) * value(1) - x0(1) * value(0));
+    }
+  }
+#ifdef MFEM_USE_MPI
+  if (auto* pfes = dynamic_cast<ParFiniteElementSpace*>(fes_u_)) {
+    MPI_Allreduce(MPI_IN_PLACE, sums, 3, MPITypeMap<real_t>::mpi_type, MPI_SUM,
+                  pfes->GetComm());
+  }
+#endif
+  auto momentum = Vector(sums, 3), theta = Vector(3), cross = Vector(3);
+  inverse.Mult(momentum, theta);
+  theta.Neg();
+  NoRows(out);
+  direction.cross3D(theta, cross);
+  for (auto k = 0; k < 3; k++) {
+    out.omega(k) = cross(k);
+  }
+  auto rate = Vector(3), c = Vector(3);
+  for (auto k = 0; k < 3; k++) {
+    rate(k) = along.omega(k);
+  }
+  rate.cross3D(direction, cross);
+  inverse.Mult(cross, c);
+  PartRotationCoefficient weight(*rho_, base_map_, marker, c);
+  auto form = detail::MakeLinearForm(fes_u_);
+  auto* integrator = new VectorDomainLFIntegrator(weight);
+  integrator->SetIntRule(rule_);
+  form->AddDomainIntegrator(integrator);
+  form->Assemble();
+  ToTrue(*fes_u_, *form, out.u);
+}
+
 void QuasiStaticSelfGravitatingProblem::PartInertia(
     const Array<int>& marker, DenseMatrix& inverse, Vector* momentum) {
   Mesh* mesh = fes_u_->GetMesh();

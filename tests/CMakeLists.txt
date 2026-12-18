@@ -746,6 +746,7 @@ calidore_discover_tests(TestMappedProfileFluid SLOW
     FreeRotation.AnOceanAndIceWithTheRateFree
     FreeRotation.TaylorTestOfTheAdjointWithAnOceanAndIce
     FreeRotation.TheTangentsDerivativeWithEverything
+    FreeRotation.TheSecondDerivativeOfTheSeasRiseWithoutAShore
     FreeRotation.ResidualAndTangentByDifferences
     FreeRotation.WithAThinOceanByDifferences
     FreeRotation.WithAHistoryTheAngularMomentumIsKeptAtEveryStep

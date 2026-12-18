@@ -118,11 +118,10 @@ struct ThirdVariationOptions {
     /** By the third variation itself, for the terms whose own is
      * written, and those only: the elastic terms (the law's and the
      * strain's), which is the whole of the clamped class, and on the
-     * self-gravitating class gravity's, the neutral fluids' and an
-     * applied potential's. That class's other terms (a stratified
-     * fluid's, the rate's and the centre's as unknowns, the ocean's)
-     * are by differences of their part of the tangent still
-     * (QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole()). */
+     * self-gravitating class every term's but a stratified fluid
+     * region's, with which the fluids', the potential's, the rate's
+     * and the ocean's are by differences of their part of the tangent
+     * still (QuasiStaticSelfGravitatingProblem::ThirdVariationIsWhole()). */
     Exact
   };
   Method method = Method::Differences;
@@ -130,10 +129,13 @@ struct ThirdVariationOptions {
    * scaled so that its greatest value is this part of the state's scale
    * (the body's size for a displacement; for the other rows, the
    * reference potential's greatest value, the rate).
-   * With an ocean the step is to stay small: one that takes points of
-   * the surface's rule across a shore differences the ocean's function
-   * with the rest, which the tangent's derivative at the state's ocean
-   * function has not in it. */
+   * With an ocean that has a shore the differences are not to be
+   * relied on at any step: one that takes a point of the surface's rule
+   * across the shore differences the ocean's function with the rest,
+   * which the tangent's derivative at the state's ocean function has
+   * not in it, and a row can come out many times its size; whether a
+   * point is crossed is the step's luck. Method::Exact has the ocean's
+   * own third variation and crosses nothing. */
   mfem::real_t step = 1e-5;
   /** Of the differences: Richardson's extrapolation, the differences at
    * the step and at half of it combined to the fourth order of the
@@ -1099,6 +1101,18 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   mfem::real_t SeaRise(mfem::Coefficient& density);
   /** @brief The derivative of SeaRise() in the state, by rows. */
   void SeaRiseDerivative(mfem::Coefficient& density, StateRows& derivative);
+  /** @brief The second derivative of SeaRise() in the state on a
+   * direction, by rows: what the second order of a derivative asks of a
+   * measurement beside its derivative. The rise is linear in the
+   * potential and in the sea surface's level; it has the applied
+   * potential at the particle's place, so this is that potential's
+   * second derivative on the direction (its displacement and, with
+   * SetRotation(), its changes of the rate and the centre), and nothing
+   * without an applied potential. (ExteriorPotential() is linear in
+   * the state and has none; RateAgainstPart() has
+   * RateAgainstPartSecondDerivative().) */
+  void SeaRiseSecondDerivative(mfem::Coefficient& density,
+                               const StateRows& direction, StateRows& out);
 
   /**
    * @brief The kernel of a coefficient of the law, from an adjoint
@@ -1184,10 +1198,11 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * PressureProfile::DensitySecondDerivative(), an applied potential's
    * with its SpatialPotential::ThirdDerivative()), with the rate and
    * the centre as unknowns too (SetRotation(): by
-   * CentrifugalSpatialPotential::MixedGradient()); a stratified
-   * region's and the ocean's are not yet, and with a stratified region
-   * the other fluids', the potential's and the rate's are left to the
-   * differences with it. */
+   * CentrifugalSpatialPotential::MixedGradient()), and the ocean's
+   * (at the state's ocean function: what a shore that moves adds is in
+   * neither route's). A stratified region's is not yet, and with one
+   * the other fluids', the potential's, the rate's and the ocean's are
+   * left to the differences with it. */
   bool ThirdVariationIsWhole() const;
 
   /**
@@ -1254,6 +1269,36 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
    * kernel, on the ocean's rule. */
   mfem::real_t IceDerivative(const StateRows& adjoint,
                              mfem::Coefficient& change);
+
+  /**
+   * @brief The residual's derivative along a change of the ice,
+   * @f$\partial_{\sigma_i} r\,\delta\sigma_i@f$, as rows: the ice
+   * aground as a mass on the surface, in the potential's row, taken
+   * from the water in the sea's, and with its weight in an applied
+   * potential in the displacement's and the rate's. At the state's
+   * ocean function: floating ice has none, and a grounding line that
+   * moves is not in it. Minus it is the load of the state's derivative
+   * (SolveTangent()); IceKernel() is minus an adjoint state on it.
+   */
+  void IceLoad(mfem::Coefficient& change, StateRows& out);
+  /**
+   * @brief The derivative along a change of the ice of the tangent on
+   * rows, @f$\partial_{\sigma_i}(K x)\,\delta\sigma_i@f$: the ice
+   * aground's weight in the applied potential, differentiated along the
+   * rows; nothing without an applied potential.
+   */
+  void IceTangentLoad(const StateRows& on, mfem::Coefficient& change,
+                      StateRows& out);
+  /**
+   * @brief The derivative of IceKernel() along a direction of the
+   * state, at the state's ocean function: with IceKernel() of the
+   * adjoint state's derivative it is the second order of an objective's
+   * derivative in the ice (see TangentDerivative()). The kernel has no
+   * derivative in the ice itself there: the residual is affine in ice
+   * aground.
+   */
+  std::unique_ptr<mfem::Coefficient> IceKernelDerivative(
+      const StateRows& adjoint, const StateRows& direction);
   /**
    * @brief The kernel of the surface load (SetSurfaceLoad(), with
    * SetOcean()), from an adjoint state: as IceKernel()'s, for a mass on
@@ -1354,6 +1399,12 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   void RateAgainstPartDerivative(const mfem::Array<int>& solid_attributes,
                                  const mfem::Vector& direction,
                                  StateRows& derivative);
+  /** @brief The second derivative in the state of that component, on
+   * rows @p along: the measurement is bilinear in the rate and the
+   * part's displacement. */
+  void RateAgainstPartSecondDerivative(
+      const mfem::Array<int>& solid_attributes, const mfem::Vector& direction,
+      const StateRows& along, StateRows& out);
 
   /** @brief Solve from the state. Returns false if the iteration did not
    * meet its tolerance or a linear solve failed. */
@@ -1545,6 +1596,15 @@ class QuasiStaticSelfGravitatingProblem : public QuasiStaticProblem {
   void AppliedVariation(const StateRows* const* rows,
                         const RowsOnMeshes* const* directions, int n,
                         StateRows& out);
+  // The ice aground's rows: the residual's derivative along a change of
+  // it, or with rows the tangent's on them.
+  void IceRows(mfem::Coefficient& change, const StateRows* on, StateRows& out);
+  void SurfaceMassRows(mfem::Coefficient& mass, const StateRows* on,
+                       StateRows& out);
+  // The ocean's term, on every row it has a part in.
+  void OceanVariation(const StateRows* const* rows,
+                      const RowsOnMeshes* const* directions, int n,
+                      StateRows& out);
   // The rate's own terms, on the rate's rows and the centre's.
   void SpinVariation(const StateRows* const* rows, int n, StateRows& out);
   // The gravity energy's variation at the state along one direction or
